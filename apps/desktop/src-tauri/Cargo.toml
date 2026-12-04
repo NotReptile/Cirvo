@@ -31,7 +31,7 @@ base64 = "0.23"
 # F.8: auto-update. Клиент проверяет latest.json на выбранном HTTPS-сервере
 # и проверяет подпись установщика; process — для relaunch
 # после установки. Только desktop (на mobile — сторы).
-tauri-plugin-updater = { version = "2", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
+tauri-plugin-updater = { version = "2.14.1", default-features = false, features = ["native-tls", "system-proxy", "zip"] }
 tauri-plugin-process = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-notification = "2"

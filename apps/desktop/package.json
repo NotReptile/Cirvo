@@ -12,15 +12,15 @@
     "test:browser": "playwright test"
   },
   "dependencies": {
-    "@mediapipe/tasks-vision": "^1.0.1",
     "@cirvo/shared-ts": "file:../../libs/shared-ts",
+    "@mediapipe/tasks-vision": "^1.0.1",
     "@sapphi-red/web-noise-suppressor": "^0.4.1",
     "@tauri-apps/api": "^2.12.1",
     "@tauri-apps/plugin-global-shortcut": "^2.4.0",
     "@tauri-apps/plugin-notification": "^2.5.1",
     "@tauri-apps/plugin-opener": "^2.7.0",
     "@tauri-apps/plugin-process": "^2.4.0",
-    "@tauri-apps/plugin-updater": "^2.13.1",
+    "@tauri-apps/plugin-updater": "2.14.1",
     "highlight.js": "^11.12.0",
     "morphdom": "^2.7.8"
   },
