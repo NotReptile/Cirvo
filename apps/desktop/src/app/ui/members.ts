@@ -51,10 +51,14 @@ export function renderMemberRow(
 ): string {
   const isOwner = m.userId === ownerId;
   const isSelf = m.userId === uiContext.state.me?.id;
+  const isBot = Boolean(m.bot);
+  const roleName = isBot
+    ? uiContext.state.wsRoles.find((role) => role.code === m.role)?.name ?? "Ассистент"
+    : m.role;
   const roleOptions = ["admin", "moderator", "member"];
-  const showRoleSelect = canManageRole && !isOwner && !isSelf;
-  const showKick = canKick && !isOwner && !isSelf;
-  const showCall = !isSelf && uiContext.state.callSnapshot === null;
+  const showRoleSelect = canManageRole && !isOwner && !isSelf && !isBot;
+  const showKick = canKick && !isOwner && !isSelf && !isBot;
+  const showCall = !isSelf && !isBot && uiContext.state.callSnapshot === null;
   return `
     <tr data-member="${m.userId}">
       <td>
@@ -72,11 +76,11 @@ export function renderMemberRow(
                   )
                   .join("")}
               </select>`
-            : `<span class="role-badge role-${escapeHtml(m.role)}">${escapeHtml(m.role)}</span>`
+            : `<span class="role-badge role-${escapeHtml(m.role)}">${escapeHtml(roleName)}</span>`
         }
       </td>
       <td>
-        ${!isSelf ? `<button class="ghost member-dm" data-user-id="${m.userId}" data-tooltip="Личное сообщение">${icon("reply")}</button>` : ""}
+        ${!isSelf && !isBot ? `<button class="ghost member-dm" data-user-id="${m.userId}" data-tooltip="Личное сообщение">${icon("reply")}</button>` : ""}
         ${showCall ? `<button class="ghost member-call" data-user-id="${m.userId}" data-tooltip="Позвонить">${icon("phone")}</button>` : ""}
         ${showKick ? `<button class="ghost member-kick" data-user-id="${m.userId}" data-tooltip="Удалить">${icon("trash")}</button>` : ""}
       </td>

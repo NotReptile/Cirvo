@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
 	"github.com/NotReptile/Cirvo/services/realtime/internal/hub"
+	"github.com/google/uuid"
 )
 
 func TestVoiceRelayRequiresCurrentChannelAccessAndSessions(t *testing.T) {
@@ -55,7 +55,7 @@ func TestVoiceRelayRequiresCurrentChannelAccessAndSessions(t *testing.T) {
 	h.Add(unused)
 	receiving.Activate()
 	unused.Activate()
-	module := NewModule(logger, db, h)
+	module := NewModule(logger, db, h, false)
 	relay := func(event string, channel, source uuid.UUID, sessionTarget bool, want bool) {
 		t.Helper()
 		p := map[string]string{"call_id": "QA", "channel_id": channel.String(), "target_user_id": target.String()}
@@ -78,6 +78,18 @@ func TestVoiceRelayRequiresCurrentChannelAccessAndSessions(t *testing.T) {
 		relay(event, ch, sourceSession, true, true)
 	}
 	relay("voice.state", ch, sourceSession, false, true)
+	module.sfuEnabled = true
+	relay("voice.offer", ch, sourceSession, true, false)
+	relay("voice.state", ch, sourceSession, true, true)
+	module.sfuEnabled = false
+	for _, user := range []uuid.UUID{sender, target} {
+		exec(`update workspace_members set voice_muted=true where workspace_id=$1 and user_id=$2`, ws, user)
+		for _, event := range []string{"voice.offer", "voice.answer", "voice.ice"} {
+			relay(event, ch, sourceSession, true, false)
+		}
+		relay("voice.state", ch, sourceSession, true, true)
+		exec(`update workspace_members set voice_muted=false where workspace_id=$1 and user_id=$2`, ws, user)
+	}
 	missingChannel, _ := json.Marshal(map[string]string{"call_id": "QA", "target_session_id": targetSession.String()})
 	module.Relay(ctx, "voice.ice", sender, sourceSession, missingChannel)
 	if len(receiving.Send) != 0 {
@@ -111,16 +123,47 @@ func TestVoiceRelayRequiresCurrentChannelAccessAndSessions(t *testing.T) {
 	exec(`update user_sessions set refresh_expires_at=now()+interval '1 day' where id=$1`, sourceSession)
 	exec(`update channels set archived_at=now() where id=$1`, ch)
 	relay("voice.offer", ch, sourceSession, true, false)
-	// Direct-call namespace retains its existing workspace relay, independently of voice participation.
-	raw, _ := json.Marshal(map[string]string{"call_id": "direct", "target_session_id": unusedSession.String(), "target_user_id": target.String()})
-	module.Relay(ctx, "call.offer", sender, sourceSession, raw)
-	if len(unused.Send) != 1 {
-		t.Fatal("direct call relay changed")
-	}
-	<-unused.Send
-	raw, _ = json.Marshal(map[string]string{"call_id": "spoof", "channel_id": ch.String(), "target_session_id": unusedSession.String(), "target_user_id": owner.String()})
-	module.Relay(ctx, "call.offer", sender, sourceSession, raw)
-	if len(unused.Send) != 0 {
-		t.Fatal("target session/user mismatch accepted")
-	}
+	t.Run("direct_call_authorization", func(t *testing.T) {
+		callID := uuid.New()
+		exec(`insert into calls(id,kind,initiator_user_id,peer_user_id) values($1,'one_to_one',$2,$3)`, callID, sender, target)
+		// DM signaling is independent of participation in the archived voice channel.
+		checkDelivery := func(event string, user, session uuid.UUID, wantPrimary, wantSecond bool) {
+			t.Helper()
+			body := map[string]string{"call_id": callID.String(), "target_user_id": user.String()}
+			if session != uuid.Nil {
+				body["target_session_id"] = session.String()
+			}
+			raw, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			module.Relay(ctx, event, sender, sourceSession, raw)
+			for conn, want := range map[*hub.Connection]bool{receiving: wantPrimary, unused: wantSecond} {
+				delivered := len(conn.Send) > 0
+				if delivered != want {
+					t.Fatalf("%s: delivery=%t, want %t", event, delivered, want)
+				}
+				if delivered {
+					<-conn.Send
+				}
+			}
+		}
+		checkDelivery("call.offer", target, uuid.Nil, true, true)
+		checkDelivery("call.answer", target, unusedSession, false, true)
+		back, err := module.callRecipients(ctx, callID, target, unusedSession, sender, sourceSession, false)
+		if err != nil || len(back) != 1 || back[0] != sourceSession {
+			t.Fatalf("receiver's second device cannot reply to the caller: %v", err)
+		}
+		checkDelivery("call.offer", owner, unusedSession, false, false)
+		exec(`update user_sessions set revoked_at=now() where id=$1`, unusedSession)
+		checkDelivery("call.ice", target, uuid.Nil, true, false)
+		exec(`update user_sessions set revoked_at=null where id=$1`, unusedSession)
+		exec(`update calls set peer_user_id=$2 where id=$1`, callID, owner)
+		checkDelivery("call.offer", target, unusedSession, false, false)
+		exec(`update calls set peer_user_id=$2,ended_at=now() where id=$1`, callID, target)
+		checkDelivery("call.offer", target, unusedSession, false, false)
+		checkDelivery("call.hangup", target, unusedSession, false, true)
+		exec(`update calls set ended_at=now()-interval '1 minute' where id=$1`, callID)
+		checkDelivery("call.hangup", target, unusedSession, false, false)
+	})
 }

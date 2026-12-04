@@ -12,10 +12,10 @@ import type {
 } from "../types";
 import { escapeHtml } from "../util/html";
 import { setTransientStatus } from "./helpers";
-import { renderBody } from "./messageView";
+import { updateSettingsProfilePreview } from "./profileSettings";
 import { selectWorkspace } from "./session";
 import { renderAvatar } from "./shell";
-import { openWorkspaceRolesModal } from "./workspaceRoles";
+import { isAssistantWorkspaceRole, openWorkspaceRolesModal } from "./workspaceRoles";
 import { canWorkspace, unavailablePermissionsModal } from "./capabilities";
 
 export function renderWorkspaceSettingsModal(): string {
@@ -249,7 +249,8 @@ export function attachWorkspaceSettingsHandlers(): void {
                 ? { ...w, avatarMediaId: updated.avatarMediaId }
                 : w,
             );
-            setTransientStatus("Иконка обновлена");
+            uiContext.state.status = "Иконка обновлена";
+            render();
           } catch (err) {
             uiContext.state.workspaceSettings.error = describeError(err);
             uiContext.state.status = "";
@@ -279,7 +280,8 @@ export function attachWorkspaceSettingsHandlers(): void {
                 ? { ...w, avatarMediaId: updated.avatarMediaId }
                 : w,
             );
-            setTransientStatus("Иконка удалена");
+            uiContext.state.status = "Иконка удалена";
+            render();
           } catch (err) {
             uiContext.state.workspaceSettings.error = describeError(err);
             render();
@@ -518,17 +520,7 @@ export function attachProfileEditHandlers(): void {
         "input",
         () => {
           uiContext.state.profileEdit.draftDisplayName = dnInput.value;
-          // I.6(b): live-preview в profile-card-head без render() (сохраняет
-          // фокус и каретку инпута).
-          const previewName = uiContext.rootEl.querySelector<HTMLDivElement>(
-            ".profile-card-display",
-          );
-          if (previewName)
-            previewName.textContent =
-              dnInput.value.trim() ||
-              uiContext.state.me?.displayName ||
-              uiContext.state.me?.username ||
-              "";
+          updateSettingsProfilePreview();
         },
         "bind-278101",
       )
@@ -613,11 +605,7 @@ export function attachProfileEditHandlers(): void {
             hint.textContent = t("pf.bio.chars", {
               n: 600 - bioInput.value.length,
             });
-          // I.6(b): live-preview bio в profile-card-head через renderBody.
-          const previewBio = uiContext.rootEl.querySelector<HTMLDivElement>(
-            ".profile-card-bio-preview",
-          );
-          if (previewBio) previewBio.innerHTML = renderBody(bioInput.value);
+          updateSettingsProfilePreview();
         },
         "bind-279488",
       )
@@ -645,16 +633,8 @@ export function attachProfileEditHandlers(): void {
           const label = uiContext.rootEl.querySelector<HTMLSpanElement>(
             "#profile-banner-color-val",
           );
-          if (label) label.textContent = bcInput.value;
-          // I.6(b): live-preview banner background. Если banner_media_id есть,
-          // временно убираем data-banner-media чтобы CSS solid-color победил.
-          const banner = uiContext.rootEl.querySelector<HTMLDivElement>(
-            ".profile-banner-area",
-          );
-          if (banner) {
-            banner.style.background = bcInput.value;
-            banner.removeAttribute("data-banner-media");
-          }
+          if (label) label.textContent = "";
+          updateSettingsProfilePreview();
         },
         "bind-280304",
       )
@@ -736,7 +716,8 @@ export function attachProfileEditHandlers(): void {
                 bannerMediaId: updated.bannerMediaId,
               };
             }
-            setTransientStatus("Баннер обновлён");
+            uiContext.state.status = "Баннер обновлён";
+            render();
           } catch (err) {
             uiContext.state.status = describeError(err);
             render();
@@ -766,7 +747,8 @@ export function attachProfileEditHandlers(): void {
                   updated.bannerColor ?? uiContext.state.me.bannerColor,
               };
             }
-            setTransientStatus("Баннер удалён");
+            uiContext.state.status = "Баннер удалён";
+            render();
           } catch (err) {
             uiContext.state.status = describeError(err);
             render();
@@ -804,9 +786,9 @@ export async function saveProfileExtra(
     };
     uiContext.state.profileEdit.field = null;
     uiContext.state.profileEdit.saving = false;
-    setTransientStatus(
-      field === "bio" ? "Био обновлено" : "Цвет баннера обновлён",
-    );
+    uiContext.state.status =
+      field === "bio" ? "Био обновлено" : "Цвет баннера обновлён";
+    render();
   } catch (err) {
     pe.saving = false;
     pe.error = describeError(err);
@@ -827,19 +809,15 @@ export async function saveDisplayName(): Promise<void> {
         displayName: trimmed,
       },
     );
-    uiContext.state.me = {
-      id: updated.id,
-      email: updated.email,
-      username: updated.username,
-      displayName: updated.displayName,
-      isRoot: uiContext.state.me?.isRoot,
-      avatarMediaId: updated.avatarMediaId ?? uiContext.state.me?.avatarMediaId,
-      presenceMode: uiContext.state.me?.presenceMode,
-      customStatus: uiContext.state.me?.customStatus,
-    };
+    if (uiContext.state.me)
+      uiContext.state.me = {
+        ...uiContext.state.me,
+        displayName: updated.displayName,
+      };
     uiContext.state.profileEdit.field = null;
     uiContext.state.profileEdit.saving = false;
-    setTransientStatus("Имя обновлено");
+    uiContext.state.status = "Имя обновлено";
+    render();
   } catch (err) {
     pe.saving = false;
     pe.error = describeError(err);
@@ -878,7 +856,8 @@ export async function savePassword(): Promise<void> {
     uiContext.state.profileEdit.currentPassword = "";
     uiContext.state.profileEdit.newPassword = "";
     uiContext.state.profileEdit.confirmPassword = "";
-    setTransientStatus("Пароль обновлён");
+    uiContext.state.status = "Пароль обновлён";
+    render();
   } catch (err) {
     pe.saving = false;
     pe.error = describeError(err);
@@ -901,7 +880,7 @@ export function openCreateChannelModal(
     selectedRoles: new Set(),
     roles:
       uiContext.state.createChannel.workspaceId === workspaceId
-        ? uiContext.state.createChannel.roles
+        ? uiContext.state.createChannel.roles.filter((role) => !isAssistantWorkspaceRole(role))
         : [],
     rolesLoading: true,
     saving: false,
@@ -927,9 +906,9 @@ export async function loadRolesForCreateChannel(
       `/api/v1/workspaces/${workspaceId}/roles`,
     );
     if (uiContext.state.createChannel.workspaceId !== workspaceId) return; // race-guard
-    uiContext.state.createChannel.roles = (data.items ?? []).sort(
-      (a, b) => b.position - a.position,
-    );
+    uiContext.state.createChannel.roles = (data.items ?? [])
+      .filter((role) => !isAssistantWorkspaceRole(role))
+      .sort((a, b) => b.position - a.position);
     uiContext.state.createChannel.rolesLoading = false;
     render();
   } catch (err) {

@@ -2,7 +2,7 @@ import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import { loadChannelPermissions } from "./channelSettings";
+import { openChannelSettings } from "./channelSettings";
 import {
   applyPttModeToActiveSessions,
   enterDMMode,
@@ -11,6 +11,7 @@ import {
 } from "./loaders";
 import { attachDragReorderHandlers } from "./members";
 import { selectWorkspace } from "./session";
+import { attachVoiceDragHandlers } from "./voiceParticipantDrag";
 
 export function attachSidebarRegion(): void {
   uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-rail-dm")
@@ -78,7 +79,7 @@ export function attachSidebarRegion(): void {
           const id = li.dataset.ch;
           if (!id) return;
           const ch = uiContext.state.channels.find((c) => c.id === id);
-          if (!ch || ch.kind !== "voice") return;
+          if (!ch || ch.kind !== "voice" || ch.archivedAt) return;
           const snap = uiContext.voiceMgr.getSnapshot();
           if (snap.channelId === id && snap.state !== "leaving") return; // уже там
           try {
@@ -109,6 +110,7 @@ export function attachSidebarRegion(): void {
       );
     });
   attachDragReorderHandlers();
+  attachVoiceDragHandlers();
 
   // J.2: hover-кнопки на канале. stopPropagation, чтобы клик не съел
   // также `selectChannel`-handler на <li>.
@@ -118,31 +120,8 @@ export function attachSidebarRegion(): void {
     "click",
     (ev, btn) => {
       ev.stopPropagation();
-      const id = btn.dataset.chSettings;
-      if (!id) return;
-      const ch = uiContext.state.channels.find((c) => c.id === id);
-      uiContext.state.modal = "channelSettings";
-      uiContext.state.channelSettings = {
-        channelId: id,
-        tab: "overview",
-        loading: true,
-        saving: false,
-        error: null,
-        data: null,
-        draft: {},
-        userData: null,
-        userDraft: {},
-        overviewDraft: {
-          name: ch?.name ?? "",
-          topic: ch?.topic ?? "",
-          slowMode: ch?.slowModeSeconds ?? 0,
-          isNsfw: !!ch?.isNsfw,
-          categoryId: ch?.categoryId ?? "",
-          nameColor: ch?.nameColor ?? "",
-        },
-      };
-      render();
-      void loadChannelPermissions();
+      const channel = uiContext.state.channels.find((c) => c.id === btn.dataset.chSettings);
+      if (channel) openChannelSettings(channel);
     },
     "delegate-456275",
   );

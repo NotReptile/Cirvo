@@ -10,7 +10,6 @@ import {
   resolveMode,
   sanitizeScreenShareOptions,
   scaleDownFor,
-  shouldUseNativeCapture,
 } from "./screenShareTuning";
 
 const q1080p60 = { width: 1920, height: 1080, frameRate: 60, maxBitrate: 10_000_000 };
@@ -42,14 +41,6 @@ describe("кодек и способ захвата", () => {
     expect(resolveCodec("auto", q1080p60)).toBe("h264");
     expect(resolveCodec("auto", q1440p60)).toBe("h264");
     expect(resolveCodec("vp8", q1440p60)).toBe("vp8");
-  });
-  it("авто-захват: системный для 60 FPS и >1080p", () => {
-    expect(shouldUseNativeCapture("auto", q1080p30)).toBe(false);
-    expect(shouldUseNativeCapture("auto", q1080p60)).toBe(true);
-    expect(shouldUseNativeCapture("auto", { ...q1080p30, height: 1440 })).toBe(true);
-    expect(shouldUseNativeCapture("compat", q1440p60)).toBe(false);
-    expect(shouldUseNativeCapture("native", q1080p30)).toBe(true);
-    expect(shouldUseNativeCapture("auto", undefined)).toBe(false);
   });
   it("битые значения из localStorage заменяются значениями по умолчанию", () => {
     expect(sanitizeScreenShareOptions({ mode: "x", codec: 5, capture: "native" })).toEqual({

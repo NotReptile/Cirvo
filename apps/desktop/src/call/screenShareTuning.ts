@@ -25,10 +25,7 @@ export type ResolvedScreenShareMode = "smooth" | "balanced" | "sharp";
 export type ScreenShareCodec = "auto" | "h264" | "vp9" | "vp8";
 export type ResolvedScreenShareCodec = "default" | "h264" | "vp9" | "vp8";
 
-// Способ захвата. `native` — getDisplayMedia (аппаратный захват WebView2,
-// настоящие 60 FPS); `compat` — собственный захват Tauri (JPEG через IPC,
-// практически до ~15–25 FPS, зато без системного выбора источника);
-// `auto` — native для 60 FPS и разрешений выше 1080p, иначе compat.
+// auto prefers the desktop picker, native uses the system picker, compat requires the desktop path.
 export type ScreenCaptureMethod = "auto" | "native" | "compat";
 
 export interface ScreenShareOptions {
@@ -91,16 +88,6 @@ export function resolveCodec(
 ): ResolvedScreenShareCodec {
   if (codec === "auto") return isHeavyPreset(quality) ? "h264" : "default";
   return codec;
-}
-
-// true — для этого пресета нужен захват через getDisplayMedia.
-export function shouldUseNativeCapture(
-  method: ScreenCaptureMethod,
-  quality: PresetShape | undefined,
-): boolean {
-  if (method === "native") return true;
-  if (method === "compat") return false;
-  return !!quality && isHeavyPreset(quality);
 }
 
 // Во сколько раз нужно уменьшить захваченную картинку, чтобы она влезла в

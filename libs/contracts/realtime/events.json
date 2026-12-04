@@ -20,6 +20,34 @@
       "properties": { "event": { "enum": ["sync.ready", "sync.required", "presence.snapshot"] } }
     },
     {
+      "not": { "anyOf": [{ "required": ["seq"] }, { "required": ["eventId"] }] },
+      "properties": {
+        "event": { "const": "voice.session_changed" },
+        "payload": {
+          "type": "object",
+          "required": ["sessionId"],
+          "properties": { "sessionId": { "type": "string", "format": "uuid" } },
+          "additionalProperties": false
+        }
+      }
+    },
+    {
+      "required": ["workspaceId", "channelId", "occurredAt"],
+      "not": { "anyOf": [{ "required": ["seq"] }, { "required": ["eventId"] }] },
+      "properties": {
+        "event": { "const": "assistant.activity" },
+        "payload": {
+          "type": "object",
+          "required": ["requestId", "phase"],
+          "properties": {
+            "requestId": { "type": "string", "format": "uuid" },
+            "phase": { "enum": ["loading", "answering", "done", "busy", "timeout", "unavailable"] }
+          },
+          "additionalProperties": false
+        }
+      }
+    },
+    {
       "required": ["seq", "eventId", "occurredAt"]
     }
   ],

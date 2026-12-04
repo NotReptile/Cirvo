@@ -1,6 +1,7 @@
 # Local Development — пробный запуск
 
-Цель: поднять весь стек локально и увидеть, как через десктоп-клиент в браузере проходит регистрация → создание воркспейса → отправка сообщения → realtime-доставка.
+Запустите локальный стек, чтобы проверить вход, создание рабочего пространства
+и доставку сообщений через WebSocket в браузере.
 
 ## Требования
 
@@ -20,6 +21,7 @@ Copy-Item deploy/.env.example deploy/.env
 - `CIRVO_SFU_URL` — для локального режима очистите значение (оставьте `CIRVO_SFU_URL=`). Иначе `core-api` анонсирует клиентам несуществующий SFU, и групповые звонки не соединятся. Локально работает mesh;
 - `CIRVO_JWT_SECRET` — должен быть длиной ≥32 символа (по умолчанию подходит)
 - `POSTGRES_PASSWORD` — пароль для локального Postgres
+- `CIRVO_BOOTSTRAP_EMAIL`, `CIRVO_BOOTSTRAP_USERNAME`, `CIRVO_BOOTSTRAP_PASSWORD` — учётные данные установщика для первого запуска API на пустой базе.
 
 Экспортируйте переменные в текущую сессию (PowerShell):
 
@@ -38,12 +40,12 @@ docker compose --env-file deploy/.env -f deploy/local/docker-compose.yml up -d p
 docker compose --env-file deploy/.env -f deploy/local/docker-compose.yml run --rm migrate
 ```
 
-Контейнер `migrate` использует образ `migrate/migrate:v4.17.1` и прогоняет все миграции из `db/migrations/` поверх БД `cirvo`.
+Контейнер `migrate` применяет миграции из `db/migrations/` к базе, заданной в `POSTGRES_DB`. В шаблоне используется `rucord`.
 
 Проверьте, что Postgres готов:
 
 ```powershell
-docker exec -it $(docker ps -qf "name=postgres") psql -U rucord -d rucord -c "\dt"
+docker compose --env-file deploy/.env -f deploy/local/docker-compose.yml exec postgres psql -U $env:POSTGRES_USER -d $env:POSTGRES_DB -c "\dt"
 ```
 
 Должны быть видны таблицы: `users`, `workspaces`, `channels`, `messages`, `read_receipts`, `workspace_invites`, и т.д.
@@ -69,12 +71,11 @@ Health checks:
 
 ## 4. Запустить десктоп-клиент
 
-В четвёртом терминале:
+В четвёртом терминале из корня репозитория запустите:
 
 ```powershell
-cd apps/desktop
-npm install
-npm run dev
+npm ci
+npm run dev:desktop
 ```
 
 Vite поднимет dev-сервер на http://127.0.0.1:1420 и автоматически проксирует
@@ -84,7 +85,7 @@ Vite поднимет dev-сервер на http://127.0.0.1:1420 и автом�
 
 Если core-api/realtime запущены не на стандартных портах, переопределите
 прокси-таргет через переменные `VITE_API_PROXY_TARGET` и
-`VITE_REALTIME_PROXY_TARGET` перед `npm run dev`.
+`VITE_REALTIME_PROXY_TARGET` перед `npm run dev:desktop`.
 
 ## 5. Пробный сценарий
 

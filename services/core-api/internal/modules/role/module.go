@@ -19,6 +19,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
@@ -60,6 +61,8 @@ type roleView struct {
 	Hoisted        bool     `json:"hoisted"`
 	BaseActionMask []string `json:"baseActionMask"`
 	System         bool     `json:"system"`
+	Assignable     bool     `json:"assignable"`
+	Bot            string   `json:"bot,omitempty"`
 	MemberUserIDs  []string `json:"memberUserIds"`
 }
 
@@ -94,7 +97,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := m.db.Query(r.Context(),
-		`select wr.id, wr.code, wr.name, wr.color, wr.position, wr.hoisted, wr.base_action_mask, wr.system,
+		`select wr.id, wr.code, wr.name, wr.color, wr.position, wr.hoisted, wr.base_action_mask, wr.system, wr.bot_key,
 		        coalesce(array_agg(wrm.user_id) filter (where wrm.user_id is not null), '{}')
 		 from workspace_roles wr
 		 left join workspace_role_members wrm on wrm.role_id = wr.id
@@ -116,6 +119,10 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		items = append(items, v)
+	}
+	if rows.Err() != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "role lookup failed")
+		return
 	}
 	sharedhttp.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
 }
@@ -307,6 +314,11 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		workspaceID, roleID, req.Name, colorSet, colorArg, req.Position, req.Hoisted, req.BaseActionMaskSet, req.BaseActionMask,
 	)
 	if err != nil {
+		var rule *pgconn.PgError
+		if errors.As(err, &rule) && rule.ConstraintName == "workspace_roles_bot_role_check" {
+			sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "assistant role cannot grant permissions")
+			return
+		}
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not update role")
 		return
 	}
@@ -404,10 +416,11 @@ func (m *Module) handleAssign(w http.ResponseWriter, r *http.Request) {
 	// прокинуть chuжую role_id в обход проверки.
 	var roleSystem bool
 	var roleCode string
+	var bot *string
 	if err := m.db.QueryRow(r.Context(),
-		`select system, code from workspace_roles where workspace_id = $1 and id = $2`,
+		`select system, code, bot_key from workspace_roles where workspace_id = $1 and id = $2`,
 		workspaceID, roleID,
-	).Scan(&roleSystem, &roleCode); err != nil {
+	).Scan(&roleSystem, &roleCode, &bot); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "role not found")
 			return
@@ -418,8 +431,8 @@ func (m *Module) handleAssign(w http.ResponseWriter, r *http.Request) {
 	// Owner-роль не назначается напрямую — она наследуется при создании
 	// воркспейса. Иначе двое owner'ов рассинхронизировали бы semantic короткого
 	// замыкания в AuthorizeChannel.
-	if roleSystem && roleCode == "owner" {
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "owner role cannot be reassigned")
+	if bot != nil || roleSystem && roleCode == CodeOwner {
+		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "system role cannot be reassigned")
 		return
 	}
 
@@ -452,6 +465,19 @@ func (m *Module) handleUnassign(w http.ResponseWriter, r *http.Request) {
 	if !m.canManageMember(r.Context(), w, r, workspaceID, actorID, targetID) {
 		return
 	}
+	var roleCode string
+	var bot *string
+	err := m.db.QueryRow(r.Context(),
+		`select code, bot_key from workspace_roles where workspace_id = $1 and id = $2`, workspaceID, roleID,
+	).Scan(&roleCode, &bot)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+		return
+	}
+	if bot != nil {
+		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "assistant role cannot be unassigned")
+		return
+	}
 
 	// Защита primary-role: workspace_members.role_code должно остаться
 	// валидным, иначе legacy admin-PATCH через permission.Authorize вернёт
@@ -461,11 +487,6 @@ func (m *Module) handleUnassign(w http.ResponseWriter, r *http.Request) {
 		`select wm.role_code from workspace_members wm where wm.workspace_id = $1 and wm.user_id = $2`,
 		workspaceID, targetID,
 	).Scan(&primaryCode); err == nil {
-		var roleCode string
-		_ = m.db.QueryRow(r.Context(),
-			`select code from workspace_roles where workspace_id = $1 and id = $2`,
-			workspaceID, roleID,
-		).Scan(&roleCode)
 		if roleCode == primaryCode {
 			sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "primary role cannot be unassigned; change it via PATCH /members/{userId} first")
 			return
@@ -493,7 +514,7 @@ func (m *Module) handleUnassign(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) loadOne(ctx context.Context, workspaceID, roleID uuid.UUID) (roleView, error) {
 	rows, err := m.db.Query(ctx,
-		`select wr.id, wr.code, wr.name, wr.color, wr.position, wr.hoisted, wr.base_action_mask, wr.system,
+		`select wr.id, wr.code, wr.name, wr.color, wr.position, wr.hoisted, wr.base_action_mask, wr.system, wr.bot_key,
 		        coalesce(array_agg(wrm.user_id) filter (where wrm.user_id is not null), '{}')
 		 from workspace_roles wr
 		 left join workspace_role_members wrm on wrm.role_id = wr.id
@@ -521,9 +542,10 @@ func scanRole(rows pgx.Rows, workspaceID uuid.UUID) (roleView, error) {
 		hoisted bool
 		mask    []string
 		system  bool
+		bot     *string
 		members []uuid.UUID
 	)
-	if err := rows.Scan(&id, &code, &name, &color, &pos, &hoisted, &mask, &system, &members); err != nil {
+	if err := rows.Scan(&id, &code, &name, &color, &pos, &hoisted, &mask, &system, &bot, &members); err != nil {
 		return roleView{}, err
 	}
 	v := roleView{
@@ -535,10 +557,14 @@ func scanRole(rows pgx.Rows, workspaceID uuid.UUID) (roleView, error) {
 		Hoisted:        hoisted,
 		BaseActionMask: mask,
 		System:         system,
+		Assignable:     bot == nil && !(system && code == CodeOwner),
 		MemberUserIDs:  []string{},
 	}
 	if color != nil {
 		v.Color = *color
+	}
+	if bot != nil {
+		v.Bot = *bot
 	}
 	if v.BaseActionMask == nil {
 		v.BaseActionMask = []string{}
@@ -597,7 +623,7 @@ func isMember(ctx context.Context, db *postgres.Pool, workspaceID, userID uuid.U
 
 func isReservedCode(code string) bool {
 	switch code {
-	case CodeOwner, CodeAdmin, CodeModerator, CodeMember:
+	case CodeOwner, CodeAdmin, CodeModerator, CodeMember, CodeAssistant:
 		return true
 	}
 	return false

@@ -1,5 +1,104 @@
 import { expect, test } from "@playwright/test";
 
+test("the editor previews the published card and saves styling and links separately", async ({ page }) => {
+  const account = {
+    displayName: "Тестировщик",
+    avatarMediaId: "fixture-avatar",
+    bannerMediaId: "fixture-banner",
+    bannerColor: "#644a98",
+    profileTheme: "#182b46,#397d94",
+    nameGradient: "#78d8ef,#bac5ff",
+    badgeEmoji: "⭐",
+    badgeLabel: "Экспедиция",
+    avatarDecoration: "frost",
+    profileEffect: "aurora",
+    bio: "Готов к **полёту**",
+  };
+  const pixel = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a/l8AAAAASUVORK5CYII=",
+    "base64",
+  );
+  await page.route(/\/media\/fixture-(?:avatar|banner)$/, route => route.fulfill({ body: pixel, contentType: "image/png" }));
+  await page.route("**/api/v1/users/me/banner", route => route.fulfill({ json: { bannerColor: account.bannerColor } }));
+  const styling: Record<string, string>[] = [];
+  const writes: unknown[] = [];
+  await page.route("**/api/v1/users/me", route => {
+    if (route.request().method() === "PUT") styling.push(route.request().postDataJSON());
+    return route.fulfill({ json: {
+      id: "qa-me", username: "qa_me", email: "qa@example.test", ...account, ...styling.at(-1),
+    } });
+  });
+  await page.route("**/api/v1/users/me/widgets", route => {
+    const body = route.request().postDataJSON();
+    writes.push(body);
+    return route.fulfill({ json: { items: body.widgets } });
+  });
+  await page.evaluate(fixture => {
+    const qa = (window as any).__CIRVO_QA__;
+    Object.assign(qa.state().me, fixture);
+    qa.render();
+  }, account);
+  await page.locator("#open-self-profile").click();
+  const published = page.locator(".user-profile-popup");
+  const previews = async (card: typeof published) => {
+    const banner = card.locator(".user-profile-banner");
+    const avatar = card.locator(".user-profile-avatar");
+    await expect(banner).toHaveAttribute("data-banner-loaded", "fixture-banner");
+    await expect(avatar.locator("img")).toBeAttached();
+    return {
+      hasBannerImage: await banner.evaluate(el => getComputedStyle(el).backgroundImage.startsWith('url("blob:')),
+      effect: await banner.locator(".profile-effect").getAttribute("class"),
+      avatar: await avatar.getAttribute("class"),
+      name: await card.locator(".user-profile-name > span:first-child").getAttribute("style"),
+      theme: await card.locator(".user-profile-card").getAttribute("style"),
+      badge: await card.locator(".profile-badge").textContent(),
+      badgeLabel: await card.locator(".profile-badge").getAttribute("data-tooltip"),
+      bio: await card.locator(".user-profile-bio").innerHTML(),
+    };
+  };
+  const original = await previews(published);
+  await page.locator("[data-self-profile-edit]").click();
+  const editor = page.locator("#profile-editor-preview");
+  expect(await previews(editor)).toEqual(original);
+  const banner = editor.locator(".user-profile-banner");
+  await page.locator("#profile-banner-remove").click();
+  await expect(banner).toHaveCSS("background-color", "rgb(100, 74, 152)");
+  await expect(banner).not.toHaveAttribute("data-banner-media", /./);
+  await page.locator('[data-profile-edit="bannerColor"]').click();
+  await page.locator("#profile-banner-color-input + button").click();
+  const colorPicker = page.locator(".cirvo-color-picker");
+  await colorPicker.getByLabel("HEX").fill("#256677");
+  await colorPicker.getByRole("button", { name: "Применить" }).click();
+  await expect(banner).toHaveCSS("background-color", "rgb(37, 102, 119)");
+  await page.locator("[data-profile-cancel]").click();
+  await expect(banner).toHaveCSS("background-color", "rgb(100, 74, 152)");
+
+  await page.locator("#ps-badge-picker").click();
+  const emoji = page.locator("#cirvo-emoji-picker .ep-card");
+  await expect(emoji).toBeVisible();
+  await emoji.locator(".ep-search").fill("сердце");
+  await page.keyboard.press("Tab");
+  expect(await page.evaluate(() => !!document.activeElement?.closest(".ep-card"))).toBe(true);
+  await emoji.locator('.ep-emoji[data-emoji="❤️"]').click();
+  await expect(editor.locator(".profile-badge")).toHaveText("❤️");
+  await page.locator("#ps-badge-emoji").fill("🚀");
+  await page.locator("#ps-badge-label").fill("К пилотированию");
+  await expect(editor.locator(".profile-badge")).toHaveText("🚀");
+  await expect(editor.locator(".profile-badge")).toHaveAttribute("data-tooltip", "К пилотированию");
+  await page.locator("#ps-style-save").click();
+  await expect(page.locator(".profile-style-section .profile-save-feedback")).toHaveText("Стиль сохранён");
+  expect(styling.at(-1)).toMatchObject({ badgeEmoji: "🚀", badgeLabel: "К пилотированию" });
+  expect(writes).toHaveLength(0);
+
+  await page.locator("#pw-add").click();
+  await page.locator("[data-widget-label='0']").fill("Портфолио");
+  await page.locator("[data-widget-url='0']").fill("https://example.com");
+  await page.locator("#pw-save").click();
+  await expect(page.locator(".profile-widgets-section .profile-save-feedback")).toHaveText("Виджеты сохранены");
+  expect(styling).toHaveLength(1);
+  expect(writes).toHaveLength(1);
+});
+
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/**", route => route.fulfill({ json: { items: [] } }));
   await page.routeWebSocket("**/ws*", () => {});
@@ -42,7 +141,7 @@ test("self mini-profile opens above the strip, shares status and enters profile 
 });
 
 test("member mini-profile follows live presence and dismisses without losing composer draft", async ({ page }) => {
-  await page.locator("#send-form input[name=body]").fill("Черновик сообщения");
+  await page.locator("#send-form textarea[name=body]").fill("Черновик сообщения");
   await page.locator('[data-member-user="qa-user-0"]').click();
   const profile = page.locator(".user-profile-popup");
   await expect(profile).toBeVisible();
@@ -53,7 +152,7 @@ test("member mini-profile follows live presence and dismisses without losing com
   await profile.locator(".user-profile-close").click();
   await expect(profile).toHaveCount(0);
   await expect(page.locator('[data-member-user="qa-user-0"]')).toBeFocused();
-  await expect(page.locator("#send-form input[name=body]")).toHaveValue("Черновик сообщения");
+  await expect(page.locator("#send-form textarea[name=body]")).toHaveValue("Черновик сообщения");
 });
 
 test("message authors open the same anchored mini-profile by keyboard", async ({ page }) => {

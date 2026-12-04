@@ -17,6 +17,7 @@ import (
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
 	"github.com/NotReptile/Cirvo/libs/shared-go/jwtauth"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
+	"github.com/NotReptile/Cirvo/libs/shared-go/voicemembership"
 	sharedticket "github.com/NotReptile/Cirvo/libs/shared-go/wsticket"
 	"github.com/NotReptile/Cirvo/services/realtime/internal/eventjournal"
 	"github.com/NotReptile/Cirvo/services/realtime/internal/hub"
@@ -29,7 +30,8 @@ const (
 	closeReasonAuth = "unauthorized"
 	// G.6.b: минимальный интервал между subscription.refresh per-connection —
 	// каждый refresh ходит в БД, спам с клиента не должен её дёргать.
-	refreshThrottle = 2 * time.Second
+	refreshThrottle   = 2 * time.Second
+	voicePingThrottle = 10 * time.Second
 )
 
 // Dispatcher routes a single inbound client→server frame. Implementations must
@@ -224,6 +226,7 @@ func uuidStrings(ids []uuid.UUID) []string {
 func (m *Module) readLoop(ctx context.Context, cancel context.CancelFunc, wsConn *websocket.Conn, conn *hub.Connection) {
 	defer cancel()
 	var lastRefresh time.Time
+	var lastVoicePing time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -252,6 +255,23 @@ func (m *Module) readLoop(ctx context.Context, cancel context.CancelFunc, wsConn
 			continue
 		}
 		if env.Event == "" {
+			continue
+		}
+		if env.Event == "ping" {
+			var pulse struct {
+				MembershipID uuid.UUID `json:"voiceMembershipId"`
+				Owner        uuid.UUID `json:"voiceLeaseOwner"`
+			}
+			if time.Since(lastVoicePing) >= voicePingThrottle && json.Unmarshal(env.Payload, &pulse) == nil &&
+				pulse.MembershipID != uuid.Nil && pulse.Owner != uuid.Nil {
+				lastVoicePing = time.Now()
+				leaseCtx, stopLease := context.WithTimeout(ctx, 3*time.Second)
+				live, err := voicemembership.Renew(leaseCtx, m.db, conn.UserID, conn.SessionID, pulse.MembershipID, &pulse.Owner)
+				stopLease()
+				if err == nil && !live {
+					m.sendControl(conn, "voice.session_changed", map[string]string{"sessionId": conn.SessionID.String()})
+				}
+			}
 			continue
 		}
 		// G.6.b: клиент просит перечитать workspace-membership без разрыва WS

@@ -18,14 +18,14 @@ test("presence and typing leave composer, message nodes and scroll intact", asyn
   page,
 }) => {
   await page
-    .locator("#send-form input[name=body]")
+    .locator("#send-form textarea[name=body]")
     .fill("Несохранённый черновик");
   const result = await page.evaluate(() => {
     const qa = (window as any).__CIRVO_QA__,
       list = document.querySelector("#message-list") as HTMLElement;
     const input = document.querySelector(
-      "#send-form input[name=body]",
-    ) as HTMLInputElement;
+      "#send-form textarea[name=body]",
+    ) as HTMLTextAreaElement;
     const row = list.querySelector(".message");
     list.scrollTop -= 300;
     const top = list.scrollTop;
@@ -42,7 +42,7 @@ test("presence and typing leave composer, message nodes and scroll intact", asyn
     return {
       presenceMs,
       sameInput:
-        input === document.querySelector("#send-form input[name=body]"),
+        input === document.querySelector("#send-form textarea[name=body]"),
       sameRow: row === list.querySelector(".message"),
       value: input.value,
       focused: input === document.activeElement,
@@ -134,9 +134,9 @@ test("edit draft survives full renders, one submit stays one request", async ({
   await page
     .locator('.message[data-id="qa-message-2999"] .action-edit')
     .click();
-  const edit = page.locator(".edit-form input[name=body]");
+  const edit = page.locator(".edit-form textarea[name=body]");
   await edit.fill("Новый черновик правки");
-  await page.locator("#send-form input[name=body]").focus();
+  await page.locator("#send-form textarea[name=body]").focus();
   await page.evaluate(() => {
     const qa = (window as any).__CIRVO_QA__;
     for (let i = 0; i < 20; i++) qa.render();
@@ -358,10 +358,11 @@ test("chat and direct messages fill the window while overlay regions update", as
           const rect = (selector: string) =>
             document.querySelector(selector)!.getBoundingClientRect();
           const shell = rect(".shell");
+          const padding = parseFloat(getComputedStyle(document.querySelector(".shell")!).paddingBottom);
           return {
             viewportGap: innerHeight - shell.bottom,
-            contentGap: shell.bottom - rect(".content").bottom,
-            userGap: shell.bottom - rect(".user-strip").bottom,
+            contentGap: shell.bottom - padding - rect(".content").bottom,
+            userGap: rect(".ch-panel").bottom - parseFloat(getComputedStyle(document.querySelector(".ch-panel")!).borderBottomWidth) - rect(".user-strip").bottom,
           };
         });
         expect(Math.abs(layout.viewportGap)).toBeLessThanOrEqual(1);
@@ -377,6 +378,126 @@ test("chat and direct messages fill the window while overlay regions update", as
       await checkHeight();
     }
   }
+});
+
+test("long chat headers leave room for their actions at minimum window width", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    const state = qa.state();
+    state.channels = state.channels.map((channel: any) => channel.id === "qa-chat"
+      ? { ...channel, name: "Обсуждение длинного названия канала", topic: "Тема канала" }
+      : channel);
+    qa.render();
+  });
+  const fits = (selector: string) => page.locator(selector).evaluate((title) => {
+    const actions = document.querySelector(".channel-header-actions")!;
+    return title.getBoundingClientRect().right <= actions.getBoundingClientRect().left;
+  });
+  expect(await fits(".channel-header-name")).toBe(true);
+  await page.locator("#open-search").click();
+  await expect(page.locator("#search-input")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    const state = qa.state();
+    const parent = state.channels.find((channel: any) => channel.id === "qa-chat");
+    state.channels = [...state.channels, {
+      ...parent, id: "qa-thread", kind: "thread", parentChannelId: parent.id,
+      name: "Длинное название треда с обсуждением",
+    }];
+    state.selectedChannelId = "qa-thread";
+    state.messages = [];
+    qa.render();
+  });
+  expect(await fits(".thread-parent-name")).toBe(true);
+  expect(await fits(".channel-header-name")).toBe(true);
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    Object.assign(qa.state(), {
+      dmMode: true,
+      selectedChannelId: "qa-dm",
+      messages: [],
+      dms: [{
+        channelId: "qa-dm",
+        createdAt: "2026-10-01T12:00:00Z",
+        unreadCount: 0,
+        peer: {
+          userId: "qa-user-1",
+          username: "qa_user_1",
+          displayName: "Собеседник с очень длинным отображаемым именем в личных сообщениях",
+          customStatus: "Длинный пользовательский статус в личных сообщениях",
+          online: true,
+        },
+      }],
+    });
+    qa.render();
+  });
+  expect(await fits(".dm-header-info .profile-name-button")).toBe(true);
+  expect(await fits(".dm-header-info .topic")).toBe(true);
+  await page.locator("#open-pins").click();
+  await expect(page.locator(".pins-popup")).toBeVisible();
+});
+
+test("a notification for the already selected workspace leaves direct-message mode", async ({ page }) => {
+  const createdAt = "2026-10-01T12:00:00Z";
+  const message = { id: "qa-mentioned", channelId: "qa-chat", authorId: "qa-user-1", body: "Упоминание на сервере", createdAt };
+  await page.route("**/api/v1/channels/qa-chat/capabilities", (route) => route.fulfill({ json: { actions: ["channel.view", "message.write"] } }));
+  await page.route("**/api/v1/channels/qa-chat/messages?limit=50", (route) => route.fulfill({ json: { items: [message] } }));
+  await page.route("**/api/v1/notifications?limit=30", (route) => route.fulfill({
+    json: { items: [{ id: "qa-notification", kind: "mention", payload: { workspaceId: "qa-ws", channelId: "qa-chat", messageId: message.id }, createdAt }] },
+  }));
+  await page.locator("#ws-rail-dm").click();
+  await expect(page.locator(".dm-home")).toBeVisible();
+  await page.locator("#open-notifications").click();
+  await page.locator("[data-open-notif=qa-notification]").click();
+  await expect(page.locator(".message[data-id=qa-mentioned]")).toHaveClass(/highlight/);
+  await expect(page.locator(".channel-list [data-ch=qa-chat]")).toHaveClass(/active/);
+  await expect(page.locator("#ws-rail-dm")).not.toHaveClass(/active/);
+});
+
+test("an upload that finishes after navigation stays in its original draft", async ({ page }) => {
+  const createdAt = "2026-10-01T12:00:00Z";
+  const actions = ["channel.view", "message.write", "message.attach"];
+  const dm = { channelId: "qa-dm", peer: { userId: "qa-user-1", username: "qa_user_1", online: true }, createdAt, unreadCount: 0 };
+  await page.route("**/api/v1/dm", (route) => route.fulfill({ json: { items: [dm] } }));
+  await page.route("**/capabilities", (route) => route.fulfill({ json: { actions } }));
+  await page.route("**/qa-ws/channels", (route) => route.fulfill({
+    json: { items: [{ id: "qa-chat", workspaceId: "qa-ws", kind: "text", name: "общий", isPrivate: false, position: 0, createdAt, actions }] },
+  }));
+  let releaseUpload!: () => void;
+  const uploadGate = new Promise<void>((resolve) => { releaseUpload = resolve; });
+  await page.route("**/api/v1/uploads", async (route) => {
+    await uploadGate;
+    await route.fulfill({ json: {
+      id: "qa-upload", filename: "для канала.txt", contentType: "text/plain",
+      sizeBytes: 4, url: "/api/v1/media/qa-upload",
+    } });
+  });
+  const requested = page.waitForRequest("**/api/v1/uploads");
+  await page.locator("#attach-input").setInputFiles({
+    name: "для канала.txt", mimeType: "text/plain", buffer: Buffer.from("test"),
+  });
+  await requested;
+  await expect(page.locator('#send-form button[type="submit"]')).toBeDisabled();
+  await page.locator("#ws-rail-dm").click();
+  await page.locator(".dm-item[data-dm=qa-dm]").click();
+  await expect(page.locator(".dm-channel-header")).toBeVisible();
+  const uploaded = page.waitForResponse("**/api/v1/uploads");
+  releaseUpload();
+  await uploaded;
+  await expect(page.locator(".pending-chip")).toHaveCount(0);
+  await expect(page.locator('#send-form button[type="submit"]')).toBeEnabled();
+  const sent = page.waitForRequest((request) =>
+    request.method() === "POST" && request.url().endsWith("/channels/qa-dm/messages"),
+  );
+  await page.locator('#send-form textarea[name="body"]').fill("Личное сообщение без файла");
+  await page.locator('#send-form button[type="submit"]').click();
+  expect((await sent).postDataJSON().attachmentIds).toEqual([]);
+  await page.locator("[data-ws=qa-ws]").click();
+  await expect(page.locator(".pending-chip")).toContainText("для канала.txt");
+  await page.locator(".pending-remove").click();
+  await expect(page.locator(".pending-chip")).toHaveCount(0);
 });
 
 test("light theme fits supported window sizes with an active call", async ({

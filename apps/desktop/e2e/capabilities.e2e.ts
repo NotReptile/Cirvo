@@ -19,7 +19,7 @@ test("server actions control menus and composer independently of primary role", 
     qa.render();
   });
   await expect(page.locator('[data-workspace-action="manage-roles"]')).toBeVisible();
-  await expect(page.locator("#send-form input[name=body]")).toBeDisabled();
+  await expect(page.locator("#send-form textarea[name=body]")).toBeDisabled();
   await expect(page.locator(".action-react")).toHaveCount(0);
   await page.evaluate(async () => {
     const caps = (window as any).__CIRVO_QA__.capabilities;
@@ -74,7 +74,7 @@ test("RBAC invalidations coalesce, clear inaccessible channel and leave its voic
       getLocalStream: () => null, getRemoteStream: () => null, isActive: () => false } as any);
     for (let i = 0; i < 20; i++) qa.event({ event: "permissions.updated", workspaceId: "qa-ws", payload: {} });
   });
-  await expect(page.locator("#send-form input[name=body]")).toBeDisabled();
+  await expect(page.locator("#send-form textarea[name=body]")).toBeDisabled();
   release();
   await expect.poll(() => page.evaluate(() => (window as any).__leftVoice)).toBe(true);
   await expect.poll(() => page.evaluate(() => (window as any).__CIRVO_QA__.state().selectedChannelId)).toBeNull();

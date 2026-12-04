@@ -6,7 +6,7 @@
 // K.5/K.9: собственная screen-share pipeline через `xcap`. Регистрируем
 // command'ы только под десктопом (xcap не поддерживает mobile).
 //
-// K.5(c): системный звук через cpal+WASAPI loopback. Доступен только на
+// Изолированный звук через WASAPI process loopback. Доступен только на
 // Windows — WASAPI Win-only. На mac/linux команды отсутствуют, фронт
 // детектит ошибку invoke и не добавляет audio-track к screen-share.
 
@@ -15,6 +15,12 @@ mod screen_capture;
 
 #[cfg(target_os = "windows")]
 mod screen_audio;
+
+#[cfg(target_os = "windows")]
+mod system_activity;
+
+#[cfg(target_os = "windows")]
+mod taskbar_icon;
 
 // Нативные плашки WebView2 (разрешение микрофона/камеры, «сохранить пароль»)
 // гасим на стороне шелла — Win-only, см. комментарий в модуле.
@@ -29,6 +35,9 @@ mod server_updater;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "windows")]
+    std::thread::spawn(taskbar_icon::refresh);
+
     let builder = tauri::Builder::default();
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -51,6 +60,7 @@ pub fn run() {
             screen_capture::screen_capture_stop_all,
             screen_audio::screen_audio_start,
             screen_audio::screen_audio_stop,
+            system_activity::system_idle_ms,
             token_store::load_auth_tokens,
             token_store::save_auth_tokens,
             server_updater::check_server_update,
@@ -70,9 +80,29 @@ pub fn run() {
     // on_page_load, а не setup: PlatformWebview готов гарантированно, и хук
     // не конфликтует с чужим содержимым setup-замыкания.
     #[cfg(target_os = "windows")]
-    let builder = builder.on_page_load(|webview, _payload| {
-        webview_tweaks::install(webview);
-    });
+    let builder = builder
+        .setup(|app| {
+            use tauri::Manager;
+            if let (Some(main), Ok(resources)) = (app.get_webview_window("main"), app.path().resource_dir()) {
+                let icon = resources.join("icons/cirvo-loop.ico");
+                if let Ok(hwnd) = main.hwnd() {
+                    if icon.is_file() {
+                        let _ = taskbar_icon::set_group_icon(hwnd, &icon, &app.config().identifier);
+                    }
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                if let Ok(hwnd) = window.hwnd() {
+                    let _ = taskbar_icon::clear_group_icon(hwnd);
+                }
+            }
+        })
+        .on_page_load(|webview, _payload| {
+            webview_tweaks::install(webview);
+        });
 
     builder
         .run(tauri::generate_context!())

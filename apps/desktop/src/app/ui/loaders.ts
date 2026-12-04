@@ -1,9 +1,11 @@
 import { remoteAudioRouter } from "../../call/remoteAudio";
+import { toggleCameraFromUI } from "./cameraPreview";
 import { getVoiceSettings } from "../../call/voiceSettings";
 import { confirmDialog } from "../dialogs";
 import { bindEvent } from "../dom";
 import { describeError } from "../errors";
-import { applyPresenceSnapshot, decideAutomaticStatus, presenceRevision, syncPresenceSurfaces } from "../presence";
+import { applyPresenceSnapshot, decideAutomaticStatus, hasPresenceActivity, isConversationActive, presenceRevision, syncPresenceSurfaces } from "../presence";
+import { getSystemIdleMilliseconds } from "../tauriActivity";
 import { requestNotificationPermission, showDesktopNotification } from "../tauriNotifications";
 import {
   dispatchKeyDown as dispatchHotkeyDown,
@@ -14,6 +16,7 @@ import {
   releaseAllHold,
 } from "../hotkeys";
 import { t } from "../i18n";
+import { icon } from "../icons";
 import {
   getNotificationSettings,
   playNotificationSound,
@@ -35,35 +38,39 @@ import type {
   FriendItem,
   Invite,
   Me,
-  Member,
   Message,
   NotifLevel,
   NotificationItem,
   NotificationPayload,
   PresenceMode,
   SearchHit,
-  VoicePeekParticipant,
 } from "../types";
 import { formatTimeSmart } from "../util/format";
 import { escapeHtml } from "../util/html";
+import { assistantActivity } from "./assistantActivity";
+import { assistantEnabled, assistantProfileOpen } from "./assistantProfile";
+import { dismissAssistantProfile } from "./profile";
 import { authorColorStyle, describePeer } from "./callView";
 import { setTransientStatus } from "./helpers";
-import { mergeHistory, resetHistory } from "./history";
+import { abandonInitialHistory, beginInitialHistory, finishInitialHistory, isCurrentInitialHistory, mergeHistory } from "./history";
 import { jumpToMessage, updateMessageList } from "./messageList";
 import { renderBody } from "./messageView";
 import { loadAllVoicePeeks, loadWorkspaces, selectWorkspace } from "./session";
 import { maybeCaptureKey } from "./settingsHotkeys";
 import { loadWsRoles } from "./shell";
+import { loadMembers } from "./loadMembers";
+import { applyAppearanceSnapshot, profileAppearanceRevision } from "./profileAppearance";
+export { loadMembers } from "./loadMembers";
 import { channelCapabilities, loadChannelCapabilities, loadWorkspaceCapabilities } from "./capabilities";
+import { loadVoicePeek } from "./voicePeeks";
 
 export async function selectChannel(id: string): Promise<void> {
-  resetHistory();
+  const history = beginInitialHistory(id);
   uiContext.state.selectedChannelId = id;
   uiContext.state.windowStart = null;
   uiContext.state.messages = [];
   uiContext.state.editingMessageId = null;
   uiContext.state.pinsPopupOpen = false;
-  uiContext.state.voicePeek = null;
   uiContext.state.replyingTo = null;
   uiContext.state.messagesCursor = null;
   uiContext.state.messagesHasMore = false;
@@ -75,27 +82,22 @@ export async function selectChannel(id: string): Promise<void> {
   const ch = uiContext.state.channels.find((c) => c.id === id);
   if (Array.isArray(ch?.actions)) channelCapabilities.set(id, { mode: "known", actions: ch.actions });
   else await loadChannelCapabilities(id);
-  if (uiContext.state.selectedChannelId !== id) return;
+  if (!isCurrentInitialHistory(history)) {
+    abandonInitialHistory(history);
+    return;
+  }
   if (ch?.kind === "voice") {
+    abandonInitialHistory(history);
     try {
-      const data = await uiContext.httpClient.get<{
-        items: VoicePeekParticipant[];
-      }>(`/api/v1/channels/${id}/voice/participants`);
-      if (uiContext.state.selectedChannelId === id) {
-        uiContext.state.voicePeek = {
-          channelId: id,
-          participants: data.items ?? [],
-        };
-        render();
-      }
+      await loadVoicePeek(ch.workspaceId, id);
     } catch (err) {
-      uiContext.state.status = describeError(err);
-      render();
+      if (uiContext.state.selectedChannelId === id) setTransientStatus(describeError(err));
     }
     return;
   }
   // Wave 9: форум — вместо сообщений грузим список постов.
   if (ch?.kind === "forum") {
+    abandonInitialHistory(history);
     await loadForumPosts(id);
     return;
   }
@@ -108,9 +110,11 @@ export async function selectChannel(id: string): Promise<void> {
     uiContext.httpClient.get<{ items: Message[]; nextCursor?: string }>(
       `/api/v1/channels/${id}/messages?limit=50`,
     ),
-  ]);
-  if (uiContext.state.selectedChannelId !== id) return; // юзер уже сменил канал
-  uiContext.state.messages = (data.items ?? []).slice().reverse();
+  ]).catch((error: unknown) => {
+    abandonInitialHistory(history);
+    throw error;
+  });
+  if (!finishInitialHistory(history, (data.items ?? []).slice().reverse())) return;
   uiContext.state.messagesCursor = data.nextCursor || null;
   uiContext.state.messagesHasMore = !!data.nextCursor;
   uiContext.state.stickToBottom = true;
@@ -295,79 +299,89 @@ export function renderUpdateBanner(): string {
   return "";
 }
 
-// Авторитетный resync. Generation token не даёт медленному ответу от старого
-// reconnect перезаписать состояние, уже полученное более новым циклом.
+// При смене воркспейса устаревшие ответы отбрасываются, но исходный
+// WebSocket-снимок остаётся активным и сохраняет накопленные события.
 export async function resyncAfterReconnect(
   cursorToAcknowledge?: number,
 ): Promise<void> {
-  const generation = ++uiContext.syncGeneration;
-  const previousWorkspace = uiContext.state.selectedWorkspaceId;
-  try {
-    await loadWorkspaces(generation);
-    if (generation !== uiContext.syncGeneration) return;
+  const realtime = uiContext.realtimeClient;
+  const snapshotId = realtime.getPendingSnapshotId();
+  if (snapshotId === null) return;
+  while (realtime.getPendingSnapshotId() === snapshotId) {
+    const generation = ++uiContext.syncGeneration;
+    try {
+      if (!(await loadSnapshot(generation))) continue;
+      if (realtime.getPendingSnapshotId() !== snapshotId) return;
+      realtime.completeSnapshot(cursorToAcknowledge);
+      render();
+    } catch (err) {
+      if (generation !== uiContext.syncGeneration) continue;
+      if (realtime.getPendingSnapshotId() === snapshotId) uiContext.state.status = describeError(err);
+    }
+    return;
+  }
+}
 
-    const workspaceId =
-      uiContext.state.selectedWorkspaceId ?? previousWorkspace;
-    if (
-      workspaceId &&
-      uiContext.state.workspaces.some((w) => w.id === workspaceId)
-    ) {
-      const [channelsResp, categoriesResp] = await Promise.all([
-        uiContext.httpClient.get<{ items: Channel[] }>(
-          `/api/v1/workspaces/${workspaceId}/channels`,
-        ),
-        uiContext.httpClient
-          .get<{ items: ChannelCategory[] }>(
-            `/api/v1/workspaces/${workspaceId}/categories`,
-          )
-          .catch(() => ({ items: [] })),
-      ]);
-      if (
-        generation !== uiContext.syncGeneration ||
-        uiContext.state.selectedWorkspaceId !== workspaceId
-      )
-        return;
-      uiContext.state.channels = channelsResp.items ?? [];
-      for (const channel of uiContext.state.channels) {
-        if (channel.actions) channelCapabilities.set(channel.id, { mode: "known", actions: channel.actions });
-        else channelCapabilities.delete(channel.id);
-      }
-      uiContext.state.categories = categoriesResp.items ?? [];
-      if (
-        uiContext.state.selectedChannelId &&
-        !uiContext.state.channels.some(
-          (c) => c.id === uiContext.state.selectedChannelId,
-        ) &&
-        !uiContext.state.dms.some(
-          (d) => d.channelId === uiContext.state.selectedChannelId,
+async function loadSnapshot(generation: number): Promise<boolean> {
+  const previousWorkspace = uiContext.state.selectedWorkspaceId;
+  await loadWorkspaces(generation);
+  if (generation !== uiContext.syncGeneration) return false;
+
+  const workspaceId = uiContext.state.selectedWorkspaceId ?? previousWorkspace;
+  if (
+    workspaceId &&
+    uiContext.state.workspaces.some((w) => w.id === workspaceId)
+  ) {
+    const [channelsResp, categoriesResp] = await Promise.all([
+      uiContext.httpClient.get<{ items: Channel[] }>(
+        `/api/v1/workspaces/${workspaceId}/channels`,
+      ),
+      uiContext.httpClient
+        .get<{ items: ChannelCategory[] }>(
+          `/api/v1/workspaces/${workspaceId}/categories`,
         )
-      ) {
-        uiContext.state.selectedChannelId = null;
-        uiContext.state.messages = [];
-      }
-      await Promise.all([
-        loadMembers(generation),
-        loadUnread(workspaceId, generation),
-        loadWsRoles(workspaceId, generation),
-        loadAllVoicePeeks(workspaceId, generation),
-        loadWorkspaceCapabilities(workspaceId),
-        ...(uiContext.state.selectedChannelId ? [loadChannelCapabilities(uiContext.state.selectedChannelId)] : []),
-      ]);
+        .catch(() => ({ items: [] })),
+    ]);
+    if (
+      generation !== uiContext.syncGeneration ||
+      uiContext.state.selectedWorkspaceId !== workspaceId
+    ) {
+      return false;
+    }
+    uiContext.state.channels = channelsResp.items ?? [];
+    for (const channel of uiContext.state.channels) {
+      if (channel.actions) channelCapabilities.set(channel.id, { mode: "known", actions: channel.actions });
+      else channelCapabilities.delete(channel.id);
+    }
+    uiContext.state.categories = categoriesResp.items ?? [];
+    if (
+      uiContext.state.selectedChannelId &&
+      !uiContext.state.channels.some(
+        (c) => c.id === uiContext.state.selectedChannelId,
+      ) &&
+      !uiContext.state.dms.some(
+        (d) => d.channelId === uiContext.state.selectedChannelId,
+      )
+    ) {
+      uiContext.state.selectedChannelId = null;
+      uiContext.state.messages = [];
     }
     await Promise.all([
-      loadNotifications(generation),
-      loadDMs(generation),
-      loadFriends(generation),
-      backfillSelectedChannel(generation),
+      loadMembers(generation),
+      loadUnread(workspaceId, generation),
+      loadWsRoles(workspaceId, generation),
+      loadAllVoicePeeks(workspaceId, generation),
+      loadWorkspaceCapabilities(workspaceId),
+      ...(uiContext.state.selectedChannelId ? [loadChannelCapabilities(uiContext.state.selectedChannelId)] : []),
     ]);
-    if (generation !== uiContext.syncGeneration) return;
-    if (cursorToAcknowledge !== undefined)
-      uiContext.realtimeClient.completeSnapshot(cursorToAcknowledge);
-    render();
-  } catch (err) {
-    if (generation === uiContext.syncGeneration)
-      uiContext.state.status = describeError(err);
   }
+  await Promise.all([
+    loadNotifications(generation),
+    loadDMs(generation),
+    loadFriends(generation),
+    backfillSelectedChannel(generation),
+  ]);
+  return generation === uiContext.syncGeneration;
 }
 
 // Догружает сообщения активного канала, пришедшие пока сокет лежал.
@@ -422,6 +436,7 @@ export async function backfillSelectedChannel(
 // (чтобы освежить lastMessageAt/unread, если что-то пришло пока юзер был в ws).
 export async function loadDMs(generation?: number): Promise<void> {
   const started = presenceRevision();
+  const appearanceStarted = profileAppearanceRevision();
   uiContext.state.dmsLoading = true;
   try {
     const data = await uiContext.httpClient.get<{ items: DMItem[] }>(
@@ -431,7 +446,7 @@ export async function loadDMs(generation?: number): Promise<void> {
       return;
     uiContext.state.dms = (data.items ?? []).map((d) => ({
       ...d,
-      peer: applyPresenceSnapshot(d.peer.userId, d.peer, started),
+      peer: applyAppearanceSnapshot(d.peer.userId, applyPresenceSnapshot(d.peer.userId, d.peer, started), appearanceStarted),
       unreadCount:
         d.channelId === uiContext.state.selectedChannelId ? 0 : d.unreadCount,
     }));
@@ -455,10 +470,12 @@ export async function openDMWith(req: {
 }): Promise<void> {
   if (uiContext.state.dmOpening) return;
   uiContext.state.dmOpening = true;
+  const appearanceStarted = profileAppearanceRevision();
   uiContext.state.dmFindError = null;
   render();
   try {
     const dm = await uiContext.httpClient.post<DMItem>("/api/v1/dm", req);
+    dm.peer = applyAppearanceSnapshot(dm.peer.userId, dm.peer, appearanceStarted);
     // upsert в state.dms
     const idx = uiContext.state.dms.findIndex(
       (d) => d.channelId === dm.channelId,
@@ -593,6 +610,7 @@ export async function loadFriends(generation?: number): Promise<void> {
     if (generation !== undefined && generation !== uiContext.syncGeneration)
       return;
     uiContext.state.friends = (data.items ?? []).map((f) => applyPresenceSnapshot(f.userId, f, started));
+    readAcceptedRequests();
     uiContext.state.blockedIds = new Set(
       uiContext.state.friends
         .filter((f) => f.status === "blocked")
@@ -761,6 +779,7 @@ export async function loadNotifications(generation?: number): Promise<void> {
       return;
     uiContext.state.notifications = list.items ?? [];
     uiContext.state.notificationsUnread = count.unread ?? 0;
+    readAcceptedRequests();
   } catch (err) {
     uiContext.state.status = describeError(err);
   } finally {
@@ -830,7 +849,7 @@ export function maybeShowBrowserNotification(item: NotificationItem): void {
   const settings = getNotificationSettings();
   // Wave 4: серверный kind вместо эвристики по snippet'у.
   if (settings.muteEveryone && item.kind === "mention_everyone") return;
-  playNotificationSound();
+  if (item.kind !== "call_incoming") playNotificationSound();
   if (!settings.desktopEnabled) return;
   const title = notificationTitle(item);
   const body = notificationBody(item);
@@ -849,7 +868,7 @@ export function notificationTitle(item: NotificationItem): string {
     case "call_incoming":
       return `Входящий звонок от ${actor}`;
     case "friend_request":
-      return `${actor} хочет добавить вас в друзья`;
+      return isAcceptedRequest(item) ? `${actor} теперь у вас в друзьях` : `${actor} хочет добавить вас в друзья`;
     case "friend_accept":
       return `${actor} принял вашу заявку в друзья`;
   }
@@ -858,15 +877,25 @@ export function notificationTitle(item: NotificationItem): string {
 export function notificationBody(item: NotificationItem): string {
   if (item.kind === "call_incoming") return "Нажмите, чтобы открыть Cirvo";
   if (item.kind === "friend_request")
-    return "Откройте вкладку «Друзья», чтобы ответить";
+    return isAcceptedRequest(item) ? "" : "Входящая заявка в друзья";
   if (item.kind === "friend_accept") return "";
   return item.payload.snippet ?? "";
 }
 
-// H.8: PUT /users/me/status. mode="online" + custom="" → сброс к дефолту.
-let statusWrites: Promise<void> = Promise.resolve();
-let statusVersion = 0;
+let statusWrites = Promise.resolve(true);
+let manualStatusVersion = 0;
 let externalStatusVersion = 0;
+let pendingManualModes = 0;
+
+function olderPresenceVersion(candidate?: string, current?: string): boolean {
+  if (!candidate || !current || candidate === current) return false;
+  const candidateMs = Date.parse(candidate);
+  const currentMs = Date.parse(current);
+  if (candidateMs !== currentMs) return candidateMs < currentMs;
+  // PostgreSQL timestamps include microseconds. Date.parse retains only milliseconds.
+  const fraction = (value: string) => (value.match(/\.(\d+)/)?.[1] ?? "").padEnd(9, "0");
+  return fraction(candidate) < fraction(current);
+}
 
 // Серверная запись статуса (с любого устройства) — источник правды. Флаг
 // autoIdle переносится целиком: idle, выставленный другим устройством
@@ -874,9 +903,9 @@ let externalStatusVersion = 0;
 export function applySelfPresenceUpdate(p: { userId: string; mode: PresenceMode; customStatus?: string; updatedAt?: string; sessionId?: string; autoIdle?: boolean }): void {
   const me = uiContext.state.me;
   if (!me || me.id !== p.userId || p.mode === "offline") return;
-  if (p.updatedAt && me.updatedAt && Date.parse(p.updatedAt) < Date.parse(me.updatedAt)) return;
-  if (p.sessionId !== uiContext.httpClient.getTokens()?.sessionId) {
-    statusVersion++;
+  if (olderPresenceVersion(p.updatedAt, me.updatedAt)) return;
+  const external = p.sessionId !== uiContext.httpClient.getTokens()?.sessionId;
+  if (external) {
     externalStatusVersion++;
     // Другое устройство написало «В сети» — юзер активен; этот таймер не должен
     // сразу уводить статус обратно в idle.
@@ -884,10 +913,11 @@ export function applySelfPresenceUpdate(p: { userId: string; mode: PresenceMode;
   }
   me.presenceMode = p.mode;
   me.customStatus = p.customStatus ?? "";
-  me.autoIdle = Boolean(p.autoIdle);
-  uiContext.idleAutoSet = Boolean(p.autoIdle);
+  // Старый GET без флага не должен затирать уже известный тип той же записи.
+  me.autoIdle = p.autoIdle ?? (p.mode === "idle" && p.updatedAt === me.updatedAt && Boolean(me.autoIdle));
   if (p.updatedAt) me.updatedAt = p.updatedAt;
   syncPresenceSurfaces(me.id);
+  if (external && me.autoIdle && me.presenceMode === "idle") void checkAutomaticPresence();
 }
 
 // После переподключения сокета перечитываем собственный статус: события,
@@ -895,13 +925,16 @@ export function applySelfPresenceUpdate(p: { userId: string; mode: PresenceMode;
 export async function refreshSelfPresence(): Promise<void> {
   const userId = uiContext.state.me?.id;
   if (!userId) return;
+  const client = uiContext.httpClient;
+  const sessionId = client.getTokens()?.sessionId;
   let fresh: Me;
   try {
-    fresh = await uiContext.httpClient.get<Me>("/api/v1/users/me");
+    fresh = await client.get<Me>("/api/v1/users/me");
   } catch {
     return;
   }
-  if (uiContext.state.me?.id !== userId || !fresh.updatedAt) return;
+  if (uiContext.state.me?.id !== userId || uiContext.httpClient !== client ||
+      client.getTokens()?.sessionId !== sessionId || !fresh.updatedAt) return;
   applySelfPresenceUpdate({
     userId,
     mode: fresh.presenceMode ?? "online",
@@ -912,52 +945,69 @@ export async function refreshSelfPresence(): Promise<void> {
   render(new Set(["presence"]));
 }
 
-export async function saveStatus(
-  mode: PresenceMode,
-  customStatus: string,
-  automatic = false,
-): Promise<void> {
+export function saveStatus(mode: PresenceMode, automatic = false): Promise<boolean> {
+  return savePresence({ mode }, automatic);
+}
+
+export function saveCustomStatus(customStatus: string): Promise<boolean> {
+  return savePresence({ customStatus });
+}
+
+function savePresence(patch: { mode?: PresenceMode; customStatus?: string }, automatic = false): Promise<boolean> {
   const me = uiContext.state.me;
-  if (!me) return;
+  if (!me) return Promise.resolve(false);
   const userId = me.id;
-  const version = ++statusVersion;
-  if (!automatic) { uiContext.idleAutoSet = false; uiContext.idleLastActivity = Date.now(); }
+  const client = uiContext.httpClient;
+  const sessionId = client.getTokens()?.sessionId;
+  const manualMode = !automatic && patch.mode !== undefined;
+  if (manualMode) {
+    pendingManualModes++;
+    manualStatusVersion++;
+    uiContext.idleLastActivity = Date.now();
+  }
+  const version = manualStatusVersion;
+  const currentUser = () => uiContext.state.me?.id === userId && uiContext.httpClient === client &&
+    client.getTokens()?.sessionId === sessionId;
+
   const write = async () => {
-   if (uiContext.state.me?.id !== userId || (automatic && version !== statusVersion)) return;
-   const external = externalStatusVersion;
-   const expectedMode = uiContext.state.me.presenceMode ?? "online";
-   const expectedUpdatedAt = uiContext.state.me.updatedAt;
-   if (automatic && (!expectedUpdatedAt || (mode === "idle" && expectedMode !== "online") || (mode === "online" && expectedMode !== "idle"))) { uiContext.idleAutoSet = false; return; }
-   try {
-    const updated = await uiContext.httpClient.put<{
-      presenceMode?: PresenceMode;
-      customStatus?: string;
-      updatedAt?: string;
-      autoIdle?: boolean;
-    }>("/api/v1/users/me/status", { mode, customStatus, ...(automatic ? { automatic: true, expectedMode, expectedUpdatedAt } : {}) });
-    if (uiContext.state.me?.id === userId && external === externalStatusVersion) {
-      uiContext.state.me.presenceMode =
-        (updated.presenceMode as PresenceMode | undefined) ?? mode;
-      uiContext.state.me.customStatus = updated.customStatus ?? "";
-      if (updated.updatedAt) uiContext.state.me.updatedAt = updated.updatedAt;
-      uiContext.state.me.autoIdle = Boolean(updated.autoIdle);
-      syncPresenceSurfaces(userId);
-      if (version === statusVersion) {
-        // Сервер отвечает правдой: если предусловие не сошлось, он вернёт текущее
-        // состояние, и флаг покажет, нужно ли ещё раз вернуть «В сети».
-        uiContext.idleAutoSet = Boolean(updated.autoIdle);
-        uiContext.state.statusMenu = null;
+    const current = uiContext.state.me;
+    if (!current || !currentUser()) return false;
+    if (automatic && (version !== manualStatusVersion || pendingManualModes ||
+        !current.updatedAt || automaticPresenceAction() !== patch.mode)) return false;
+
+    const external = externalStatusVersion;
+    try {
+      const updated = await client.put<Pick<Me, "presenceMode" | "customStatus" | "updatedAt" | "autoIdle">>(
+        "/api/v1/users/me/status",
+        automatic ? { ...patch, automatic: true, expectedMode: current.presenceMode ?? "online", expectedUpdatedAt: current.updatedAt } : patch,
+      );
+      if (currentUser()) {
+        const self = uiContext.state.me!;
+        // A CAS no-op returns the current server profile. Accept its revision even if
+        // a realtime event arrived during the request, unless that event is newer.
+        if (olderPresenceVersion(updated.updatedAt, self.updatedAt) ||
+            (!updated.updatedAt && external !== externalStatusVersion)) return true;
+        self.presenceMode = updated.presenceMode ?? patch.mode ?? self.presenceMode;
+        // The API omits empty custom status values.
+        self.customStatus = updated.customStatus ?? "";
+        if (updated.updatedAt) self.updatedAt = updated.updatedAt;
+        if (updated.autoIdle !== undefined) self.autoIdle = updated.autoIdle;
+        syncPresenceSurfaces(userId);
         render(new Set(["presence"]));
       }
+      return true;
+    } catch (error) {
+      if (currentUser()) {
+        uiContext.state.status = describeError(error);
+        render(new Set(["presence", "status"]));
+      }
+      return false;
     }
-   } catch (err) {
-    // Не удалось вернуть «В сети»: сервер, скорее всего, всё ещё в idle.
-    // Оставляем флаг, чтобы таймер повторил попытку, пока юзер активен.
-    if (version === statusVersion) { uiContext.idleAutoSet = automatic && mode === "online"; uiContext.state.status = describeError(err); render(new Set(["presence", "status"])); }
-   }
   };
-  statusWrites = statusWrites.then(write, write);
-  await statusWrites;
+  statusWrites = statusWrites.then(write, write).finally(() => {
+    if (manualMode) pendingManualModes--;
+  });
+  return statusWrites;
 }
 
 // I.9(b): ручной toggleMute должен отменить отложенный PTT-mute. Иначе
@@ -966,6 +1016,7 @@ export async function saveStatus(
 // рассинхронизированными. Вызывается из всех точек toggleMute (hotkey,
 // strip-кнопка, call-bar-кнопка, Tauri-global).
 export function manualToggleMute(): void {
+  if (uiContext._deafened) return;
   if (uiContext._pttReleaseTimer) {
     clearTimeout(uiContext._pttReleaseTimer);
     uiContext._pttReleaseTimer = null;
@@ -978,22 +1029,14 @@ export function manualToggleMute(): void {
 
 // K.4: deafen-toggle вынесен из hotkeys-handler в named-функцию,
 // чтобы тот же handler можно было дёрнуть из кнопки в voice-strip /
-// call-bar. Глушит все remote-стримы (`<video>` с поток-attribute'ами)
+// call-bar. Глушит все удалённые аудиопотоки
 // и сам микрофон, чтобы «глухой» юзер физически не говорил.
 export function toggleDeafen(): void {
   uiContext._deafened = !uiContext._deafened;
-  // Звук участников voice-канала идёт через remoteAudioRouter (глушим там,
-  // громкости пользователя сохраняются); <video data-voice-peer> без звука.
   remoteAudioRouter.setOutput({ deafened: uiContext._deafened });
-  for (const el of uiContext.rootEl.querySelectorAll<HTMLVideoElement>(
-    "video[data-call-remote]",
-  )) {
-    el.muted = uiContext._deafened;
-  }
-  if (uiContext._deafened) {
-    if (uiContext.voiceMgr.isActive()) uiContext.voiceMgr.setMute(true);
-    if (uiContext.callMgr.isActive()) uiContext.callMgr.setMute(true);
-  }
+  uiContext.voiceMgr.setDeafened(uiContext._deafened);
+  uiContext.callMgr.setDeafened(uiContext._deafened);
+  applyPttModeToActiveSessions();
   setTransientStatus(uiContext._deafened ? "Заглушено" : "Звук включён");
   render();
 }
@@ -1077,12 +1120,7 @@ export function installGlobalKeyboardShortcuts(): void {
       // I.4: capture-режим в hotkeys-табе перехватывает всё первым,
       // иначе нажатие Ctrl+K сразу бы открыло Quick Switcher.
       if (maybeCaptureKey(ev)) return;
-      if (ev.key === "Escape") {
-        if (uiContext.state.statusMenu) {
-          uiContext.state.statusMenu = null;
-          render();
-          return;
-        }
+      if (ev.key === "Escape" && !ev.defaultPrevented) {
         if (uiContext.state.workspaceMenuOpen) {
           uiContext.state.workspaceMenuOpen = false;
           render();
@@ -1098,9 +1136,19 @@ export function installGlobalKeyboardShortcuts(): void {
           render();
           return;
         }
+        if (uiContext.state.categoryMenu || uiContext.state.memberMenu) {
+          uiContext.state.categoryMenu = null;
+          uiContext.state.memberMenu = null;
+          render();
+          return;
+        }
         if (uiContext.state.pinsPopupOpen) {
           uiContext.state.pinsPopupOpen = false;
           render();
+          return;
+        }
+        if (assistantProfileOpen()) {
+          dismissAssistantProfile(true);
           return;
         }
         if (uiContext.state.modal) {
@@ -1139,8 +1187,8 @@ export function installGlobalKeyboardShortcuts(): void {
 export function registerHotkeyActions(): void {
   const toggleCameraWithFeedback = async () => {
     try {
-      if (uiContext.voiceMgr.isActive()) await uiContext.voiceMgr.toggleCamera();
-      else if (uiContext.callMgr.isActive()) await uiContext.callMgr.toggleCamera();
+      if (uiContext.voiceMgr.isActive()) await toggleCameraFromUI("voice");
+      else if (uiContext.callMgr.isActive()) await toggleCameraFromUI("call");
     } catch (err) {
       uiContext.state.status = describeError(err);
       render();
@@ -1149,12 +1197,16 @@ export function registerHotkeyActions(): void {
   registerHotkey("toggle-mute", () => manualToggleMute());
   registerHotkey("toggle-deafen", () => toggleDeafen());
   registerHotkey("toggle-camera", toggleCameraWithFeedback);
-  registerHotkey("toggle-screen-share", async () => {
-    if (uiContext.voiceMgr.isActive())
-      await uiContext.voiceMgr.toggleScreenShare();
-    else if (uiContext.callMgr.isActive())
-      await uiContext.callMgr.toggleScreenShare();
-  });
+  const toggleScreenWithFeedback = async () => {
+    try {
+      if (uiContext.voiceMgr.isActive())
+        await uiContext.voiceMgr.toggleScreenShare(uiContext.SCREEN_SHARE_PRESETS[uiContext.state.screenShareQuality]);
+      else if (uiContext.callMgr.isActive()) await uiContext.callMgr.toggleScreenShare();
+    } catch (err) {
+      setTransientStatus(describeError(err));
+    }
+  };
+  registerHotkey("toggle-screen-share", toggleScreenWithFeedback);
   registerHotkey("voice-disconnect", async () => {
     if (uiContext.voiceMgr.isActive()) await uiContext.voiceMgr.leave();
   });
@@ -1204,12 +1256,7 @@ export function registerHotkeyActions(): void {
     tap: toggleCameraWithFeedback,
   });
   setGlobalHandlers("toggle-screen-share", {
-    tap: async () => {
-      if (uiContext.voiceMgr.isActive())
-        await uiContext.voiceMgr.toggleScreenShare();
-      else if (uiContext.callMgr.isActive())
-        await uiContext.callMgr.toggleScreenShare();
-    },
+    tap: toggleScreenWithFeedback,
   });
   setGlobalHandlers("voice-disconnect", {
     tap: async () => {
@@ -1258,7 +1305,7 @@ export function tryEditLastOwnMessage(): boolean {
 export function focusComposer(): void {
   setTimeout(() => {
     uiContext.rootEl
-      .querySelector<HTMLInputElement>(".send-form input[name=body]")
+      .querySelector<HTMLTextAreaElement>(".send-form textarea[name=body]")
       ?.focus();
   }, 0);
 }
@@ -1276,9 +1323,10 @@ export function navigateUnreadChannel(direction: 1 | -1): void {
   const curIdx = uiContext.state.selectedChannelId
     ? unread.findIndex((c) => c.id === uiContext.state.selectedChannelId)
     : -1;
-  const next =
-    unread[(curIdx + direction + unread.length) % unread.length] ?? unread[0];
-  void selectChannel(next.id);
+  let index = direction === 1 ? 0 : unread.length - 1;
+  if (curIdx >= 0)
+    index = (curIdx + direction + unread.length) % unread.length;
+  void selectChannel(unread[index].id);
 }
 
 export function markServerRead(): void {
@@ -1307,71 +1355,122 @@ export function markServerRead(): void {
   setTransientStatus(`Отмечено прочитанным: ${channels.length}`);
 }
 
+let readingSystemIdle = false;
+let systemActivity: { idle: number; readAt: number } | null = null;
+let automaticStatusPending = false;
+let nextAutomaticRetry = 0;
+
+function conversationActive(): boolean {
+  return isConversationActive(uiContext.state.voiceSnapshot?.state, uiContext.state.callSnapshot?.state);
+}
+
+function automaticPresenceAction() {
+  const me = uiContext.state.me;
+  if (!me?.updatedAt || pendingManualModes) return "none";
+  const now = Date.now();
+  const active = hasPresenceActivity({
+    windowIdleMilliseconds: now - uiContext.idleLastActivity,
+    systemIdleMilliseconds: systemActivity ? systemActivity.idle + Math.max(0, now - systemActivity.readAt) : null,
+    conversationActive: conversationActive(),
+    thresholdMilliseconds: uiContext.IDLE_THRESHOLD_MS,
+  });
+  return decideAutomaticStatus({ presenceMode: me.presenceMode ?? "online", autoIdle: Boolean(me.autoIdle), active });
+}
+
+async function reconcileAutomaticPresence(): Promise<void> {
+  const action = automaticPresenceAction();
+  if (action === "none" || automaticStatusPending || Date.now() < nextAutomaticRetry) return;
+  automaticStatusPending = true;
+  const saved = await saveStatus(action, true);
+  automaticStatusPending = false;
+  if (!saved) nextAutomaticRetry = Date.now() + uiContext.IDLE_CHECK_INTERVAL_MS;
+  const next = automaticPresenceAction();
+  if (next !== "none" && next !== action) void reconcileAutomaticPresence();
+}
+
+export function notePresenceActivity(): void {
+  uiContext.idleLastActivity = Date.now();
+  void reconcileAutomaticPresence();
+}
+
+export async function checkAutomaticPresence(readSystemIdle = getSystemIdleMilliseconds): Promise<void> {
+  const me = uiContext.state.me;
+  if (!me?.updatedAt || readingSystemIdle) return;
+  if (conversationActive() || Date.now() - uiContext.idleLastActivity < uiContext.IDLE_THRESHOLD_MS) {
+    await reconcileAutomaticPresence();
+    return;
+  }
+  const userId = me.id;
+  const sessionId = uiContext.httpClient.getTokens()?.sessionId;
+  readingSystemIdle = true;
+  try {
+    const idle = await readSystemIdle();
+    if (uiContext.state.me?.id !== userId || uiContext.httpClient.getTokens()?.sessionId !== sessionId) return;
+    systemActivity = idle === null ? null : { idle, readAt: Date.now() };
+  } finally {
+    readingSystemIdle = false;
+  }
+  await reconcileAutomaticPresence();
+}
+
 export function startIdleAutoDetect(): void {
+  systemActivity = null;
+  nextAutomaticRetry = 0;
+  notePresenceActivity();
   if (uiContext.idleListenersAttached) return;
   uiContext.idleListenersAttached = true;
-  // Решение принимает decideAutomaticStatus по состоянию, а не по одному
-  // локальному флагу: так возврат из idle работает и после перезапуска,
-  // и после обрыва сети (флаг сохраняется до успешной записи).
-  const applyAutomatic = (active: boolean) => {
-    const me = uiContext.state.me;
-    if (!me || !me.updatedAt) return;
-    const action = decideAutomaticStatus({
-      presenceMode: me.presenceMode ?? "online",
-      autoIdle: uiContext.idleAutoSet,
-      active,
-    });
-    if (action === "online") {
-      uiContext.idleAutoSet = false;
-      void saveStatus("online", me.customStatus ?? "", true);
-    } else if (action === "idle") {
-      uiContext.idleAutoSet = true;
-      void saveStatus("idle", me.customStatus ?? "", true);
-    }
-  };
-  const onActivity = () => {
-    uiContext.idleLastActivity = Date.now();
-    applyAutomatic(true);
-  };
-  // Колесо мыши и возврат фокуса тоже активность: чтение ленты колесом не должно
-  // уводить статус в idle.
-  bindEvent(window, "mousemove", onActivity, "bind-82894", { passive: true });
-  bindEvent(window, "mousedown", onActivity, "bind-82965", { passive: true });
-  bindEvent(window, "wheel", onActivity, "bind-idle-wheel", { passive: true });
-  bindEvent(window, "keydown", onActivity, "bind-83036", { passive: true });
-  bindEvent(window, "touchstart", onActivity, "bind-83105", { passive: true });
-  bindEvent(window, "focus", onActivity, "bind-83177");
-
-  if (uiContext.idleTimer) clearInterval(uiContext.idleTimer);
-  uiContext.idleTimer = setInterval(() => {
-    const active = Date.now() - uiContext.idleLastActivity < uiContext.IDLE_THRESHOLD_MS;
-    applyAutomatic(active);
-  }, uiContext.IDLE_CHECK_INTERVAL_MS);
+  for (const type of ["mousemove", "mousedown", "wheel", "keydown", "touchstart", "focus"] as const) {
+    bindEvent(window, type, notePresenceActivity, `presence-activity-${type}`, { passive: true });
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") notePresenceActivity();
+  });
+  uiContext.idleTimer = setInterval(() => { void checkAutomaticPresence(); }, uiContext.IDLE_CHECK_INTERVAL_MS);
 }
 
 export async function requestBrowserNotificationPermission(): Promise<void> {
   await requestNotificationPermission();
 }
 
+const pendingNotificationReads = new Set<string>();
+
+function isAcceptedRequest(item: NotificationItem): boolean {
+  return item.kind === "friend_request" && uiContext.state.friends.some(friend =>
+    friend.userId === item.payload.actorId && friend.status === "accepted");
+}
+
+function readAcceptedRequests(): void {
+  for (const item of uiContext.state.notifications) {
+    if (!item.readAt && isAcceptedRequest(item)) void markNotificationRead(item);
+  }
+}
+
+export async function markNotificationRead(item: NotificationItem): Promise<void> {
+  const account = uiContext.state.me?.id;
+  if (!account || item.readAt || pendingNotificationReads.has(item.id)) return;
+  pendingNotificationReads.add(item.id);
+  try {
+    await uiContext.httpClient.post(`/api/v1/notifications/${encodeURIComponent(item.id)}/read`);
+    if (account !== uiContext.state.me?.id) return;
+    const current = uiContext.state.notifications.find(n => n.id === item.id);
+    if (!current || current.readAt) return;
+    current.readAt = new Date().toISOString();
+    uiContext.state.notificationsUnread = Math.max(0, uiContext.state.notificationsUnread - 1);
+    queueRender("all");
+  } catch {
+    // Оставляем непрочитанным до следующего открытия списка.
+  } finally {
+    pendingNotificationReads.delete(item.id);
+  }
+}
+
 export async function openNotification(item: NotificationItem): Promise<void> {
   uiContext.state.modal = null;
-  // Mark as read локально и на сервере (fire-and-forget).
-  if (!item.readAt) {
-    item.readAt = new Date().toISOString();
-    uiContext.state.notificationsUnread = Math.max(
-      0,
-      uiContext.state.notificationsUnread - 1,
-    );
-    void uiContext.httpClient
-      .post(`/api/v1/notifications/${item.id}/read`)
-      .catch(() => {
-        /* idempotent */
-      });
-  }
+  void markNotificationRead(item);
   // Wave 3: заявки в друзья ведут на экран «Друзья» (DM-home, таб pending).
   if (item.kind === "friend_request" || item.kind === "friend_accept") {
     uiContext.state.friendsTab =
-      item.kind === "friend_request" ? "pending" : "all";
+      item.kind === "friend_request" && !isAcceptedRequest(item) ? "pending" : "all";
     uiContext.state.dmMode = true;
     uiContext.state.selectedChannelId = null;
     uiContext.state.messages = [];
@@ -1389,12 +1488,11 @@ export async function openNotification(item: NotificationItem): Promise<void> {
   if (isDM) {
     uiContext.state.dmMode = true;
     if (uiContext.state.dms.length === 0) await loadDMs();
-  } else if (
-    targetWorkspace &&
-    targetWorkspace !== uiContext.state.selectedWorkspaceId
-  ) {
+  } else if (targetWorkspace) {
     uiContext.state.dmMode = false;
-    await selectWorkspace(targetWorkspace);
+    if (targetWorkspace !== uiContext.state.selectedWorkspaceId) {
+      await selectWorkspace(targetWorkspace);
+    }
   }
   if (targetChannel && targetChannel !== uiContext.state.selectedChannelId) {
     await selectChannel(targetChannel);
@@ -1491,12 +1589,13 @@ export function togglePinsPopup(channelId: string): void {
 }
 
 export function renderPinsPopup(): string {
+  const heading = `<div class="pins-popup-header">${icon("pin",{size:16})}<strong>${t("header.pins")}</strong>${uiContext.state.channelPins.length ? `<span>${uiContext.state.channelPins.length}</span>` : ""}</div>`;
   if (uiContext.state.channelPinsLoading) {
-    return `<div class="pins-popup"><div class="pins-empty">Загрузка…</div></div>`;
+    return `<div class="pins-popup">${heading}<div class="pins-empty">Загрузка…</div></div>`;
   }
   if (uiContext.state.channelPins.length === 0) {
     return `<div class="pins-popup">
-      <div class="pins-popup-header">${t("header.pins")}</div>
+      ${heading}
       <div class="pins-empty">${t("pins.empty")}</div>
     </div>`;
   }
@@ -1513,7 +1612,7 @@ export function renderPinsPopup(): string {
           ? `<em>Файл (${m.attachments.length})</em>`
           : "<em>пусто</em>";
       return `
-      <div class="pin-row" data-pin-jump="${m.id}">
+      <div class="pin-row" data-pin-jump="${escapeHtml(m.id)}" tabindex="0" role="button">
         <div class="pin-row-head">
           <span class="pin-row-author"${authorColorStyle(m.authorId)}>${escapeHtml(author)}</span>
           <span class="pin-row-time">${when}</span>
@@ -1525,7 +1624,7 @@ export function renderPinsPopup(): string {
     .join("");
   return `
     <div class="pins-popup">
-      <div class="pins-popup-header">${t("header.pins")} · ${uiContext.state.channelPins.length}</div>
+      ${heading}
       <div class="pins-popup-list">${items}</div>
     </div>
   `;
@@ -1541,29 +1640,8 @@ export function slugify(value: string): string {
     .slice(0, 64);
 }
 
-export async function loadMembers(generation?: number): Promise<void> {
-  const started = presenceRevision();
-  if (!uiContext.state.selectedWorkspaceId) return;
-  uiContext.state.membersLoading = true;
-  uiContext.state.members = [];
-  queueRender("all");
-  try {
-    const data = await uiContext.httpClient.get<{ items: Member[] }>(
-      `/api/v1/workspaces/${uiContext.state.selectedWorkspaceId}/members`,
-    );
-    if (generation !== undefined && generation !== uiContext.syncGeneration)
-      return;
-    uiContext.state.members = (data.items ?? []).map((m) => applyPresenceSnapshot(m.userId, m, started));
-  } catch (err) {
-    uiContext.state.status = describeError(err);
-  } finally {
-    uiContext.state.membersLoading = false;
-    queueRender("all");
-  }
-}
-
 // Popup-подсказка по «/» в начале композера. Переиспользует CSS mention-popup.
-export function updateSlashPopup(input: HTMLInputElement): void {
+export function updateSlashPopup(input: HTMLTextAreaElement): void {
   const popup = uiContext.rootEl.querySelector<HTMLDivElement>("#slash-popup");
   if (!popup) return;
   const m = /^\/([a-z]*)$/i.exec(input.value);
@@ -1603,6 +1681,8 @@ export function updateSlashPopup(input: HTMLInputElement): void {
   });
 }
 
+let lastTypingChannel: string | null = null;
+
 export function maybeSendTyping(): void {
   const chId = uiContext.state.selectedChannelId;
   if (!chId) return;
@@ -1611,14 +1691,16 @@ export function maybeSendTyping(): void {
   // state.channels — для них ch=undefined, шлём.
   if (ch && ch.kind !== "text" && ch.kind !== "thread") return;
   const now = Date.now();
-  if (now - uiContext.typingLastSentAt < uiContext.TYPING_SEND_INTERVAL_MS)
+  if (lastTypingChannel === chId && now - uiContext.typingLastSentAt < uiContext.TYPING_SEND_INTERVAL_MS)
     return;
-  uiContext.typingLastSentAt = now;
-  uiContext.realtimeClient.send("typing.start", { channel_id: chId });
+  if (uiContext.realtimeClient.send("typing.start", { channel_id: chId })) {
+    lastTypingChannel = chId;
+    uiContext.typingLastSentAt = now;
+  }
 }
 
 export function noteTyping(channelId: string, userId: string): void {
-  if (uiContext.state.me && userId === uiContext.state.me.id) return;
+  if (userId === uiContext.state.me?.id || uiContext.state.blockedIds.has(userId)) return;
   let perUser = uiContext.typingByChannel.get(channelId);
   if (!perUser) {
     perUser = new Map();
@@ -1666,26 +1748,40 @@ export function ensureTypingPrune(): void {
 export function updateTypingLine(): void {
   const el = uiContext.rootEl.querySelector<HTMLElement>("#typing-line");
   if (!el) return;
-  const perUser = uiContext.state.selectedChannelId
-    ? uiContext.typingByChannel.get(uiContext.state.selectedChannelId)
-    : undefined;
+  const { selectedChannelId, selectedWorkspaceId, dmMode } = uiContext.state;
+  const perUser = selectedChannelId ? uiContext.typingByChannel.get(selectedChannelId) : undefined;
   const now = Date.now();
   const names: string[] = [];
   if (perUser) {
     for (const [uid, exp] of perUser) {
-      if (exp > now) names.push(describePeer(uid));
+      if (exp > now && !uiContext.state.blockedIds.has(uid)) names.push(describePeer(uid));
     }
   }
-  if (names.length === 0) {
-    el.textContent = "";
-    el.classList.remove("active");
-    return;
-  }
-  el.classList.add("active");
-  el.textContent =
-    names.length === 1
+  const people = names.length === 0 ? ""
+    : names.length === 1
       ? t("chat.typing.one", { a: names[0] })
       : names.length === 2
         ? t("chat.typing.two", { a: names[0], b: names[1] })
         : t("chat.typing.many");
+  const assistant = !dmMode && selectedWorkspaceId && selectedChannelId && assistantEnabled()
+    ? assistantActivity(selectedWorkspaceId, selectedChannelId) : undefined;
+  for (const [kind, label, glyph] of [
+    ["people", people, "users"],
+    ["assistant", assistant?.label, "assistant"],
+  ] as const) {
+    let chip = el.querySelector<HTMLSpanElement>(`.typing-${kind}`);
+    if (!label) { chip?.remove(); continue; }
+    if (!chip) {
+      chip = document.createElement("span");
+      chip.className = `typing-chip typing-${kind}`;
+      chip.innerHTML = icon(glyph, { size: 14 });
+      chip.append(document.createElement("span"));
+      if (kind === "people") el.prepend(chip); else el.append(chip);
+    }
+    const caption = chip.lastElementChild!;
+    if (caption.textContent !== label) caption.textContent = label;
+  }
+  el.classList.toggle("active", Boolean(people || assistant));
+  if (assistant) el.dataset.assistantPhase = assistant.phase;
+  else delete el.dataset.assistantPhase;
 }

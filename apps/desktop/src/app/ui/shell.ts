@@ -1,9 +1,12 @@
 import { participantVolumes } from "../../call/participantVolumes";
+export { renderMemberContextMenu as renderMemberMenu } from "./memberContextMenu";
+import { assistantEnabled, assistantOnline } from "./assistantProfile";
+import { icon } from "../icons";
 import { bindEvent } from "../dom";
 import { t } from "../i18n";
 import { queueRender, requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import { resolveUserPresence } from "../presence";
+import { resolvePresence, resolveUserPresence } from "../presence";
 import type {
   AvatarOpts,
   Member,
@@ -12,10 +15,11 @@ import type {
   WorkspaceRole,
 } from "../types";
 import { escapeHtml } from "../util/html";
-import { badgeHtml, nameGradientStyle } from "./callView";
+import { authorBadge, authorColorStyle, badgeHtml, nameGradientStyle } from "./callView";
 import { channelPrefix } from "./channelView";
 import { dmsByPeer, membersById } from "./indexes";
 import { isNotifLevel } from "./loaders";
+import { applyAppearanceSnapshot, profileAppearanceRevision, resolveAuthorAppearance } from "./profileAppearance";
 import { canWorkspace } from "./capabilities";
 
 // Полиш-проход по свежему innerHTML: гасим браузерные артефакты нативных
@@ -80,6 +84,12 @@ export function installNativeGuards(): void {
     (e) => {
       if (e.target instanceof HTMLElement && e.target.closest("main.content"))
         return;
+      if (
+        e.defaultPrevented &&
+        e.dataTransfer?.dropEffect === "move" &&
+        (uiContext._dragId || uiContext._roleDragId ||
+          (e.target instanceof HTMLElement && e.target.closest(".voice-drop-target")))
+      ) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
     },
@@ -133,13 +143,13 @@ export function renderVoiceVolumeMenu(): string {
     const sharing = !!p?.screenSharing;
     const hasScreenAudio = !!uiContext.voiceMgr.getRemoteAudioTracks(menu.key).screen;
     body =
-      row("voice", "Голос", participantVolumes.get(menu.userId, "voice")) +
-      (sharing
+      (menu.streamOnly ? "" : row("voice", t("volume.voice"), participantVolumes.get(menu.userId, "voice"))) +
+      (sharing || menu.streamOnly
         ? row(
             "screen",
-            "Звук стрима",
+            t("volume.screen"),
             participantVolumes.get(menu.userId, "screen"),
-            hasScreenAudio ? "" : "В демонстрации нет звука",
+            hasScreenAudio ? "" : t("volume.noScreenSound"),
           )
         : "");
   } else {
@@ -177,51 +187,42 @@ export function presenceDotClass(
 }
 
 export function presenceLabel(mode: PresenceMode | undefined | null): string {
-  switch (mode) {
-    case "online":
-      return "В сети";
-    case "idle":
-      return "Неактивен";
-    case "dnd":
-      return "Не беспокоить";
-    case "invisible":
-      return "Невидимый";
-    case "offline":
-      return "Не в сети";
-    default:
-      return "В сети";
-  }
+  return t(`presence.mode.${mode ?? "online"}`);
 }
 
 export function renderStatusMenu(): string {
   const menu = uiContext.state.statusMenu;
   if (!menu) return "";
-  const options = uiContext.PRESENCE_OPTIONS.map((opt) => {
-    const active = menu.draftMode === opt.mode ? " active" : "";
+  const me = uiContext.state.me;
+  const selectedMode = menu.pendingMode ?? me?.presenceMode ?? "online";
+  const options = (["online", "idle", "dnd", "invisible"] as const).map((mode) => {
+    const active = selectedMode === mode;
     return `
-      <button class="status-menu-option${active}" data-status-mode="${opt.mode}" role="menuitemradio" aria-checked="${menu.draftMode === opt.mode}">
-        <span class="presence-dot ${presenceDotClass(opt.mode)}"></span>
-        <span class="status-menu-text">
-          <span class="status-menu-label">${escapeHtml(opt.label)}</span>
-          <span class="status-menu-hint">${escapeHtml(opt.hint)}</span>
-        </span>
+      <button type="button" class="status-menu-option${active ? " active" : ""}" data-status-mode="${mode}" role="radio" aria-checked="${active}" tabindex="${active ? 0 : -1}">
+        <span class="presence-dot ${presenceDotClass(mode)}" aria-hidden="true"></span>
+        <span class="status-menu-label">${escapeHtml(presenceLabel(mode))}</span>
+        ${mode === "idle" && active && !menu.pendingMode && me?.autoIdle ? `<span class="status-menu-auto">${t("presence.menu.automatic")}</span>` : ""}
+        <span class="status-menu-check" aria-hidden="true"></span>
       </button>
     `;
   }).join("");
   return `
-    <div class="channel-menu-backdrop" data-status-menu-close></div>
-    <div class="status-menu" style="left:${menu.x}px;top:${menu.y}px;" role="menu">
-      <div class="status-menu-list">${options}</div>
-      <div class="status-menu-separator"></div>
-      <label class="status-menu-custom">
-        <span class="status-menu-custom-label">Кастомный статус</span>
-        <input id="status-custom-input" type="text" maxlength="64" placeholder="Например: «Играю в X»" value="${escapeHtml(menu.draftCustom)}" />
-      </label>
-      <div class="status-menu-actions">
-        <button id="status-clear" class="ghost">Очистить</button>
-        <button id="status-save" class="primary">Сохранить</button>
-      </div>
-    </div>
+    <div class="status-menu-backdrop" data-status-menu-close></div>
+    <section id="status-menu-panel" class="status-menu" role="dialog" aria-modal="true" aria-labelledby="status-menu-title">
+      <header class="status-menu-header">
+        <h2 id="status-menu-title">${t("presence.menu.title")}</h2>
+        <button type="button" class="status-menu-icon ghost" data-status-menu-close aria-label="${t("presence.menu.close")}">${icon("x", { size: 15 })}</button>
+      </header>
+      <div class="status-menu-list" role="radiogroup" aria-labelledby="status-menu-title">${options}</div>
+      <form class="status-menu-custom">
+        <label for="status-custom-input">${t("presence.menu.custom")}</label>
+        <div class="status-menu-input-wrap">
+          <input id="status-custom-input" type="text" maxlength="64" autocomplete="off" placeholder="${t("presence.menu.placeholder")}" value="${escapeHtml(menu.draftCustom)}" />
+          <button type="button" class="status-menu-icon ghost" id="status-clear" aria-label="${t("presence.menu.clear")}" ${menu.draftCustom ? "" : "disabled"}>${icon("x", { size: 14 })}</button>
+        </div>
+        <div class="status-menu-feedback${menu.customState === "error" ? " is-error" : ""}" data-status-feedback role="status">${t(`presence.menu.${menu.customState}`)}</div>
+      </form>
+    </section>
   `;
 }
 
@@ -307,43 +308,82 @@ export function renderAvatar(opts: AvatarOpts): string {
   return `<span class="${cls}" style="${style}"><span class="avatar-letter">${escapeHtml(letter)}</span>${dot}</span>`;
 }
 
+export function renderAccountIdentity(userId: string, surface: "strip" | "members" | "settings"): string {
+  const appearance = resolveAuthorAppearance(userId);
+  const me = uiContext.state.me?.id === userId ? uiContext.state.me : null;
+  const member = membersById().get(userId);
+  const presence = resolveUserPresence(userId, me ?? member);
+  const name = appearance.displayName || appearance.username || "—";
+  const avatar = renderAvatar({
+    avatarMediaId: appearance.avatarMediaId,
+    fallbackText: name,
+    sizePx: { strip: 32, members: 28, settings: 36 }[surface],
+    decoration: appearance.avatarDecoration,
+  });
+  const style = authorColorStyle(userId, appearance);
+  const badge = authorBadge(userId, appearance);
+  const dot = `<span class="presence-dot ${presenceDotClass(presence.mode)}"></span>`;
+  if (surface === "settings") {
+    return `
+      <span class="settings-user-avatar user-strip-avatar-wrap">${avatar}${dot}</span>
+      <span class="settings-user-body">
+        <span class="settings-user-name"><span${style}>${escapeHtml(name)}</span>${badge}</span>
+        <span class="settings-user-hint">${escapeHtml(t("settings.user.edit"))}</span>
+      </span>`;
+  }
+  if (surface === "strip") {
+    const subline = presence.customStatus ? escapeHtml(presence.customStatus) : presenceLabel(presence.mode);
+    return `
+      <span class="user-strip-avatar-wrap">${avatar}${dot}</span>
+      <span class="user-strip-name">
+        <span class="user-name"><span${style}>${escapeHtml(name)}</span>${badge}</span>
+        <span class="user-sub">${subline}</span>
+      </span>`;
+  }
+  return `
+    <span class="member-sidebar-avatar-wrap">${avatar}${dot}</span>
+    <span class="member-sidebar-body">
+      <span class="member-sidebar-name"${style}>${escapeHtml(name)}</span>${badge}
+      ${presence.customStatus ? `<span class="member-sidebar-status">${escapeHtml(presence.customStatus)}</span>` : ""}
+    </span>`;
+}
+
 export function renderMemberSidebar(): string {
   if (uiContext.state.membersLoading && uiContext.state.members.length === 0) {
     return `<aside class="member-sidebar"><div class="member-sidebar-empty">Загрузка…</div></aside>`;
   }
-  const sorted = [...uiContext.state.members].sort((a, b) => {
+  const sorted = uiContext.state.members.filter(m => !m.bot || assistantEnabled()).sort((a, b) => {
     const an = a.displayName || a.username;
     const bn = b.displayName || b.username;
     return an.localeCompare(bn, "ru");
   });
+  const presenceOf = (m: Member) => m.bot === "assistant"
+    ? resolvePresence({ online: assistantOnline() })
+    : resolveUserPresence(m.userId, m);
   const renderItem = (m: Member) => {
+    const presence = presenceOf(m);
+    const cls = `member-sidebar-item${presence.online ? "" : " offline"}`;
+    if (m.bot !== "assistant") {
+      return `<li class="${cls}" data-member-user="${escapeHtml(m.userId)}">${renderAccountIdentity(m.userId, "members")}</li>`;
+    }
     const name = m.displayName || m.username;
-    // Wave 7: градиент имени (личная кастомизация) приоритетнее role-цвета.
     const grad = nameGradientStyle(m.nameGradient);
     const color = getUserColor(m.userId, m.role);
     const style = grad || (color ? ` style="color:${color};"` : "");
-    const presence = resolveUserPresence(m.userId, m);
     const effMode = presence.mode;
     const subline = presence.customStatus
       ? `<span class="member-sidebar-status">${escapeHtml(presence.customStatus)}</span>`
       : "";
-    return `
-      <li class="member-sidebar-item${presence.online ? "" : " offline"}" data-member-user="${escapeHtml(m.userId)}">
-        <span class="member-sidebar-avatar-wrap">
-          ${renderAvatar({
-            avatarMediaId: m.avatarMediaId,
-            fallbackText: name,
-            sizePx: 28,
-            decoration: m.avatarDecoration,
-          })}
+    const avatar = `<span class="assistant-avatar">${icon("assistant", { size: 16 })}</span>`;
+    const body = `<span class="member-sidebar-avatar-wrap">
+          ${avatar}
           <span class="presence-dot ${presenceDotClass(effMode)}"></span>
         </span>
         <span class="member-sidebar-body">
           <span class="member-sidebar-name"${style}>${escapeHtml(name)}</span>${badgeHtml(m.badgeEmoji, m.badgeLabel)}
           ${subline}
-        </span>
-      </li>
-    `;
+        </span>`;
+    return `<li><button type="button" class="${cls}" data-member-user="${escapeHtml(m.userId)}" data-assistant-profile aria-haspopup="dialog">${body}</button></li>`;
   };
   const renderGroup = (label: string, items: Member[]) =>
     items.length === 0
@@ -355,8 +395,8 @@ export function renderMemberSidebar(): string {
   // высшей hoisted-роли (union: workspace_role_members + primary role);
   // остальные онлайн — «В сети», все офлайн — «Не в сети». Пока wsRoles
   // не загружен — fallback к жёсткой схеме owner/admin/moderator.
-  const online = sorted.filter((m) => resolveUserPresence(m.userId, m).online);
-  const offline = sorted.filter((m) => !resolveUserPresence(m.userId, m).online);
+  const online = sorted.filter((m) => presenceOf(m).online);
+  const offline = sorted.filter((m) => !presenceOf(m).online);
   let groupsHtml: string;
   if (uiContext.state.wsRoles.length > 0) {
     const hoisted = uiContext.state.wsRoles.filter((r) => r.hoisted); // уже position desc
@@ -391,7 +431,7 @@ export function renderMemberSidebar(): string {
     <aside class="member-sidebar">
       ${groupsHtml}
       ${renderGroup(t("members.offline"), offline)}
-      ${uiContext.state.members.length === 0 ? `<div class="member-sidebar-empty">${t("members.none")}</div>` : ""}
+      ${sorted.length === 0 ? `<div class="member-sidebar-empty">${t("members.none")}</div>` : ""}
     </aside>
   `;
 }
@@ -484,54 +524,13 @@ export function renderCategoryMenu(): string {
   const canManage = !!ws && canWorkspace("channel.update", ws.id);
   return `
     <div class="channel-menu-backdrop" data-category-menu-close></div>
-    <div class="channel-menu" style="left:${menu.x}px;top:${menu.y}px;" role="menu">
+    <div class="channel-menu category-menu" style="left:${menu.x}px;top:${menu.y}px;" role="menu">
       <div class="channel-menu-header">${escapeHtml(cat.name)}</div>
-      ${canManage ? `<button class="channel-menu-item" data-category-action="permissions" data-id="${cat.id}">${t("menu.cat_perms")}</button>` : ""}
+      ${canManage ? `<button class="channel-menu-item" data-category-action="rename" data-id="${cat.id}">${t("menu.rename")}</button>
+      <button class="channel-menu-item" data-category-action="permissions" data-id="${cat.id}">${t("menu.cat_perms")}</button>` : ""}
       <button class="channel-menu-item" data-category-action="copy-id" data-id="${cat.id}">${t("menu.copyid")}</button>
-    </div>
-  `;
-}
-
-// Wave 5: ПКМ-меню участника (member-sidebar). Быстрые действия + чек-лист
-// ролей (POST/DELETE /roles/{id}/members/{userId}) без захода в roles-модалку.
-// Меню остаётся открытым после toggle'а роли — удобно навешивать несколько.
-export function renderMemberMenu(): string {
-  const menu = uiContext.state.memberMenu;
-  if (!menu) return "";
-  const m = uiContext.state.members.find((x) => x.userId === menu.userId);
-  if (!m) return "";
-  const ws = uiContext.state.workspaces.find(
-    (w) => w.id === uiContext.state.selectedWorkspaceId,
-  );
-  const canManage = !!ws && canWorkspace("member.manage_role", ws.id);
-  const isSelf = m.userId === uiContext.state.me?.id;
-  const name = m.displayName || m.username;
-  const rolesSection = (() => {
-    if (!canManage || uiContext.state.wsRoles.length === 0) return "";
-    const items = uiContext.state.wsRoles
-      .filter((r) => r.code !== "owner") // owner не назначается (бэк вернёт 403)
-      .map((r) => {
-        const has = r.memberUserIds.includes(m.userId) || m.role === r.code;
-        const isPrimary = m.role === r.code; // primary снимается только сменой роли
-        const dot = r.color
-          ? `<span class="role-color-dot" style="background:${r.color};"></span>`
-          : "";
-        return `<button class="channel-menu-item notif-level${has ? " checked" : ""}" data-member-action="toggle-role" data-id="${m.userId}" data-role-id="${r.id}" ${isPrimary && has ? `disabled data-tooltip="${t("menu.primary_role_hint")}"` : ""}>${has ? "✓" : "·"} ${dot}${escapeHtml(r.name)}</button>`;
-      })
-      .join("");
-    return `<div class="channel-menu-separator"></div>
-      <div class="channel-menu-subheader">${t("modal.roles")}</div>
-      ${items}`;
-  })();
-  return `
-    <div class="channel-menu-backdrop" data-member-menu-close></div>
-    <div class="channel-menu" style="left:${menu.x}px;top:${menu.y}px;" role="menu">
-      <div class="channel-menu-header">${escapeHtml(name)}</div>
-      <button class="channel-menu-item" data-member-action="profile" data-id="${m.userId}">${t("menu.profile")}</button>
-      ${isSelf ? "" : `<button class="channel-menu-item" data-member-action="dm" data-id="${m.userId}">${t("menu.dm")}</button>`}
-      ${isSelf ? "" : `<button class="channel-menu-item" data-member-action="call" data-id="${m.userId}">${t("menu.call")}</button>`}
-      <button class="channel-menu-item" data-member-action="copy-id" data-id="${m.userId}">${t("menu.copyid")}</button>
-      ${rolesSection}
+      ${canManage ? `<div class="channel-menu-separator"></div>
+      <button class="channel-menu-item danger" data-category-action="delete" data-id="${cat.id}">${t("menu.delete_category")}</button>` : ""}
     </div>
   `;
 }
@@ -548,10 +547,14 @@ export function resolvePeerAvatarMediaId(
   if (dm) return dm.peer.avatarMediaId;
   if (!uiContext.peerProfileCache.has(userId)) {
     uiContext.peerProfileCache.set(userId, null);
-    void uiContext.httpClient
+    const client = uiContext.httpClient;
+    const sessionId = client.getTokens()?.sessionId;
+    const started = profileAppearanceRevision();
+    void client
       .get<UserProfileData>(`/api/v1/users/${userId}`)
       .then((p) => {
-        uiContext.peerProfileCache.set(userId, p);
+        if (client !== uiContext.httpClient || client.getTokens()?.sessionId !== sessionId) return;
+        uiContext.peerProfileCache.set(userId, applyAppearanceSnapshot(userId, p, started));
         render();
       })
       .catch(() => {

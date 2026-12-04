@@ -21,7 +21,7 @@ import { escapeHtml } from "../util/html";
 import { setTransientStatus } from "./helpers";
 
 export function ensureSessionsLoaded(): void {
-  if (uiContext._sessions !== null || uiContext._sessionsLoading) return;
+  if (uiContext._sessions !== null || uiContext._sessionsLoading || uiContext._sessionsError) return;
   uiContext._sessionsLoading = true;
   void uiContext.httpClient
     .get<{ items: SessionView[] }>("/api/v1/users/me/sessions")
@@ -52,7 +52,11 @@ export function renderSettingsPrivacyTab(): string {
   const sessionsBlock = uiContext._sessionsLoading
     ? `<div class="settings-hint">${t("pv.sessions.loading")}</div>`
     : uiContext._sessionsError
-      ? `<div class="modal-error">${escapeHtml(uiContext._sessionsError)}</div>`
+      ? `
+        <div class="modal-error" role="alert">${escapeHtml(uiContext._sessionsError)}</div>
+        <div class="admin-actions">
+          <button id="settings-sessions-retry" type="button">${t("pv.sessions.retry")}</button>
+        </div>`
       : list.length === 0
         ? `<div class="settings-hint">${t("pv.sessions.none")}</div>`
         : `<ul class="sessions-list">
@@ -112,6 +116,16 @@ export function attachSettingsPrivacyHandlers(): void {
     uiContext.state.settings.tab !== "privacy"
   )
     return;
+  bindEvent(
+    uiContext.rootEl.querySelector("#settings-sessions-retry"),
+    "click",
+    () => {
+      uiContext._sessions = null;
+      uiContext._sessionsError = null;
+      render();
+    },
+    "settings-sessions-retry",
+  );
   delegate<HTMLButtonElement, "click">(
     uiContext.rootEl,
     ".session-revoke",

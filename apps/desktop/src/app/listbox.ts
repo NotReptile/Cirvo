@@ -148,7 +148,8 @@ function positionPopup(listbox: ActiveListbox): void {
   const placeAbove = below < Math.min(desiredHeight, 160) && above > below;
   const available = Math.max(0, placeAbove ? above : below);
   const height = Math.min(desiredHeight, available);
-  const width = Math.min(triggerRect.width, Math.max(0, window.innerWidth - 2 * margin));
+  const desiredWidth = listbox.popup.hasAttribute("data-quality") ? Math.max(156, triggerRect.width) : triggerRect.width;
+  const width = Math.min(desiredWidth, Math.max(0, window.innerWidth - 2 * margin));
   const left = Math.min(
     Math.max(margin, triggerRect.left),
     Math.max(margin, window.innerWidth - width - margin),
@@ -317,6 +318,7 @@ function wrap(select: HTMLSelectElement, portal: HTMLElement): void {
 
   const popup = document.createElement("div");
   popup.className = "listbox-popup listbox-portal";
+  popup.toggleAttribute("data-quality", select.classList.contains("screen-quality-select"));
   popup.id = `listbox-popup-${nextListboxId}`;
   popup.setAttribute("role", "listbox");
   popup.setAttribute("aria-label", accessibleName(select));

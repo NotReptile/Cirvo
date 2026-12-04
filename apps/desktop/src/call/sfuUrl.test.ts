@@ -15,7 +15,7 @@ describe("resolveSfuWsUrl", () => {
   });
 
   it("http-сервер даёт ws://", () => {
-    expect(resolveSfuWsUrl("/sfu/ws", "http://192.168.1.10:8080")).toBe("ws://192.168.1.10:8080/sfu/ws");
+    expect(resolveSfuWsUrl("/sfu/ws", "http://192.0.2.10:8080")).toBe("ws://192.0.2.10:8080/sfu/ws");
   });
 
   it("без адреса сервера (dev через прокси) берётся адрес страницы", () => {

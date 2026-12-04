@@ -116,6 +116,26 @@ describe("call signaling order", () => {
     );
     f.manager.dispose();
   });
+  it("deafen gates the real mic, retaining the manual mute and PTT states", async () => {
+    const f = fixture();
+    f.ice.resolve({ iceServers: [] });
+    f.manager.setDeafened(true);
+    await f.manager.placeCall("peer");
+    const mic = f.manager.getLocalStream()!.getAudioTracks()[0];
+    expect(mic.enabled).toBe(false);
+    f.manager.setDeafened(false);
+    expect(mic.enabled).toBe(true);
+    f.manager.setMute(true);
+    f.manager.setDeafened(true);
+    f.manager.setDeafened(false);
+    expect(mic.enabled).toBe(false);
+    f.manager.setPttGate(false);
+    f.manager.setMute(false);
+    f.manager.setDeafened(true);
+    f.manager.setDeafened(false);
+    expect(mic.enabled).toBe(false);
+    f.manager.dispose();
+  });
   it("accept waits for the delayed offer and cancellation releases that wait", async () => {
     const f = fixture();
     f.ice.resolve({ iceServers: [] });

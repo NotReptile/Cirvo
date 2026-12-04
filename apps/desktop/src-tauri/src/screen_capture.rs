@@ -16,14 +16,12 @@
 //    без base64 (+33% объёма) и без разбора JSON на стороне WebView.
 //  * Сессия живёт, пока есть чтение; после 5 с простоя поток выходит.
 //
-// Потолок производительности этого пути — CPU-кодирование JPEG и копирование
-// через IPC; для настоящих 60 FPS клиент использует getDisplayMedia (см.
-// screenSharePicker.ts), а этот путь остаётся совместимым вариантом.
+// Скорость зависит от размера экрана, кодирования JPEG и копирования через IPC.
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use image::codecs::jpeg::JpegEncoder;
 use image::{ImageBuffer, Rgba};
+use jpeg_encoder::{ColorType, Encoder};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
@@ -32,6 +30,8 @@ use std::time::{Duration, Instant};
 
 #[derive(Serialize)]
 pub struct SourceInfo {
+    #[cfg(target_os = "windows")]
+    pub pid: Option<u32>,
     pub id: String,
     pub name: String,
     pub kind: String, // "screen" | "window"
@@ -125,6 +125,8 @@ pub fn screen_list_sources() -> Result<Vec<SourceInfo>, String> {
         let (w, h) = (img.width(), img.height());
         let thumb = encode_jpeg_scaled(&img, 320, 60);
         out.push(SourceInfo {
+            #[cfg(target_os = "windows")]
+            pid: None,
             id: format!("monitor:{}", m.id()),
             name: format!("Экран {}", m.name()),
             kind: "screen".to_string(),
@@ -153,6 +155,8 @@ pub fn screen_list_sources() -> Result<Vec<SourceInfo>, String> {
         }
         let thumb = encode_jpeg_scaled(&img, 320, 60);
         out.push(SourceInfo {
+            #[cfg(target_os = "windows")]
+            pid: crate::screen_audio::window_pid(w.id()),
             id: format!("window:{}", w.id()),
             name: title.to_string(),
             kind: "window".to_string(),
@@ -331,19 +335,13 @@ pub fn screen_capture_stop_all() -> Result<(), String> {
     Ok(())
 }
 
-// JPEG-энкодер image не принимает Rgba8, поэтому альфа отбрасывается
-// явно. Буфер заранее выделяется под нужный размер и заполняется
-// одним проходом по пикселям (без push по байту).
+// Encode RGBA directly, with runtime SIMD dispatch on supported CPUs.
 fn encode_jpeg_bytes(img: &ImageBuffer<Rgba<u8>, Vec<u8>>, quality: u8) -> Vec<u8> {
     let (w, h) = (img.width(), img.height());
-    let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
-    for px in img.as_raw().chunks_exact(4) {
-        rgb.extend_from_slice(&px[..3]);
-    }
+    let (Ok(width), Ok(height)) = (u16::try_from(w), u16::try_from(h)) else { return Vec::new() };
     let mut out = Vec::with_capacity((w as usize) * (h as usize) / 8);
-    let mut encoder = JpegEncoder::new_with_quality(&mut out, quality);
-    if encoder
-        .encode(&rgb, w, h, image::ExtendedColorType::Rgb8)
+    if Encoder::new(&mut out, quality)
+        .encode(img.as_raw(), width, height, ColorType::Rgba)
         .is_err()
     {
         return Vec::new();

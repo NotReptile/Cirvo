@@ -154,4 +154,8 @@ jobs:
           go test -tags=smoke -count=1 -v ./libs/shared-go/channelacl/
           go test -tags=smoke -count=1 -v ./services/realtime/internal/eventjournal/
           go test -tags=smoke -count=1 -v ./services/core-api/smoketests/
+          go test -tags=smoke -count=1 -v ./services/core-api/internal/modules/voice/
+          go test -tags=smoke -count=1 -v ./services/core-api/internal/modules/server/
+          go test -tags=smoke -count=1 -v ./services/core-api/internal/modules/message/
+          go test -tags=smoke -count=1 -v ./services/core-api/internal/modules/workspace/
           go test -tags=smoke -count=1 -v ./services/realtime/cmd/realtime/ ./services/realtime/internal/modules/transport/ ./services/realtime/internal/modules/signaling/ ./services/worker/internal/jobs/

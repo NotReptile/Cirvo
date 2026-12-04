@@ -16,6 +16,7 @@ import (
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
 	"github.com/NotReptile/Cirvo/libs/shared-go/realtimebus"
+	"github.com/NotReptile/Cirvo/services/core-api/internal/assistant"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/auditlog"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/authctx"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/permission"
@@ -622,6 +623,7 @@ type memberView struct {
 	Username      string    `json:"username"`
 	DisplayName   string    `json:"displayName,omitempty"`
 	Role          string    `json:"role"`
+	Bot           string    `json:"bot,omitempty"`
 	JoinedAt      time.Time `json:"joinedAt"`
 	Online        bool      `json:"online"`
 	AvatarMediaID string    `json:"avatarMediaId,omitempty"`
@@ -643,6 +645,7 @@ type memberView struct {
 	// попапе (его несёт profileTheme-источник: extras либо member).
 	AvatarDecoration string `json:"avatarDecoration,omitempty"`
 	ProfileEffect    string `json:"profileEffect,omitempty"`
+	MessageCard      string `json:"messageCard,omitempty"`
 }
 
 func (m *Module) handleListMembers(w http.ResponseWriter, r *http.Request) {
@@ -676,7 +679,7 @@ func (m *Module) handleListMembers(w http.ResponseWriter, r *http.Request) {
 		        case when u.presence_mode = 'invisible' then null else u.custom_status end as effective_status,
 		        u.avatar_media_id, u.bio, u.banner_color, u.banner_media_id,
 		        u.name_gradient, u.badge_emoji, u.badge_label, u.profile_theme,
-		        u.avatar_decoration, u.profile_effect
+		        u.avatar_decoration, u.profile_effect, u.message_card
 		 from workspace_members wm
 		 join users u on u.id = wm.user_id
 		 where wm.workspace_id = $1
@@ -709,9 +712,10 @@ func (m *Module) handleListMembers(w http.ResponseWriter, r *http.Request) {
 			profileTheme *string
 			avatarDeco   *string
 			profEffect   *string
+			messageCard  string
 		)
 		if err := rows.Scan(&id, &username, &displayName, &role, &joinedAt, &effMode, &effStatus, &avatarID, &bio, &bannerColor, &bannerID,
-			&nameGradient, &badgeEmoji, &badgeLabel, &profileTheme, &avatarDeco, &profEffect); err != nil {
+			&nameGradient, &badgeEmoji, &badgeLabel, &profileTheme, &avatarDeco, &profEffect, &messageCard); err != nil {
 			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "row scan failed")
 			return
 		}
@@ -722,6 +726,7 @@ func (m *Module) handleListMembers(w http.ResponseWriter, r *http.Request) {
 			JoinedAt:     joinedAt,
 			Online:       effMode != "offline",
 			PresenceMode: effMode,
+			MessageCard:  messageCard,
 		}
 		if displayName != nil {
 			view.DisplayName = *displayName
@@ -761,7 +766,23 @@ func (m *Module) handleListMembers(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, view)
 	}
-	sharedhttp.WriteJSON(w, http.StatusOK, map[string]any{"items": items})
+	if rows.Err() != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "members lookup failed")
+		return
+	}
+	rows.Close()
+	memberCount := len(items)
+	enabled, err := serversettings.AssistantEnabled(r.Context(), m.db)
+	if err == nil && enabled {
+		joinedAt, exists, err := role.AssistantMembership(r.Context(), m.db, workspaceID)
+		if err == nil && exists {
+			items = append(items, memberView{
+				UserID: assistant.Identity, Username: assistant.Identity, DisplayName: assistant.DisplayName,
+				Role: role.CodeAssistant, Bot: assistant.Identity, JoinedAt: joinedAt,
+			})
+		}
+	}
+	sharedhttp.WriteJSON(w, http.StatusOK, map[string]any{"items": items, "memberCount": memberCount})
 }
 
 type updateMemberRequest struct {

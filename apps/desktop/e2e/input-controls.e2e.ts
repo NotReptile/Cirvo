@@ -16,15 +16,39 @@ test("Cirvo color picker updates existing settings and validates HEX", async ({ 
   await trigger.click();
   const picker = page.locator(".cirvo-input-picker");
   await expect(picker).toBeVisible();
-  await picker.locator('input').fill("#12");
+  const hex = picker.locator('input[type="text"]');
+  await hex.fill("#12");
   await picker.getByRole("button", { name: "Применить" }).click();
   await expect(picker).toBeVisible();
-  await picker.locator('input').fill("#123abc");
-  await picker.locator('input').press("Enter");
+  await hex.fill("#123abc");
+  await hex.press("Enter");
   await expect(input).toHaveValue("#123abc");
   await expect(picker).toHaveCount(0);
   await expect(trigger).toBeFocused();
   expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim())).toBe("#123abc");
+});
+
+test("the color plane and hue update the HEX value before the user applies it", async ({ page }) => {
+  await page.locator("#open-profile").click();
+  await page.locator('[data-settings-tab="appearance"]').click();
+  const input = page.locator("#ap-accent");
+  const starting = await input.inputValue();
+  await input.locator("..").locator("button").click();
+  const picker = page.locator(".cirvo-color-picker");
+  const hex = picker.getByLabel("HEX");
+  await hex.fill("#ff0000");
+  const plane = picker.locator(".cirvo-color-plane");
+  await plane.press("Shift+ArrowLeft");
+  await expect(hex).toHaveValue("#ff1919");
+  await picker.getByLabel("Оттенок").fill("120");
+  await expect(hex).toHaveValue("#19ff19");
+  await plane.click({ position: { x: 65, y: 82 } });
+  const picked = await hex.inputValue();
+  expect(picked).toMatch(/^#[0-9a-f]{6}$/);
+  expect(picked).not.toBe("#19ff19");
+  await expect(input).toHaveValue(starting);
+  await picker.getByRole("button", { name: "Применить" }).click();
+  await expect(input).toHaveValue(picked);
 });
 
 test("Cirvo audit calendar changes and clears the filter within a small window", async ({ page }) => {
@@ -66,4 +90,22 @@ test("Tab and Shift+Tab stay inside an open settings dialog", async ({ page }) =
   await page.locator('[data-settings-tab="profile"]').first().focus();
   await page.keyboard.press("Shift+Tab");
   expect(await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')))).toBe(true);
+});
+
+test("choosing an avatar survives the settings render and uploads the file", async ({ page }) => {
+  await page.route("**/api/v1/uploads", (route) =>
+    route.fulfill({ json: { id: "qa-avatar-media" } }),
+  );
+  await page.route("**/api/v1/users/me/avatar", (route) =>
+    route.fulfill({ json: { avatarMediaId: "qa-avatar-media" } }),
+  );
+  await page.locator("#open-profile").click();
+  const chooser = page.waitForEvent("filechooser");
+  await page.locator("#profile-avatar-upload").click();
+  await (await chooser).setFiles({
+    name: "avatar.svg",
+    mimeType: "image/svg+xml",
+    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'),
+  });
+  await expect(page.locator("#profile-avatar-remove")).toBeAttached();
 });

@@ -1,11 +1,13 @@
 import type { CallSnapshot } from "../call/callManager";
 import type { IceCheckResult } from "../call/iceCheck";
 import type { VoiceSnapshot } from "../call/voiceChannelManager";
+import type { VoiceModerationState } from "../call/voiceModeration";
 
 // H.8: presenceMode — выбранный юзером режим. "online"/"idle"/"dnd"/
 // "invisible". Для других юзеров invisible маскируется на бэке как
 // "offline" (см. effective_mode). У state.me хранится реальный режим.
 export type PresenceMode = "online" | "idle" | "dnd" | "invisible" | "offline";
+export type MessageCardPreset = "" | "outline" | "glass";
 
 export interface Me {
   id: string;
@@ -34,6 +36,7 @@ export interface Me {
   // Wave 7 (I.15–I.16): id CSS-пресетов рамки аватара и эффекта баннера.
   avatarDecoration?: string;
   profileEffect?: string;
+  messageCard?: MessageCardPreset;
 }
 
 // I.6: ответ GET /users/{id} (profile.handleGetUser). Лениво подтягивается
@@ -55,6 +58,7 @@ export interface UserProfileData {
   badgeLabel?: string;
   avatarDecoration?: string;
   profileEffect?: string;
+  messageCard?: MessageCardPreset;
 }
 
 // Wave 7 (I.13): виджет профиля — пока только ссылки. id присваивает бэк,
@@ -148,11 +152,31 @@ export interface Attachment {
 // 1-к-1 звонка. userId задан для участника voice-канала: голос и звук
 // демонстрации хранятся по нему.
 export interface VoiceVolumeMenuState {
+  streamOnly?: boolean;
   key: string;
   label: string;
   x: number;
   y: number;
   userId: string | null;
+}
+
+export interface VoiceRosterTarget {
+  channelId: string;
+  sessionId: string;
+  membershipId?: string;
+}
+
+export interface MemberMenuState {
+  userId: string;
+  workspaceId: string;
+  voice?: VoiceRosterTarget;
+  screenOnly?: boolean;
+  x: number;
+  y: number;
+  submenu?: "roles" | "move";
+  moderation?: VoiceModerationState;
+  loadingModeration?: boolean;
+  busy?: boolean;
 }
 
 export interface PendingUpload {
@@ -161,6 +185,12 @@ export interface PendingUpload {
   sizeBytes: number;
   filename?: string;
   url: string;
+}
+
+export interface AttachmentDraft {
+  uploads: PendingUpload[];
+  uploading: number;
+  sending: number;
 }
 
 export interface ReplySnippet {
@@ -182,7 +212,7 @@ export interface MessageThreadInfo {
 // H.9: kind — 'user' (дефолт; обычное сообщение) или 'system_*' (плашки).
 // Старые сервера до миграции 22 поле не возвращают; считаем тогда 'user'.
 export type MessageKind =
-  "user" | "system_join" | "system_call" | "system_channel_event";
+  "user" | "system_join" | "system_call" | "system_channel_event" | "bot_assistant";
 
 // Wave 2: OG-превью ссылки (см. worker linkpreview.go).
 export interface LinkPreview {
@@ -240,6 +270,7 @@ export interface Invite {
 
 export interface Member {
   userId: string;
+  bot?: "assistant";
   username: string;
   displayName?: string;
   role: string;
@@ -261,6 +292,7 @@ export interface Member {
   badgeLabel?: string;
   avatarDecoration?: string;
   profileEffect?: string;
+  messageCard?: MessageCardPreset;
 }
 
 export interface AuditEntry {
@@ -283,6 +315,11 @@ export interface DMPeer {
   avatarMediaId?: string;
   presenceMode?: PresenceMode;
   customStatus?: string;
+  nameGradient?: string;
+  badgeEmoji?: string;
+  badgeLabel?: string;
+  avatarDecoration?: string;
+  messageCard?: MessageCardPreset;
 }
 
 export interface DMItem {
@@ -389,6 +426,8 @@ export interface CreateChannelState {
 
 export interface WorkspaceRole {
   id: string;
+  bot?: "assistant";
+  assignable?: boolean;
   workspaceId: string;
   code: string;
   name: string;
@@ -497,7 +536,7 @@ export interface CategoryPermsState {
 }
 
 // D.2 — Admin panel.
-export type AdminTab = "settings" | "users" | "metrics";
+export type AdminTab = "settings" | "users" | "metrics" | "bots";
 
 export interface AdminUser {
   id: string;
@@ -521,8 +560,25 @@ export interface ServerSettings {
   storageQuotaBytes: number;
   messageRetentionDays: number;
   registrationOpen: boolean;
+  canManageBots?: boolean;
   updatedAt: string;
   updatedByUserId?: string;
+}
+
+export interface AdminBotsSettings {
+  assistantEnabled: boolean;
+  assistantEndpoint: string;
+  assistantModel: string;
+  assistantProvider?: "chat_completions" | "ollama";
+  assistantModels?: AssistantModel[];
+  musicEnabled: boolean;
+  musicCatalogUrl: string;
+  musicLibraryFolder: string;
+}
+
+export interface AssistantModel {
+  id: string;
+  label: string;
 }
 
 export interface ServerMetrics {
@@ -547,6 +603,12 @@ export interface RetentionStats {
 
 export interface AdminState {
   tab: AdminTab;
+  bots: AdminBotsSettings | null;
+  botFolders: string[];
+  onlineCatalogUrl: string;
+  botModelCatalog: AssistantModel[];
+  botsBusy: boolean;
+  botsError: string | null;
   settings: ServerSettings | null;
   settingsDraft: Partial<ServerSettings> | null;
   settingsSaving: boolean;
@@ -644,11 +706,9 @@ export interface AppState {
   channelPinsChannelId: string | null;
   auditEntries: AuditEntry[];
   auditLoading: boolean;
-  pendingUploads: PendingUpload[];
-  uploadInFlight: boolean;
+  attachmentDrafts: Map<string, AttachmentDraft>;
   callSnapshot: CallSnapshot | null;
   voiceSnapshot: VoiceSnapshot | null;
-  voicePeek: VoicePeek | null;
   voicePeekAll: Record<string, VoicePeekParticipant[]>;
   replyingTo: ReplySnippet | null;
   mentionAutocomplete: MentionAutocomplete | null;
@@ -696,26 +756,22 @@ export interface AppState {
   channelMenu: { channelId: string; x: number; y: number } | null;
   workspaceMenu: { workspaceId: string; x: number; y: number } | null;
   // Wave 5: ПКМ по участнику в member-sidebar — профиль + назначение ролей.
-  memberMenu: { userId: string; x: number; y: number } | null;
+  memberMenu: MemberMenuState | null;
   // Wave 5 (J.5b): ПКМ по заголовку категории + модалка её прав.
   categoryMenu: { categoryId: string; x: number; y: number } | null;
   categoryPerms: CategoryPermsState;
-  // Volume per-remote: ключ — sessionId участника voice-канала либо
-  // спец-ключ "call-remote" для 1-к-1 собеседника. Значение 0..1, при
-  // отсутствии ключа применяем 1 (default). Хранится в памяти, на
-  // refresh сбрасывается — соответствует ожиданию Discord.
+  // Громкость собеседника в личном звонке ("call-remote"): 0..2, по умолчанию 1.
+  // Громкость участников голосовых каналов хранится отдельно в participantVolumes.
   voiceVolumes: Record<string, number>;
   // Popup управления громкостью: ПКМ на чужом voice-tile. key — sessionId
   // (для "call-remote" — спец-ключ 1-к-1 звонка). userId задан для участника
   // voice-канала: громкости голоса и звука демонстрации хранятся по нему.
   voiceVolumeMenu: VoiceVolumeMenuState | null;
-  // H.8: попап под avatar'ом в user-strip. Открывается на клик кнопки
-  // статуса; содержит радиокнопки per-mode + поле customStatus.
   statusMenu: {
-    x: number;
-    y: number;
-    draftMode: PresenceMode;
+    pendingMode: PresenceMode | null;
     draftCustom: string;
+    customDirty: boolean;
+    customState: "idle" | "saving" | "saved" | "error";
   } | null;
   // J.5: dropdown под заголовком воркспейса (Discord-pattern) — содержит
   // Пригласить / Настройки сервера / Создать канал / Создать категорию.
@@ -808,16 +864,16 @@ export type ScreenShareQualityKey =
 export interface VoicePeekParticipant {
   userId: string;
   sessionId: string;
+  membershipId?: string;
+  bot?: string;
   username: string;
   displayName?: string;
   joinedAt: string;
   screenSharing?: boolean;
   cameraOn?: boolean;
-}
-
-export interface VoicePeek {
-  channelId: string;
-  participants: VoicePeekParticipant[];
+  serverMuted?: boolean;
+  serverDeafened?: boolean;
+  revision?: number;
 }
 
 // ---- Wave 4: уровни уведомлений ---------------------------------------------
@@ -933,6 +989,7 @@ export interface ProfileStyleDraft {
   // I.15–I.16: id пресета либо "" (без рамки/эффекта).
   decoration: string;
   effect: string;
+  messageCard: MessageCardPreset;
 }
 
 export interface ProfileFieldOpts {

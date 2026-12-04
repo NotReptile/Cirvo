@@ -41,7 +41,7 @@ type updatePermissionsRequest struct {
 func (m *Module) manageableRoles(r *http.Request, workspaceID uuid.UUID) []string {
 	rows, err := m.db.Query(r.Context(),
 		`select code from workspace_roles
-		 where workspace_id = $1 and code <> 'owner'
+		 where workspace_id = $1 and code <> 'owner' and bot_key is null
 		 order by position desc, name`,
 		workspaceID,
 	)
@@ -192,7 +192,7 @@ func (m *Module) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 			   (category_id, role_id, granted_actions, denied_actions, updated_at, updated_by_user_id)
 			 select $1, wr.id, $2, $3, $4, $5
 			 from workspace_roles wr
-			 where wr.workspace_id = $6 and wr.code = $7`,
+			 where wr.workspace_id = $6 and wr.code = $7 and wr.bot_key is null`,
 			categoryID, o.Granted, o.Denied, now, userID, workspaceID, o.RoleCode,
 		); err != nil {
 			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not write override")

@@ -14,7 +14,7 @@ export function attachMembersRegion(): void {
     async (_event, sel) => {
       if (!uiContext.state.selectedWorkspaceId) return;
       const userId = sel.dataset.userId;
-      if (!userId) return;
+      if (!userId || uiContext.state.members.some((m) => m.userId === userId && m.bot)) return;
       try {
         await uiContext.httpClient.patch(
           `/api/v1/workspaces/${uiContext.state.selectedWorkspaceId}/members/${userId}`,
@@ -46,7 +46,7 @@ export function attachMembersRegion(): void {
     async (_event, btn) => {
       if (!uiContext.state.selectedWorkspaceId) return;
       const userId = btn.dataset.userId;
-      if (!userId) return;
+      if (!userId || uiContext.state.members.some((m) => m.userId === userId && m.bot)) return;
       const ok = await confirmDialog({
         title: "Удалить участника",
         body: "Участник будет исключён из воркспейса. Его сообщения останутся.",
@@ -100,37 +100,11 @@ export function attachMembersRegion(): void {
         "click",
         () => {
           const userId = el.getAttribute("data-member-user");
-          if (!userId) return;
+          if (!userId || el.hasAttribute("data-assistant-profile")) return;
           openUserProfile(userId, el);
         },
         "bind-443651",
       );
-      // Wave 5: ПКМ по участнику — быстрые действия + назначение ролей.
-      bindEvent(
-        el,
-        "contextmenu",
-        (ev) => {
-          ev.preventDefault();
-          const userId = el.getAttribute("data-member-user");
-          if (!userId) return;
-          const x = Math.min(ev.clientX, window.innerWidth - 240);
-          const y = Math.min(ev.clientY, window.innerHeight - 320);
-          uiContext.state.memberMenu = { userId, x, y };
-          render();
-        },
-        "bind-443914",
-      );
     });
 
-  uiContext.rootEl.querySelector<HTMLElement>("[data-member-menu-close]")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLElement>("[data-member-menu-close]"),
-        "click",
-        () => {
-          uiContext.state.memberMenu = null;
-          render();
-        },
-        "bind-444274",
-      )
-    : undefined;
 }

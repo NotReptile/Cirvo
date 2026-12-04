@@ -40,6 +40,22 @@ export function applyPresenceEvent(userId: string, fields: PresenceFields, updat
 
 export type AutomaticStatusAction = "idle" | "online" | "none";
 
+export function isConversationActive(voiceState?: string, callState?: string): boolean {
+  return voiceState === "active" || voiceState === "media-reconnecting" || callState === "active";
+}
+
+export function hasPresenceActivity(input: {
+  windowIdleMilliseconds: number;
+  systemIdleMilliseconds: number | null;
+  conversationActive: boolean;
+  thresholdMilliseconds: number;
+}): boolean {
+  return input.conversationActive || Math.min(
+    input.windowIdleMilliseconds,
+    input.systemIdleMilliseconds ?? Number.POSITIVE_INFINITY,
+  ) < input.thresholdMilliseconds;
+}
+
 // Решение таймера неактивности (см. startIdleAutoDetect).
 //   autoIdle = true: idle выставлен автоматически (этим или другим устройством,
 //     флаг приходит с сервера). Вернуть «В сети» при активности, даже если

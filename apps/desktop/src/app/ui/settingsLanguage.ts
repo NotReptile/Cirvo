@@ -22,18 +22,16 @@ export function renderSettingsLanguageTab(): string {
     hour12: hour12Setting(),
   });
   return `
-    <div class="settings-section">
-      <h3>${escapeHtml(t("settings.language.title"))}</h3>
-      <div class="settings-hint">${escapeHtml(t("settings.language.hint"))}</div>
+    <div class="locale-settings"><section class="locale-card">
+      <h3><label for="settings-locale">${escapeHtml(t("settings.language.title"))}</label></h3>
       <select id="settings-locale" class="settings-select">
         <option value="ru"${locale === "ru" ? " selected" : ""}>${escapeHtml(t("settings.language.option.ru"))}</option>
         <option value="en"${locale === "en" ? " selected" : ""}>${escapeHtml(t("settings.language.option.en"))}</option>
       </select>
-    </div>
-    <div class="settings-section">
-      <h3>${escapeHtml(t("settings.timeformat.title"))}</h3>
-      <div class="settings-hint">${escapeHtml(t("settings.timeformat.hint"))}</div>
-      <div class="settings-radio-group">
+    </section>
+    <section class="locale-card">
+      <div class="locale-clock"><h3 id="clock-format">${escapeHtml(t("settings.timeformat.title"))}</h3><output>${escapeHtml(samplePreview)}</output></div>
+      <div class="settings-radio-group" role="radiogroup" aria-labelledby="clock-format">
         <label class="settings-radio">
           <input type="radio" name="settings-time-format" value="auto" ${fmt === "auto" ? "checked" : ""} />
           <span>${escapeHtml(t("settings.timeformat.option.auto"))}</span>
@@ -47,7 +45,6 @@ export function renderSettingsLanguageTab(): string {
           <span>${escapeHtml(t("settings.timeformat.option.h12"))}</span>
         </label>
       </div>
-      <div class="settings-hint" style="margin-top:8px">Сейчас: <strong>${escapeHtml(samplePreview)}</strong></div>
-    </div>
+    </section></div>
   `;
 }

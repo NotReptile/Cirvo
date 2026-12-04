@@ -2,6 +2,7 @@ import { confirmDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { openEmojiPicker } from "../emojiPicker";
 import { describeError } from "../errors";
+import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import { toggleReaction } from "./events";
@@ -9,6 +10,47 @@ import { setTransientStatus } from "./helpers";
 import { attachDropZoneHandlers, uploadFiles } from "./voiceView";
 
 export function attachMessagesRegion(): void {
+  delegate<HTMLButtonElement, "click">(
+    uiContext.rootEl,
+    ".md-code-action[data-code-action]",
+    "click",
+    async (event, button) => {
+      event.stopPropagation();
+      const encoded = button.closest<HTMLElement>(".md-code-panel")?.dataset.codeSource;
+      if (encoded === undefined) return;
+      const source = JSON.parse(encoded) as string;
+      if (button.dataset.codeAction === "copy") {
+        try {
+          await navigator.clipboard.writeText(source);
+          setTransientStatus(t("msg.code.copied"));
+        } catch {
+          setTransientStatus(t("msg.code.copy_failed"));
+        }
+      } else if (button.dataset.codeAction === "download") {
+        const url = URL.createObjectURL(new Blob([source], { type: "text/plain;charset=utf-8" }));
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = "code.txt";
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+      }
+    },
+    "message-code-action",
+  );
+
+  delegate<HTMLTextAreaElement, "keydown">(
+    uiContext.rootEl,
+    '.edit-form textarea[name="body"]',
+    "keydown",
+    (event, textarea) => {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229 ||
+          event.altKey || event.ctrlKey || event.metaKey) return;
+      event.preventDefault();
+      textarea.form?.requestSubmit();
+    },
+    "message-edit-enter",
+  );
+
   delegate<HTMLButtonElement, "click">(
     uiContext.rootEl,
     ".action-edit",
@@ -119,7 +161,7 @@ export function attachMessagesRegion(): void {
       e.preventDefault();
       const id = form.dataset.editId;
       if (!id) return;
-      const input = form.querySelector<HTMLInputElement>('input[name="body"]');
+      const input = form.querySelector<HTMLTextAreaElement>('textarea[name="body"]');
       const body = input?.value.trim() ?? "";
       if (!body) return;
       try {
@@ -156,10 +198,11 @@ export function attachMessagesRegion(): void {
     ".pending-remove",
     "click",
     (_event, btn) => {
+      const channelId = uiContext.state.selectedChannelId;
       const id = btn.dataset.id;
-      uiContext.state.pendingUploads = uiContext.state.pendingUploads.filter(
-        (p) => p.id !== id,
-      );
+      const draft = channelId && uiContext.state.attachmentDrafts.get(channelId);
+      if (!draft) return;
+      draft.uploads = draft.uploads.filter((p) => p.id !== id);
       render();
     },
     "delegate-488049",

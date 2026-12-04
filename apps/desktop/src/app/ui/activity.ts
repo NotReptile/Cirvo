@@ -1,5 +1,6 @@
 import { describeError } from "../errors";
 import { t } from "../i18n";
+import { icon } from "../icons";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type {
@@ -30,16 +31,16 @@ export function renderNotificationsModal(): string {
   })();
   return `
     <div class="modal-backdrop" data-modal-close>
-      <div class="modal modal-wide" role="dialog">
+      <div class="modal modal-wide activity-modal notifications-modal" role="dialog" aria-labelledby="notifications-title">
         <div class="modal-header">
-          <h3>${t("modal.notifications")}</h3>
+          <h3 id="notifications-title">${icon("bell")} ${t("modal.notifications")}</h3>
           <div class="modal-header-actions">
             ${
               uiContext.state.notificationsUnread > 0
                 ? `<button id="notif-mark-all" class="ghost">${t("notifmodal.markall")}</button>`
                 : ""
             }
-            <button class="ghost modal-close-btn" data-modal-close>✕</button>
+            <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">${icon("x")}</button>
           </div>
         </div>
         <div class="modal-body">${body}</div>
@@ -54,22 +55,23 @@ export function renderNotificationItem(n: NotificationItem): string {
   const body = notificationBody(n);
   const kindIcon =
     n.kind === "call_incoming"
-      ? "📞"
+      ? icon("phone-incoming", {size:16})
       : n.kind === "reply"
-        ? "↩"
+        ? icon("reply", {size:16})
         : n.kind === "mention_everyone"
-          ? "📣"
+          ? icon("bell", {size:16})
           : n.kind === "friend_request" || n.kind === "friend_accept"
-            ? "👥"
+            ? icon("users", {size:16})
             : "@";
   return `
-    <li class="notif-item ${unread ? "unread" : ""}" data-notif-id="${n.id}">
+    <li class="notif-item ${unread ? "unread" : ""}" data-notif-id="${escapeHtml(n.id)}">
       <span class="notif-kind">${kindIcon}</span>
       <div class="notif-body">
         <div class="notif-title">${escapeHtml(title)}</div>
         ${body ? `<div class="notif-snippet">${escapeHtml(body)}</div>` : ""}
         <div class="notif-time" data-tooltip="${escapeHtml(formatTime(n.createdAt))}">${escapeHtml(formatTimeSmart(n.createdAt))}</div>
       </div>
+      <button class="ghost notif-open" type="button" data-open-notif="${escapeHtml(n.id)}" aria-label="Перейти: ${escapeHtml(title)}">Перейти</button>
     </li>
   `;
 }
@@ -120,13 +122,15 @@ export function renderSearchHit(hit: SearchHit): string {
     .replace(/⟨MARK⟩/g, '<mark class="search-mark">')
     .replace(/⟨\/MARK⟩/g, "</mark>");
   return `
-    <li class="search-hit" data-hit-id="${hit.id}" data-hit-channel="${hit.channelId}">
-      <div class="search-hit-head">
-        <span class="search-hit-channel">#${escapeHtml(hit.channelName)}</span>
-        <span class="search-hit-author">${escapeHtml(author)}</span>
-        <span class="search-hit-time" data-tooltip="${escapeHtml(formatTime(hit.createdAt))}">${escapeHtml(formatTimeSmart(hit.createdAt))}</span>
-      </div>
-      <div class="search-hit-body">${highlighted}</div>
+    <li>
+      <button type="button" class="search-hit" data-hit-id="${escapeHtml(hit.id)}" data-hit-channel="${escapeHtml(hit.channelId)}">
+        <span class="search-hit-head">
+          <span class="search-hit-channel">#${escapeHtml(hit.channelName)}</span>
+          <span class="search-hit-author">${escapeHtml(author)}</span>
+          <span class="search-hit-time" data-tooltip="${escapeHtml(formatTime(hit.createdAt))}">${escapeHtml(formatTimeSmart(hit.createdAt))}</span>
+        </span>
+        <span class="search-hit-body">${highlighted}</span>
+      </button>
     </li>
   `;
 }
@@ -138,10 +142,10 @@ export function renderAuditModal(): string {
   if (!ws) return "";
   return `
     <div class="modal-backdrop" data-modal-close>
-      <div class="modal modal-wide" role="dialog">
+      <div class="modal modal-wide activity-modal audit-modal" role="dialog" aria-labelledby="audit-title">
         <div class="modal-header">
-          <h3>${t("modal.audit")} · ${escapeHtml(ws.name)}</h3>
-          <button class="ghost modal-close-btn" data-modal-close>✕</button>
+          <h3 id="audit-title">${icon("scroll")} ${t("modal.audit")} <small>${escapeHtml(ws.name)}</small></h3>
+          <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">${icon("x")}</button>
         </div>
         <div class="modal-body">
           ${renderAuditFilter()}
@@ -227,8 +231,8 @@ export function renderAuditFilter(): string {
         ${targetOpts}
       </select>
       <input id="audit-filter-actor" type="text" placeholder="Имя автора…" value="${escapeHtml(f.actor)}" />
-      <input id="audit-filter-from" type="date" data-tooltip="С" value="${escapeHtml(f.from)}" />
-      <input id="audit-filter-to" type="date" data-tooltip="По" value="${escapeHtml(f.to)}" />
+      <input id="audit-filter-from" type="date" data-tooltip="${t("audit.date.from")}" data-empty-label="${t("audit.date.from")}" value="${escapeHtml(f.from)}" />
+      <input id="audit-filter-to" type="date" data-tooltip="${t("audit.date.to")}" data-empty-label="${t("audit.date.to")}" value="${escapeHtml(f.to)}" />
       ${hasAnyFilter ? `<button id="audit-filter-clear" class="ghost" data-tooltip="Сбросить">✕</button>` : ""}
       <button id="audit-export-csv" class="primary" data-tooltip="Скачать видимые записи (CSV, ru-метки)">Экспорт CSV</button>
       <button id="audit-export-full" class="ghost" data-tooltip="Полный экспорт с сервера: все записи под фильтр (раздел/период/тип/код), коды действий без перевода">Полный экспорт</button>

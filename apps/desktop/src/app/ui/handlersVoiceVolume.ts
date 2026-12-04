@@ -1,11 +1,11 @@
 import { participantVolumes } from "../../call/participantVolumes";
 import { remoteAudioRouter } from "../../call/remoteAudio";
-import { getOutputVolume } from "../../call/voiceSettings";
 import { bindEvent, delegate } from "../dom";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type { VoiceVolumeMenuState } from "../types";
 import { describePeer } from "./callView";
+import { syncRemoteAudio } from "./voiceView";
 
 const MENU_WIDTH = 280;
 const MENU_HEIGHT = 260;
@@ -16,8 +16,8 @@ const MENU_HEIGHT = 260;
 // узлах, которые переживают morphdom.
 function openVolumeMenu(ev: MouseEvent, menu: Omit<VoiceVolumeMenuState, "x" | "y">): void {
   ev.preventDefault();
-  const x = Math.min(ev.clientX, window.innerWidth - MENU_WIDTH);
-  const y = Math.min(ev.clientY, window.innerHeight - MENU_HEIGHT);
+  const x = Math.max(8, Math.min(ev.clientX, window.innerWidth - MENU_WIDTH));
+  const y = Math.max(8, Math.min(ev.clientY, window.innerHeight - MENU_HEIGHT));
   uiContext.state.voiceVolumeMenu = { ...menu, x, y };
   render();
 }
@@ -38,22 +38,7 @@ export function attachVoiceVolumeRegion(): void {
 
   delegate<HTMLElement, "contextmenu">(
     uiContext.rootEl,
-    ".voice-tile[data-voice-user][data-voice-tile]:not(.self)",
-    "contextmenu",
-    (ev, tile) => {
-      const userId = tile.dataset.voiceUser;
-      const sid = tile.dataset.voiceTile;
-      if (!userId || !sid) return;
-      const p = uiContext.state.voiceSnapshot?.participants.find((x) => x.sessionId === sid);
-      const label = p ? p.displayName || p.username || sid.slice(0, 8) : "Участник";
-      openVolumeMenu(ev, { key: sid, label, userId });
-    },
-    "delegate-voice-tile-menu",
-  );
-
-  delegate<HTMLElement, "contextmenu">(
-    uiContext.rootEl,
-    ".call-video-tile.remote",
+    ".call-video-tile.remote, .call-bar-info",
     "contextmenu",
     (ev) => {
       const snapshot = uiContext.state.callSnapshot;
@@ -79,15 +64,12 @@ export function attachVoiceVolumeRegion(): void {
         if (valueEl) valueEl.textContent = `${Math.round(value * 100)}%`;
         if (kind === "call") {
           uiContext.state.voiceVolumes[menu.key] = value;
-          const out = getOutputVolume();
-          for (const el of uiContext.rootEl.querySelectorAll<HTMLVideoElement>("video[data-call-remote]")) {
-            el.volume = Math.min(1, value * out);
-          }
+          syncRemoteAudio();
           return;
         }
         if (!menu.userId) return;
         participantVolumes.set(menu.userId, kind, value);
-        remoteAudioRouter.setVolume(`${kind}:${menu.key}`, value);
+        syncRemoteAudio();
       },
       `bind-volume-${kind}`,
     );
@@ -101,10 +83,14 @@ export function attachVoiceVolumeRegion(): void {
       () => {
         const menu = uiContext.state.voiceVolumeMenu;
         if (!menu) return;
-        if (menu.userId) {
+        if (menu.userId && menu.streamOnly) {
+          participantVolumes.set(menu.userId, "screen", 1);
+          syncRemoteAudio();
+        } else if (menu.userId) {
           participantVolumes.reset(menu.userId);
           remoteAudioRouter.setVolume(`voice:${menu.key}`, 1);
           remoteAudioRouter.setVolume(`screen:${menu.key}`, 1);
+          syncRemoteAudio();
         } else {
           delete uiContext.state.voiceVolumes[menu.key];
         }

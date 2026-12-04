@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the RuCord library for newly uploaded audio
+
+[Timer]
+OnBootSec=45s
+OnUnitInactiveSec=45s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

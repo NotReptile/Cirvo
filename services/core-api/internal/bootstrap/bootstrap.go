@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/NotReptile/Cirvo/libs/shared-go/passwords"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
@@ -52,22 +53,48 @@ func LoadFromEnv() Config {
 	}
 }
 
-// Run creates the first owner + default workspace if the users table is empty
-// and a Config is provided. Idempotent: returns nil immediately if any user
-// already exists. Returns nil with a warn log if the DB is empty but no
-// bootstrap env is set - the operator can still register via /auth/register.
+// Run provisions the installation owner's account before the HTTP listener starts.
 func Run(ctx context.Context, db *postgres.Pool, logger *slog.Logger, cfg Config) error {
-	empty, err := isUsersTableEmpty(ctx, db)
+	tx, err := db.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("count users: %w", err)
+		return fmt.Errorf("begin bootstrap: %w", err)
 	}
-	if !empty {
-		return nil
+	defer func() { _ = tx.Rollback(ctx) }()
+	// Serialize replicas and concurrent account creation during first startup.
+	if _, err := tx.Exec(ctx, `lock table users in share row exclusive mode`); err != nil {
+		return fmt.Errorf("lock users: %w", err)
 	}
-
-	if !cfg.HasCredentials() {
-		logger.Warn("users table is empty and CIRVO_BOOTSTRAP_* env is not set; first admin must self-register via /api/v1/auth/register")
-		return nil
+	var hasUsers, hasRoot bool
+	if err := tx.QueryRow(ctx, `select exists(select 1 from users), exists(select 1 from users where is_root)`).Scan(&hasUsers, &hasRoot); err != nil {
+		return fmt.Errorf("check bootstrap state: %w", err)
+	}
+	if hasRoot {
+		// В старых версиях регистрация тоже могла назначить root. Подтверждаем
+		// прежнего установщика по данным, явно заданным на хосте оператором.
+		if cfg.Email == "" || cfg.Username == "" || cfg.Password == "" {
+			return nil
+		}
+		var id uuid.UUID
+		var hash string
+		err := tx.QueryRow(ctx, `select u.id, u.password_hash from users u
+			join server_settings s on s.id and s.instance_owner_user_id is null
+			where u.is_root and u.email = $1 and u.username = $2`, cfg.Email, cfg.Username).Scan(&id, &hash)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("check legacy owner: %w", err)
+		}
+		if passwords.Verify(hash, cfg.Password) != nil {
+			return nil
+		}
+		if _, err := tx.Exec(ctx, `update server_settings set instance_owner_user_id = $1 where id and instance_owner_user_id is null`, id); err != nil {
+			return fmt.Errorf("bind legacy owner: %w", err)
+		}
+		return tx.Commit(ctx)
+	}
+	if hasUsers {
+		return errors.New("database contains users but no instance administrator; verify the installation owner offline")
 	}
 
 	if err := cfg.Validate(); err != nil {
@@ -78,22 +105,6 @@ func Run(ctx context.Context, db *postgres.Pool, logger *slog.Logger, cfg Config
 	hash, err := passwords.Hash(cfg.Password)
 	if err != nil {
 		return fmt.Errorf("hash bootstrap password: %w", err)
-	}
-
-	tx, err := db.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin: %w", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-
-	// Re-check inside the transaction to close the race with another replica
-	// also booting against the same empty DB.
-	var n int
-	if err := tx.QueryRow(ctx, `select count(*) from users`).Scan(&n); err != nil {
-		return fmt.Errorf("recount users: %w", err)
-	}
-	if n > 0 {
-		return nil
 	}
 
 	now := time.Now().UTC()
@@ -107,6 +118,14 @@ func Run(ctx context.Context, db *postgres.Pool, logger *slog.Logger, cfg Config
 		userID, cfg.Email, cfg.Username, cfg.DisplayName, hash, now,
 	); err != nil {
 		return fmt.Errorf("insert user: %w", err)
+	}
+	tag, err := tx.Exec(ctx, `update server_settings set instance_owner_user_id = $1
+		where id and instance_owner_user_id is null`, userID)
+	if err != nil {
+		return fmt.Errorf("bind installation owner: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("installation owner could not be bound")
 	}
 
 	if _, err := tx.Exec(ctx,
@@ -152,10 +171,6 @@ func Run(ctx context.Context, db *postgres.Pool, logger *slog.Logger, cfg Config
 	return nil
 }
 
-func (c Config) HasCredentials() bool {
-	return c.Email != "" && c.Username != "" && c.Password != ""
-}
-
 func (c Config) Validate() error {
 	if accountrules.ValidateEmail(c.Email) != nil {
 		return errors.New("CIRVO_BOOTSTRAP_EMAIL must be a valid email")
@@ -183,14 +198,4 @@ func (c Config) applyDefaults() Config {
 		c.DisplayName = c.Username
 	}
 	return c
-}
-
-func isUsersTableEmpty(ctx context.Context, db *postgres.Pool) (bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	var n int
-	if err := db.QueryRow(ctx, `select count(*) from users`).Scan(&n); err != nil {
-		return false, err
-	}
-	return n == 0, nil
 }

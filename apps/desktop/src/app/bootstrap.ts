@@ -5,6 +5,7 @@ import { RealtimeClient } from "../realtime/realtimeClient";
 import { renderOnboarding } from "./onboarding";
 import { deriveRealtimeUrl, getStoredServerUrl, isProductionShell } from "./serverConfig";
 import { renderApp } from "./ui";
+import { setTransientStatus } from "./ui/helpers";
 import { createTokenStore } from "./tauriTokenStore";
 import { prepareMessageDateFormats } from "./util/dateFormat";
 
@@ -54,8 +55,8 @@ async function startAppAsync(container: HTMLElement, apiBaseUrl: string, realtim
     return result.ticket || null;
   });
 
-  const callManager = new CallManager(http, realtime);
-  const voiceManager = new VoiceChannelManager(http, realtime);
+  const callManager = new CallManager(http, realtime, setTransientStatus);
+  const voiceManager = new VoiceChannelManager(http, realtime, setTransientStatus);
 
   http.onTokensChanged((tokens) => {
     realtime.setAccessToken(tokens?.accessToken ?? null);

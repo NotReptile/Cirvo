@@ -33,7 +33,7 @@ describe("planStreamLayout", () => {
 
   it("закрепление сбрасывается, когда стрим закончился", () => {
     togglePinnedSession("b");
-    pruneLayoutState(["a"], ["a", "b"]);
+    pruneLayoutState(["a"]);
     expect(planStreamLayout([p("a", true), p("b", false)])).toEqual({ mode: "single", primary: "a" });
   });
 });

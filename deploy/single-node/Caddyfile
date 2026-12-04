@@ -101,6 +101,9 @@
 		output stdout
 		format console
 	}
+	# Одноразовые билеты WebSocket передаются в query string.
+	@websocketTicket path /ws* /sfu/ws*
+	log_skip @websocketTicket
 }
 
 # HTTP → HTTPS редирект уже автоматически создаётся Caddy для блока выше,

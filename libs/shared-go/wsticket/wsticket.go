@@ -22,10 +22,11 @@ const (
 var ErrInvalid = errors.New("invalid or expired websocket ticket")
 
 type Claims struct {
-	Purpose   string    `json:"purpose"`
-	UserID    uuid.UUID `json:"userId"`
-	SessionID uuid.UUID `json:"sessionId"`
-	ChannelID uuid.UUID `json:"channelId,omitempty"`
+	Purpose      string    `json:"purpose"`
+	UserID       uuid.UUID `json:"userId"`
+	SessionID    uuid.UUID `json:"sessionId"`
+	ChannelID    uuid.UUID `json:"channelId,omitempty"`
+	MembershipID uuid.UUID `json:"membershipId,omitempty"`
 }
 
 type Store struct {

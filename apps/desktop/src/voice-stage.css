@@ -1,0 +1,215 @@
+.voice-tile[data-voice-stream] {
+  isolation: isolate;
+  background: #101117;
+}
+
+.voice-tile[data-voice-stream] .voice-tile-video { object-fit: contain; }
+
+.voice-screen-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #b6bfd5;
+  font-size: 13px;
+  pointer-events: none;
+}
+
+.voice-tile.has-video .voice-screen-loading { display: none; }
+
+.voice-stream-select {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  border: 0;
+  border-radius: inherit;
+  padding: 0;
+  background: transparent;
+}
+
+.voice-stream-select:hover { background: transparent; }
+.voice-stream-select:focus-visible { outline-offset: -3px; }
+.voice-tile[data-voice-stream] .voice-tile-tools { z-index: 3; }
+.voice-tile[data-voice-stream] .voice-tile-tool {
+  border: 1px solid #ffffff3d;
+  background: #171922e8;
+  color: #f5f6ff;
+}
+
+.voice-tile[data-voice-stream] .voice-tile-tool:hover,
+.voice-tile[data-voice-stream] .voice-tile-tool[aria-pressed="true"] {
+  border-color: #bac6ed;
+  background: #dce5ff;
+  color: #171922;
+}
+
+.voice-screen-caption {
+  z-index: 2;
+  max-width: calc(100% - 16px);
+  border: 1px solid #ffffff20;
+  background: #101117ec;
+  pointer-events: none;
+}
+
+.voice-screen-caption .voice-tile-live { margin: 0; }
+
+.voice-strip-tiles .voice-tile-placeholder {
+  gap: 3px;
+  padding-bottom: 12px;
+}
+
+.voice-strip-tiles .voice-tile-placeholder .avatar-pic {
+  max-width: 46px;
+  max-height: 46px;
+  font-size: 21px !important;
+}
+
+.voice-strip-tiles .voice-tile-custom-status { font-size: 11px; }
+.voice-fullscreen {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  background: #000;
+  outline: 0;
+}
+
+.voice-fullscreen::backdrop,
+.voice-fullscreen-panel::backdrop {
+  background: #000;
+}
+
+.voice-fullscreen-panel {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  background: #000;
+}
+
+.voice-fullscreen-panel video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: contain;
+}
+
+.voice-fullscreen-panel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #000;
+  opacity: 0.28;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .voice-fullscreen-panel::after { transition: opacity 160ms ease-out; }
+}
+
+.voice-fullscreen-exit {
+  position: absolute;
+  z-index: 1;
+  inset-inline: 16px;
+  inset-block-end: max(16px, env(safe-area-inset-bottom));
+  width: max-content;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  max-width: calc(100% - 32px);
+  padding: 8px 12px;
+  border: 1px solid #ffffff36;
+  border-radius: 9px;
+  color: #f4f6ff;
+  background: #171922;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.voice-fullscreen-exit:hover { background: #2a2e3b; }
+.voice-fullscreen-exit:focus-visible { outline: 2px solid #aebeff; }
+.voice-fullscreen.idle .voice-fullscreen-panel::after { opacity: 0; }
+.voice-fullscreen.idle .voice-fullscreen-panel,
+.voice-fullscreen.idle video { cursor: none; }
+.voice-fullscreen.idle .voice-fullscreen-exit { visibility: hidden; }
+
+#region-voice-overlays { display: contents; }
+
+.voice-floating-videos {
+  position: fixed;
+  z-index: 65;
+  right: 16px;
+  bottom: 76px;
+  display: grid;
+  gap: 10px;
+  width: clamp(150px, 23vw, 260px);
+  pointer-events: none;
+}
+
+.voice-floating-card {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid #ffffff30;
+  border-radius: 10px;
+  background: #101117;
+  color: #f5f6ff;
+  box-shadow: 0 8px 26px #0008;
+  pointer-events: auto;
+}
+
+.voice-floating-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 30px;
+  padding: 2px 4px 2px 10px;
+  background: #20232f;
+  font-size: 12px;
+}
+
+.voice-floating-card header span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.voice-floating-card header button {
+  display: grid;
+  flex: 0 0 26px;
+  height: 26px;
+  place-items: center;
+  padding: 0;
+  color: inherit;
+}
+
+.voice-floating-card video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: 25vh;
+  object-fit: contain;
+}
+
+.voice-preview-paused {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  left: 6px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: #101117e8;
+  color: #fff;
+  font-size: 11px;
+  text-align: center;
+}

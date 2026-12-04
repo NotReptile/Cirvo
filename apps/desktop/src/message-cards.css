@@ -1,0 +1,63 @@
+.message-content.message-card {
+  padding: 6px 10px;
+  border-radius: 9px;
+}
+
+.message-card-outline {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, var(--border));
+}
+
+.message-card-glass {
+  background: linear-gradient(
+    112deg,
+    color-mix(in srgb, var(--accent) 12%, var(--bg-elev)),
+    color-mix(in srgb, var(--bg-elev) 62%, transparent)
+  );
+  box-shadow:
+    inset 2px 0 color-mix(in srgb, var(--accent) 64%, transparent),
+    inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, var(--border));
+}
+
+.profile-message-card-swatch {
+  display: block;
+  width: 76%;
+  height: 23px;
+  border-radius: 6px;
+}
+
+.profile-message-card-preview {
+  display: flex;
+  align-items: flex-start;
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--bg);
+}
+
+.profile-message-card-preview .message-meta {
+  color: var(--text-strong);
+  font-weight: 650;
+}
+
+.user-strip .user-name,
+.settings-user-name {
+  display: flex;
+  align-items: baseline;
+}
+
+.user-strip .user-name > span:first-child,
+.settings-user-name > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.user-strip .user-name .profile-badge,
+.settings-user-name .profile-badge {
+  flex: 0 0 auto;
+}
+
+.user-strip .user-sub,
+.settings-user-hint {
+  display: block;
+}

@@ -1,6 +1,7 @@
 package rtc
 
 import (
+	"errors"
 	"log/slog"
 	"sync"
 
@@ -44,7 +45,14 @@ func (m *Manager) Join(channelID, userID, sessionID uuid.UUID, signal Signaler) 
 		}
 		m.rooms[channelID] = room
 	}
+	room.pendingJoins++
 	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		room.pendingJoins--
+		m.mu.Unlock()
+		m.dropRoomIfEmpty(room)
+	}()
 
 	if prev := room.findPeer(sessionID); prev != nil {
 		prev.Close("replaced by reconnect")
@@ -62,11 +70,42 @@ func (m *Manager) dropRoomIfEmpty(room *Room) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	room.mu.Lock()
-	empty := len(room.peers) == 0
+	empty := len(room.peers) == 0 && len(room.tracks) == 0
 	room.mu.Unlock()
-	if empty {
+	if empty && room.pendingJoins == 0 && m.rooms[room.id] == room {
 		delete(m.rooms, room.id)
 	}
+}
+
+func (m *Manager) HasPeers(channelID uuid.UUID) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	room := m.rooms[channelID]
+	if room == nil {
+		return false
+	}
+	room.mu.Lock()
+	defer room.mu.Unlock()
+	return len(room.peers) > 0
+}
+
+// PublishMusic adds an audio source without allocating a bot PeerConnection.
+func (m *Manager) PublishMusic(channelID, sessionID uuid.UUID, local webrtc.TrackLocal) (func(), error) {
+	m.mu.Lock()
+	room := m.rooms[channelID]
+	if room == nil {
+		m.mu.Unlock()
+		return nil, errors.New("music channel has no SFU room")
+	}
+	peers := room.addPublishedTrack(sessionID, local, nil)
+	m.mu.Unlock()
+	for _, p := range peers {
+		go p.negotiateSub()
+	}
+	return func() {
+		room.unpublish(sessionID, local)
+		m.dropRoomIfEmpty(room)
+	}, nil
 }
 
 // publishedTrack — опубликованный кем-то трек, который форвардится
@@ -74,8 +113,9 @@ func (m *Manager) dropRoomIfEmpty(room *Room) {
 // в рамках паблишера, но не глобально).
 type publishedTrack struct {
 	owner    uuid.UUID // sessionID паблишера
-	local    *webrtc.TrackLocalStaticRTP
-	keyframe *keyframeRequester // nil для аудио
+	local    webrtc.TrackLocal
+	keyframe *keyframeRequester  // nil для аудио
+	remote   *webrtc.TrackRemote // nil для виртуального источника
 }
 
 type Room struct {
@@ -83,9 +123,13 @@ type Room struct {
 	manager *Manager
 	logger  *slog.Logger
 
-	mu     sync.Mutex
-	peers  map[uuid.UUID]*Peer
-	tracks map[string]*publishedTrack
+	// pendingJoins is protected by Manager.mu.
+	pendingJoins int
+	mu           sync.Mutex
+	peers        map[uuid.UUID]*Peer
+	tracks       map[string]*publishedTrack
+	slotStates   map[uuid.UUID]slotState
+	slotRevision uint64
 }
 
 func trackKey(owner uuid.UUID, trackID string) string {
@@ -103,14 +147,17 @@ func (r *Room) findPeer(sessionID uuid.UUID) *Peer {
 func (r *Room) addPeer(p *Peer) {
 	r.mu.Lock()
 	r.peers[p.sessionID] = p
-	existing := make([]*publishedTrack, 0, len(r.tracks))
+	delete(r.slotStates, p.sessionID)
+	states := make([]slotState, 0, len(r.slotStates))
+	for _, state := range r.slotStates {
+		states = append(states, state)
+	}
 	for _, t := range r.tracks {
-		existing = append(existing, t)
+		p.addForward(t.local, t.keyframe, t.remote != nil)
 	}
 	r.mu.Unlock()
-
-	for _, t := range existing {
-		p.addForward(t.local, t.keyframe)
+	for _, state := range states {
+		_ = p.signal.Send("track.slots", state)
 	}
 	// Initial sub.offer шлём всегда — даже без треков (datachannel в sub-PC
 	// даёт валидный SDP и устанавливает ICE заранее, чтобы первый трек
@@ -119,29 +166,54 @@ func (r *Room) addPeer(p *Peer) {
 }
 
 // publish раздаёт новый трек всем остальным peer'ам комнаты.
-func (r *Room) publish(owner *Peer, local *webrtc.TrackLocalStaticRTP, keyframe *keyframeRequester) {
+func (r *Room) addPublishedTrack(owner uuid.UUID, local webrtc.TrackLocal, keyframe *keyframeRequester) []*Peer {
 	r.mu.Lock()
-	r.tracks[trackKey(owner.sessionID, local.ID())] = &publishedTrack{owner: owner.sessionID, local: local, keyframe: keyframe}
-	subscribers := r.othersLocked(owner.sessionID)
-	r.mu.Unlock()
+	defer r.mu.Unlock()
+	return r.addTrackLocked(&publishedTrack{owner: owner, local: local, keyframe: keyframe})
+}
 
+func (r *Room) addTrackLocked(track *publishedTrack) []*Peer {
+	r.tracks[trackKey(track.owner, track.local.ID())] = track
+	subscribers := r.othersLocked(track.owner)
 	for _, p := range subscribers {
-		p.addForward(local, keyframe)
+		p.addForward(track.local, track.keyframe, track.remote != nil)
+	}
+	return subscribers
+}
+
+func (r *Room) publish(owner *Peer, remote *webrtc.TrackRemote, local *webrtc.TrackLocalStaticRTP, keyframe *keyframeRequester) bool {
+	r.mu.Lock()
+	state, managed := r.slotStates[owner.sessionID]
+	if r.peers[owner.sessionID] != owner || managed && !state.Slots.has(local.ID()) {
+		r.mu.Unlock()
+		return false
+	}
+	subscribers := r.addTrackLocked(&publishedTrack{owner: owner.sessionID, local: local, keyframe: keyframe, remote: remote})
+	r.mu.Unlock()
+	for _, p := range subscribers {
 		p.negotiateSub()
 	}
+	return true
 }
 
 // unpublish убирает трек у подписчиков (паблишер выключил камеру/экран
 // или ушёл).
-func (r *Room) unpublish(owner *Peer, local *webrtc.TrackLocalStaticRTP) {
+func (r *Room) unpublish(owner uuid.UUID, local webrtc.TrackLocal) {
 	r.mu.Lock()
-	delete(r.tracks, trackKey(owner.sessionID, local.ID()))
-	subscribers := r.othersLocked(owner.sessionID)
+	key := trackKey(owner, local.ID())
+	if active := r.tracks[key]; active == nil || active.local != local {
+		r.mu.Unlock()
+		return
+	}
+	delete(r.tracks, key)
+	subscribers := r.othersLocked(owner)
+	for _, p := range subscribers {
+		p.removeForward(local)
+	}
 	r.mu.Unlock()
 
 	for _, p := range subscribers {
-		p.removeForward(local)
-		p.negotiateSub()
+		go p.negotiateSub()
 	}
 }
 
@@ -153,6 +225,7 @@ func (r *Room) removePeer(p *Peer) {
 		return
 	}
 	delete(r.peers, p.sessionID)
+	delete(r.slotStates, p.sessionID)
 	r.mu.Unlock()
 	r.manager.dropRoomIfEmpty(r)
 }

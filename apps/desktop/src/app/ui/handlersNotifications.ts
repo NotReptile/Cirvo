@@ -5,11 +5,42 @@ import { attachAdminHandlers, loadAdminTab, newAdminCreate } from "./admin";
 import { attachChannelSettingsHandlers } from "./channelSettings";
 import {
   loadNotifications,
+  markNotificationRead,
   markAllNotificationsRead,
   openNotification,
 } from "./loaders";
 
+let visibleRows: IntersectionObserver | null = null;
+const observed = new WeakSet<Element>();
+
+function observeNotifications(): void {
+  if (uiContext.state.modal !== "notifications" || document.visibilityState !== "visible") {
+    visibleRows?.disconnect();
+    visibleRows = null;
+    return;
+  }
+  const fresh = !visibleRows;
+  visibleRows ??= new IntersectionObserver(entries => {
+    if (uiContext.state.modal !== "notifications" || document.visibilityState !== "visible") return;
+    for (const entry of entries) {
+      if (!entry.isIntersecting || entry.intersectionRatio < 0.5 || !entry.target.isConnected) continue;
+      visibleRows?.unobserve(entry.target);
+      const id = (entry.target as HTMLElement).dataset.notifId;
+      const item = uiContext.state.notifications.find(n => n.id === id);
+      if (item) void markNotificationRead(item);
+    }
+  }, { threshold: 0.5 });
+  for (const row of uiContext.rootEl.querySelectorAll(".notif-item.unread")) {
+    if (fresh || !observed.has(row)) {
+      observed.add(row);
+      visibleRows.observe(row);
+    }
+  }
+}
+
 export function attachNotificationsRegion(): void {
+  document.addEventListener("visibilitychange", observeNotifications);
+  observeNotifications();
   uiContext.rootEl.querySelector<HTMLButtonElement>("#open-notifications")
     ? bindEvent(
         uiContext.rootEl.querySelector<HTMLButtonElement>(
@@ -62,10 +93,10 @@ export function attachNotificationsRegion(): void {
 
   delegate<HTMLElement, "click">(
     uiContext.rootEl,
-    ".notif-item",
+    "[data-open-notif]",
     "click",
     (_event, el) => {
-      const id = el.dataset.notifId;
+      const id = el.dataset.openNotif;
       if (!id) return;
       const item = uiContext.state.notifications.find((n) => n.id === id);
       if (item) void openNotification(item);

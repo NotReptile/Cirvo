@@ -11,7 +11,7 @@ import { renderSettingsLanguageTab } from "./settingsLanguage";
 import { renderSettingsNotificationsTab } from "./settingsNotifications";
 import { renderSettingsPrivacyTab } from "./settingsPrivacy";
 import { renderSettingsServerTab } from "./settingsServer";
-import { renderAvatar } from "./shell";
+import { renderAccountIdentity } from "./shell";
 import { renderSettingsVoiceTab } from "./voiceSettings";
 
 export function renderSettingsModal(): string {
@@ -19,21 +19,11 @@ export function renderSettingsModal(): string {
   if (!me) return "";
   const activeTab = uiContext.state.settings.tab;
   const activeDef = findSettingsTab(activeTab);
-  const displayName = me.displayName || me.username;
 
   const sidebar = `
     <aside class="settings-sidebar">
       <button class="settings-user" data-settings-tab="profile" data-tooltip="Открыть профиль">
-        ${renderAvatar({
-          avatarMediaId: me.avatarMediaId,
-          fallbackText: displayName,
-          sizePx: 36,
-          className: "settings-user-avatar",
-        })}
-        <div class="settings-user-body">
-          <div class="settings-user-name">${escapeHtml(displayName)}</div>
-          <div class="settings-user-hint">${escapeHtml(t("settings.user.edit"))}</div>
-        </div>
+        ${renderAccountIdentity(me.id, "settings")}
       </button>
       <div class="settings-search-wrap">
         <input id="settings-search" class="settings-search" type="text"
@@ -55,10 +45,10 @@ export function renderSettingsModal(): string {
     <section class="settings-content">
       <header class="settings-content-header">
         <h2>${escapeHtml(activeDef.label)}</h2>
-        <button class="ghost settings-close" data-modal-close aria-label="Закрыть">✕</button>
+        <button class="ghost settings-close" data-modal-close aria-label="Закрыть">${icon("x", { size: 20 })}</button>
       </header>
       <div class="settings-content-body">
-        <div class="settings-content-inner">
+        <div class="settings-content-inner" data-settings-page="${activeTab}">
           ${renderSettingsTabContent(activeTab)}
         </div>
       </div>

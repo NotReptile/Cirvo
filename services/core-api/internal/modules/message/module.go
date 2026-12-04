@@ -21,6 +21,7 @@ import (
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
 	"github.com/NotReptile/Cirvo/libs/shared-go/realtimebus"
+	"github.com/NotReptile/Cirvo/services/core-api/internal/assistant"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/auditlog"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/authctx"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/channel"
@@ -71,7 +72,8 @@ func detectEveryoneMention(body string) string {
 // scanMessageWithReactions работал одинаково. $N плейсхолдеры:
 // $1 — viewer userID (для bool_or в reactions). Каждый вызов добавит
 // свои дополнительные параметры в where после этой константы.
-const messageSelectColumns = `m.id, m.channel_id, m.author_user_id, m.body, m.kind,
+const messageSelectColumns = `m.id, m.channel_id,
+        case when m.kind = 'bot_assistant' then '` + assistant.Identity + `' else m.author_user_id::text end, m.body, m.kind,
         coalesce(m.client_message_id, ''), m.created_at, m.edited_at,
         m.is_pinned, m.pinned_at, m.link_previews, coalesce(m.mention_everyone, ''),
         coalesce(
@@ -102,7 +104,7 @@ const messageSelectColumns = `m.id, m.channel_id, m.author_user_id, m.body, m.ki
           else (
             select jsonb_build_object(
               'messageId', p.id,
-              'authorId', p.author_user_id,
+              'authorId', case when p.kind = 'bot_assistant' then '` + assistant.Identity + `' else p.author_user_id::text end,
               'body', substring(p.body for 120),
               'deleted', p.deleted_at is not null
             )
@@ -130,14 +132,16 @@ const messageSelectColumns = `m.id, m.channel_id, m.author_user_id, m.body, m.ki
          limit 1) as thread`
 
 type Module struct {
-	db        *postgres.Pool
-	publisher *realtimebus.Publisher
-	settings  *serversettings.Provider
-	logger    *slog.Logger
+	db               *postgres.Pool
+	publisher        *realtimebus.Publisher
+	settings         *serversettings.Provider
+	logger           *slog.Logger
+	assistantRuntime *assistant.Runtime
+	assistantSlots   chan struct{}
 }
 
-func NewModule(db *postgres.Pool, publisher *realtimebus.Publisher, settings *serversettings.Provider, logger *slog.Logger) *Module {
-	return &Module{db: db, publisher: publisher, settings: settings, logger: logger}
+func NewModule(db *postgres.Pool, publisher *realtimebus.Publisher, settings *serversettings.Provider, runtime *assistant.Runtime, logger *slog.Logger) *Module {
+	return &Module{db: db, publisher: publisher, settings: settings, logger: logger, assistantRuntime: runtime, assistantSlots: make(chan struct{}, 2)}
 }
 
 // bodyLimit возвращает текущий лимит тела сообщения в байтах. 0 = безлимит.
@@ -488,11 +492,12 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 		}
 		var parentChannel uuid.UUID
 		var parentAuthor uuid.UUID
+		var parentKind string
 		var parentDeleted *time.Time
 		err = m.db.QueryRow(r.Context(),
-			`select channel_id, author_user_id, deleted_at from messages where id = $1`,
+			`select channel_id, author_user_id, deleted_at, kind from messages where id = $1`,
 			pid,
-		).Scan(&parentChannel, &parentAuthor, &parentDeleted)
+		).Scan(&parentChannel, &parentAuthor, &parentDeleted, &parentKind)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
 				sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "reply target not found")
@@ -510,7 +515,9 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		replyToID = &pid
-		replyAuthorID = &parentAuthor
+		if parentKind != "bot_assistant" {
+			replyAuthorID = &parentAuthor
+		}
 	}
 
 	if req.ClientMessageID != "" {
@@ -601,8 +608,9 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	// В DM-каналах mentions нет смысла (только 2 участника) — пропускаем.
 	mentionsAllowed := scope.Kind != "dm" &&
 		permission.CanInChannel(r.Context(), m.db, scope.WorkspaceID, channelID, userID, permission.MessageMention)
+	askAssistant := mentionsAllowed && shouldAskAssistant(r.Context(), tx, scope, req.Body)
 	if mentionsAllowed {
-		if slugs := parseMentionSlugs(req.Body); len(slugs) > 0 {
+		if slugs := parseMentionSlugs(assistantMentionBody(scope, req.Body)); len(slugs) > 0 {
 			ids, err := resolveMentionTargets(r.Context(), tx, scope.WorkspaceID, slugs)
 			if err != nil {
 				sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "mentions lookup failed")
@@ -711,6 +719,9 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	m.publishScope("message.created", scope, channelID, view)
 	sharedhttp.WriteJSON(w, http.StatusCreated, view)
+	if askAssistant {
+		m.maybeAnswerAssistant(scope, channelID, userID, messageID, req.Body)
+	}
 }
 
 // hasPreviewableURL — лёгкая проверка «есть ли в теле http(s)-ссылка».
@@ -886,7 +897,7 @@ func (m *Module) handleEdit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if permission.CanInChannel(r.Context(), m.db, scope.WorkspaceID, channelID, userID, permission.MessageMention) {
-		if slugs := parseMentionSlugs(req.Body); len(slugs) > 0 {
+		if slugs := parseMentionSlugs(assistantMentionBody(scope, req.Body)); len(slugs) > 0 {
 			ids, err := resolveMentionTargets(r.Context(), tx, scope.WorkspaceID, slugs)
 			if err != nil {
 				sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "mentions lookup failed")
@@ -1441,21 +1452,21 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 
 func scanSearchResult(rows pgx.Rows) (messageView, string, string, error) {
 	var (
-		id, chID, authID uuid.UUID
-		body, cmid, kind string
-		created          time.Time
-		edited           *time.Time
-		isPinned         bool
-		pinnedAt         *time.Time
-		linkPreviewsJSON []byte
-		mentionEveryone  string
-		reactionsJSON    []byte
-		attachmentsJSON  []byte
-		replyJSON        []byte
-		mentionsJSON     []byte
-		threadJSON       []byte
-		channelName      string
-		highlight        string
+		id, chID                 uuid.UUID
+		authID, body, cmid, kind string
+		created                  time.Time
+		edited                   *time.Time
+		isPinned                 bool
+		pinnedAt                 *time.Time
+		linkPreviewsJSON         []byte
+		mentionEveryone          string
+		reactionsJSON            []byte
+		attachmentsJSON          []byte
+		replyJSON                []byte
+		mentionsJSON             []byte
+		threadJSON               []byte
+		channelName              string
+		highlight                string
 	)
 	if err := rows.Scan(&id, &chID, &authID, &body, &kind, &cmid, &created, &edited, &isPinned, &pinnedAt, &linkPreviewsJSON, &mentionEveryone, &reactionsJSON, &attachmentsJSON, &replyJSON, &mentionsJSON, &threadJSON, &channelName, &highlight); err != nil {
 		return messageView{}, "", "", err
@@ -1482,7 +1493,7 @@ func scanSearchResult(rows pgx.Rows) (messageView, string, string, error) {
 	return messageView{
 		ID:              id.String(),
 		ChannelID:       chID.String(),
-		AuthorID:        authID.String(),
+		AuthorID:        authID,
 		Body:            body,
 		Kind:            kind,
 		ClientMessageID: cmid,
@@ -1608,19 +1619,19 @@ func (m *Module) loadMessageView(ctx context.Context, id, viewerID uuid.UUID) (m
 		viewerID, id,
 	)
 	var (
-		mid, chID, authID uuid.UUID
-		body, cmid, kind  string
-		created           time.Time
-		edited            *time.Time
-		isPinned          bool
-		pinnedAt          *time.Time
-		linkPreviewsJSON  []byte
-		mentionEveryone   string
-		reactionsJSON     []byte
-		attachmentsJSON   []byte
-		replyJSON         []byte
-		mentionsJSON      []byte
-		threadJSON        []byte
+		mid, chID                uuid.UUID
+		authID, body, cmid, kind string
+		created                  time.Time
+		edited                   *time.Time
+		isPinned                 bool
+		pinnedAt                 *time.Time
+		linkPreviewsJSON         []byte
+		mentionEveryone          string
+		reactionsJSON            []byte
+		attachmentsJSON          []byte
+		replyJSON                []byte
+		mentionsJSON             []byte
+		threadJSON               []byte
 	)
 	if err := row.Scan(&mid, &chID, &authID, &body, &kind, &cmid, &created, &edited, &isPinned, &pinnedAt, &linkPreviewsJSON, &mentionEveryone, &reactionsJSON, &attachmentsJSON, &replyJSON, &mentionsJSON, &threadJSON); err != nil {
 		return messageView{}, err
@@ -1647,7 +1658,7 @@ func (m *Module) loadMessageView(ctx context.Context, id, viewerID uuid.UUID) (m
 	return messageView{
 		ID:              mid.String(),
 		ChannelID:       chID.String(),
-		AuthorID:        authID.String(),
+		AuthorID:        authID,
 		Body:            body,
 		Kind:            kind,
 		ClientMessageID: cmid,
@@ -1733,19 +1744,19 @@ func (m *Module) publishScope(eventName string, scope channel.Scope, channelID u
 
 func scanMessageWithReactions(rows pgx.Rows) (messageView, error) {
 	var (
-		id, chID, authID uuid.UUID
-		body, cmid, kind string
-		created          time.Time
-		edited           *time.Time
-		isPinned         bool
-		pinnedAt         *time.Time
-		linkPreviewsJSON []byte
-		mentionEveryone  string
-		reactionsJSON    []byte
-		attachmentsJSON  []byte
-		replyJSON        []byte
-		mentionsJSON     []byte
-		threadJSON       []byte
+		id, chID                 uuid.UUID
+		authID, body, cmid, kind string
+		created                  time.Time
+		edited                   *time.Time
+		isPinned                 bool
+		pinnedAt                 *time.Time
+		linkPreviewsJSON         []byte
+		mentionEveryone          string
+		reactionsJSON            []byte
+		attachmentsJSON          []byte
+		replyJSON                []byte
+		mentionsJSON             []byte
+		threadJSON               []byte
 	)
 	if err := rows.Scan(&id, &chID, &authID, &body, &kind, &cmid, &created, &edited, &isPinned, &pinnedAt, &linkPreviewsJSON, &mentionEveryone, &reactionsJSON, &attachmentsJSON, &replyJSON, &mentionsJSON, &threadJSON); err != nil {
 		return messageView{}, err
@@ -1772,7 +1783,7 @@ func scanMessageWithReactions(rows pgx.Rows) (messageView, error) {
 	return messageView{
 		ID:              id.String(),
 		ChannelID:       chID.String(),
-		AuthorID:        authID.String(),
+		AuthorID:        authID,
 		Body:            body,
 		Kind:            kind,
 		ClientMessageID: cmid,

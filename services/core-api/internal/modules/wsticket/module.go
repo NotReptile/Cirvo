@@ -41,17 +41,28 @@ func (m *Module) sfu(w http.ResponseWriter, r *http.Request) {
 	}
 	userID := authctx.MustUserID(r.Context())
 	sessionID := mustSession(r)
-	var exists bool
+	var expected *uuid.UUID
+	if raw := r.URL.Query().Get("membershipId"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil || id == uuid.Nil {
+			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid membership id")
+			return
+		}
+		expected = &id
+	}
+	var membershipID uuid.UUID
 	err = m.db.QueryRow(r.Context(), `
-		select exists(select 1 from channel_participants
-		              where channel_id = $1 and user_id = $2 and session_id = $3)`,
-		channelID, userID, sessionID).Scan(&exists)
-	if err != nil || !exists {
+		select cp.membership_id from channel_participants cp join channels c on c.id = cp.channel_id
+		where cp.channel_id = $1 and cp.user_id = $2 and cp.session_id = $3 and c.archived_at is null
+		and (cp.lease_expires_at is null or cp.lease_expires_at > now())
+		and ($4::uuid is null or cp.membership_id = $4)`,
+		channelID, userID, sessionID, expected).Scan(&membershipID)
+	if err != nil {
 		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "join the voice channel first")
 		return
 	}
 	m.issue(w, r, sharedticket.Claims{
-		Purpose: sharedticket.PurposeSFU, UserID: userID, SessionID: sessionID, ChannelID: channelID,
+		Purpose: sharedticket.PurposeSFU, UserID: userID, SessionID: sessionID, ChannelID: channelID, MembershipID: membershipID,
 	})
 }
 

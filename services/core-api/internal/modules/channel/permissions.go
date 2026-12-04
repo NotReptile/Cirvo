@@ -31,7 +31,7 @@ import (
 func manageableRoles(ctx context.Context, db *postgres.Pool, workspaceID uuid.UUID) []string {
 	rows, err := db.Query(ctx,
 		`select code from workspace_roles
-		 where workspace_id = $1 and code <> 'owner'
+		 where workspace_id = $1 and code <> 'owner' and bot_key is null
 		 order by position desc, name`,
 		workspaceID,
 	)
@@ -207,7 +207,7 @@ func (m *Module) handleUpdatePermissions(w http.ResponseWriter, r *http.Request)
 			   (channel_id, role_code, role_id, granted_actions, denied_actions, updated_at, updated_by_user_id)
 			 select $1, $2, wr.id, $3, $4, $5, $6
 			 from workspace_roles wr
-			 where wr.workspace_id = $7 and wr.code = $2`,
+			 where wr.workspace_id = $7 and wr.code = $2 and wr.bot_key is null`,
 			channelID, o.RoleCode, o.Granted, o.Denied, now, userID, scope.WorkspaceID,
 		); err != nil {
 			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not write override")

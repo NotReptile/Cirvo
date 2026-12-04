@@ -71,11 +71,12 @@ function passthrough(raw: MediaStream): MicPipeline {
 }
 
 export async function wrapMicStream(raw: MediaStream): Promise<MicPipeline> {
-  const settings = getVoiceSettings();
-  if (!isCirvoMode(settings.denoiserMode)) {
+  const { denoiserMode } = getVoiceSettings();
+  if (!isCirvoMode(denoiserMode)) {
     return passthrough(raw);
   }
 
+  let context: AudioContext | undefined;
   try {
     const [{ RnnoiseWorkletNode }, workletUrl, wasmBinary] = await Promise.all([
       import("@sapphi-red/web-noise-suppressor"),
@@ -86,10 +87,11 @@ export async function wrapMicStream(raw: MediaStream): Promise<MicPipeline> {
     // RNNoise обучен на 48kHz-фреймах (480 сэмплов) — фиксируем rate явно,
     // ресемплинг с нативного rate микрофона берёт на себя Chromium.
     const ctx = new AudioContext({ sampleRate: 48000 });
+    context = ctx;
     await ctx.audioWorklet.addModule(workletUrl.default);
     // Join идёт из user-gesture, но на всякий случай — autoplay-policy
     // может оставить контекст suspended.
-    void ctx.resume();
+    void ctx.resume().catch(() => undefined);
 
     const source = ctx.createMediaStreamSource(raw);
     const rnnoise = new RnnoiseWorkletNode(ctx, { wasmBinary, maxChannels: 1 });
@@ -98,9 +100,9 @@ export async function wrapMicStream(raw: MediaStream): Promise<MicPipeline> {
     const dest = ctx.createMediaStreamDestination();
 
     const applyMix = () => {
-      const s = getVoiceSettings();
       // aggressive — всегда полный wet; интенсивность слайдера только для cirvo.
-      const wet = s.denoiserMode === "cirvo-aggressive" ? 1 : Math.min(100, Math.max(0, s.denoiserIntensity)) / 100;
+      const { denoiserIntensity } = getVoiceSettings();
+      const wet = denoiserMode === "cirvo-aggressive" ? 1 : Math.min(100, Math.max(0, denoiserIntensity)) / 100;
       wetGain.gain.value = wet;
       dryGain.gain.value = 1 - wet;
     };
@@ -134,6 +136,7 @@ export async function wrapMicStream(raw: MediaStream): Promise<MicPipeline> {
       }
     };
   } catch (err) {
+    if (context && context.state !== "closed") void context.close().catch(() => undefined);
     console.warn("denoiser: RNNoise pipeline failed, falling back to raw mic", err);
     // В cirvo-режиме browser-NS отключён в constraints (RNNoise должен
     // видеть сырой шум) — при fallback'е возвращаем хотя бы нативный NS,

@@ -1,10 +1,13 @@
 package app
 
 import (
+	"context"
 	"net/http"
+	"os"
 
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
 	sharedticket "github.com/NotReptile/Cirvo/libs/shared-go/wsticket"
+	"github.com/NotReptile/Cirvo/services/core-api/internal/assistant"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/deps"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/attachment"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/audit"
@@ -17,6 +20,7 @@ import (
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/ice"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/invite"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/message"
+	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/music"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/notification"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/profile"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/role"
@@ -38,6 +42,7 @@ type Server struct {
 	deps        deps.Container
 	mux         *http.ServeMux
 	router      *Router
+	voice       *voice.Module
 }
 
 func NewServer(serviceName, version string, container deps.Container) *Server {
@@ -51,10 +56,12 @@ func NewServer(serviceName, version string, container deps.Container) *Server {
 		deps:        container,
 		mux:         mux,
 		router:      router,
+		voice:       voice.NewModule(container.DB, container.Publisher, ice.SFUEnabled(), container.Logger),
 	}
 
 	server.registerBaseRoutes()
-	messageMod := message.NewModule(container.DB, container.Publisher, container.Settings, container.Logger)
+	assistantRuntime := assistant.New(container.DB, os.Getenv("CIRVO_ASSISTANT_OLLAMA_URL"), os.Getenv("CIRVO_ASSISTANT_API_KEY"), container.Logger)
+	messageMod := message.NewModule(container.DB, container.Publisher, container.Settings, assistantRuntime, container.Logger)
 	server.registerModules(
 		auth.NewModule(container.DB, container.JWT, container.Limiter, container.Settings, container.Logger),
 		call.NewModule(container.DB, container.Publisher, messageMod, container.Logger),
@@ -66,18 +73,23 @@ func NewServer(serviceName, version string, container deps.Container) *Server {
 		dm.NewModule(container.DB, container.Publisher, container.Logger),
 		friend.NewModule(container.DB, container.Publisher, container.Logger),
 		messageMod,
+		music.NewModule(container.DB),
 		notification.NewModule(container.DB, container.Logger),
 		attachment.NewModule(container.DB, container.ObjectStore, container.Limiter, container.Settings, container.Logger),
 		invite.NewModule(container.DB, container.Limiter, messageMod, container.Logger),
-		voice.NewModule(container.DB, container.Publisher, ice.SFUEnabled(), container.Logger),
+		server.voice,
 		audit.NewModule(container.DB),
 		ice.NewModule(),
 		ticketmod.NewModule(container.DB, sharedticket.New(container.Redis.Client)),
-		servermod.NewModule(container.DB, container.Settings, container.ObjectStore, container.Logger),
+		servermod.NewModule(container.DB, container.Settings, container.ObjectStore, assistantRuntime, container.Logger),
 		system.NewModule(container.ObjectStore),
 	)
 
 	return server
+}
+
+func (s *Server) RunVoiceLeaseSweep(ctx context.Context) {
+	s.voice.RunLeaseSweep(ctx)
 }
 
 func (s *Server) Handler() http.Handler {

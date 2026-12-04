@@ -10,6 +10,22 @@ import { loadMembers, slugify } from "./loaders";
 import { selectWorkspace } from "./session";
 import { canWorkspace, unavailablePermissionsModal } from "./capabilities";
 
+export function isAssistantWorkspaceRole(role: WorkspaceRole): boolean {
+  return role.bot === "assistant" || role.code === "bot.assistant";
+}
+
+export function canAssignWorkspaceRole(role: WorkspaceRole): boolean {
+  return role.assignable !== false && role.code !== "owner" && !isAssistantWorkspaceRole(role);
+}
+
+function assistantRoleMember(role: WorkspaceRole) {
+  return uiContext.state.members.find((member) => member.bot === "assistant" && member.role === role.code);
+}
+
+function roleMemberCount(role: WorkspaceRole): number {
+  return isAssistantWorkspaceRole(role) ? Number(!!assistantRoleMember(role)) : role.memberUserIds.length;
+}
+
 export function workspaceRoleDraftIsDirty(
   selected: WorkspaceRole,
   draft: WorkspaceRoleDraft,
@@ -19,8 +35,9 @@ export function workspaceRoleDraftIsDirty(
     draft.color !== (selected.color ?? "") ||
     draft.position !== selected.position ||
     draft.hoisted !== selected.hoisted ||
-    JSON.stringify([...draft.baseActionMask].sort()) !==
-      JSON.stringify([...selected.baseActionMask].sort())
+    (!isAssistantWorkspaceRole(selected) &&
+      JSON.stringify([...draft.baseActionMask].sort()) !==
+        JSON.stringify([...selected.baseActionMask].sort()))
   );
 }
 
@@ -42,26 +59,27 @@ export function renderWelcomeChannelModal(): string {
     )
     .join("");
   return `
-    <div class="modal-backdrop" data-modal-close></div>
-    <div class="modal welcome-channel-modal" role="dialog" aria-modal="true">
-      <header class="modal-header">
-        <h3>Канал приветствия</h3>
-        <button class="ghost" data-modal-close aria-label="Закрыть">✕</button>
-      </header>
-      <div class="modal-body">
-        <p class="modal-hint">Сюда будет приходить плашка «X присоединился к серверу», когда новый участник принимает инвайт.</p>
-        <label class="welcome-channel-field">
-          <span>Канал</span>
-          <select id="welcome-channel-select" class="listbox">
-            <option value=""${current === "" ? " selected" : ""}>— не присылать —</option>
-            ${opts}
-          </select>
-        </label>
+    <div class="modal-backdrop" data-modal-close>
+      <div class="modal welcome-channel-modal" role="dialog" aria-modal="true">
+        <header class="modal-header">
+          <h3>Канал приветствия</h3>
+          <button class="ghost" data-modal-close aria-label="Закрыть">✕</button>
+        </header>
+        <div class="modal-body">
+          <p class="modal-hint">Сюда будет приходить плашка «X присоединился к серверу», когда новый участник принимает инвайт.</p>
+          <label class="welcome-channel-field">
+            <span>Канал</span>
+            <select id="welcome-channel-select" class="listbox">
+              <option value=""${current === "" ? " selected" : ""}>— не присылать —</option>
+              ${opts}
+            </select>
+          </label>
+        </div>
+        <footer class="modal-footer">
+          <button class="ghost" data-modal-close>Отмена</button>
+          <button id="welcome-channel-save" class="primary">Сохранить</button>
+        </footer>
       </div>
-      <footer class="modal-footer">
-        <button class="ghost" data-modal-close>Отмена</button>
-        <button id="welcome-channel-save" class="primary">Сохранить</button>
-      </footer>
     </div>
   `;
 }
@@ -121,9 +139,9 @@ export function renderWorkspaceRolesModal(): string {
           <li class="roles-list-item ${r.id === rs.selectedRoleId ? "active" : ""}" data-select-role="${r.id}" draggable="true" data-tooltip="Перетащи, чтобы изменить позицию">
             <span class="role-color-dot" style="background:${r.color ?? "var(--text-mute)"};"></span>
             <span class="role-name">${escapeHtml(r.name)}</span>
-            ${r.system ? `<span class="role-badge">sys</span>` : ""}
+            ${isAssistantWorkspaceRole(r) ? `<span class="role-badge">бот</span>` : r.system ? `<span class="role-badge">sys</span>` : ""}
             ${r.hoisted ? `<span class="role-badge">★</span>` : ""}
-            <span class="role-count">${r.memberUserIds.length}</span>
+            <span class="role-count">${roleMemberCount(r)}</span>
           </li>
         `,
           )
@@ -136,6 +154,7 @@ export function renderWorkspaceRolesModal(): string {
     if (!selected || !draft)
       return `<div class="roles-empty">Выберите роль или создайте новую</div>`;
     const dirty = workspaceRoleDraftIsDirty(selected, draft);
+    const isAssistant = isAssistantWorkspaceRole(selected);
     return `
       <div class="roles-detail">
         <div class="roles-detail-header">
@@ -159,7 +178,7 @@ export function renderWorkspaceRolesModal(): string {
         </div>
         <div class="roles-detail-section">
           <div class="roles-section-title">Права</div>
-          <div class="roles-actions-grid">
+          ${isAssistant ? `<div class="settings-hint">Права ассистента задаются системой.</div>` : `<div class="roles-actions-grid">
             ${uiContext.ALL_PERMISSION_ACTIONS.map(
               (a) => `
               <label class="role-action-check">
@@ -168,10 +187,10 @@ export function renderWorkspaceRolesModal(): string {
               </label>
             `,
             ).join("")}
-          </div>
+          </div>`}
         </div>
         <div class="roles-detail-section">
-          <div class="roles-section-title">Участники (${selected.memberUserIds.length})</div>
+          <div class="roles-section-title">Участники (${roleMemberCount(selected)})</div>
           <div class="roles-members-grid">
             ${renderRoleMembersAssignment(selected)}
           </div>
@@ -540,7 +559,8 @@ export function attachWorkspaceRolesHandlers(): void {
       "change",
       (_event, cb) => {
         const action = cb.dataset.roleAction;
-        if (!action) return;
+        const role = rs.roles.find((r) => r.id === rs.selectedRoleId);
+        if (!action || !role || isAssistantWorkspaceRole(role)) return;
         if (cb.checked && !draft.baseActionMask.includes(action)) {
           draft.baseActionMask.push(action);
         } else if (!cb.checked) {
@@ -570,7 +590,7 @@ export function attachWorkspaceRolesHandlers(): void {
               name: rs.draft.name.trim(),
               position: rs.draft.position,
               hoisted: rs.draft.hoisted,
-              baseActionMask: rs.draft.baseActionMask,
+              ...(!isAssistantWorkspaceRole(sel) && { baseActionMask: rs.draft.baseActionMask }),
             };
             // null цвета = «без цвета», иначе шлём hex.
             body.color = rs.draft.color ? rs.draft.color : null;
@@ -578,15 +598,16 @@ export function attachWorkspaceRolesHandlers(): void {
               `/api/v1/workspaces/${wsId}/roles/${sel.id}`,
               body,
             );
-            rs.roles = rs.roles.map((r) => (r.id === updated.id ? updated : r));
+            const applyUpdatedRole = (roles: WorkspaceRole[]) => roles
+              .map((role) => role.id === updated.id ? updated : role)
+              .sort((a, b) => b.position - a.position);
+            rs.roles = applyUpdatedRole(rs.roles);
             if (uiContext.state.workspaceRoles === rs && rs.selectedRoleId === sel.id)
               syncWorkspaceRoleDraft();
             // H.7/Wave 5: цвет/позиция роли могли поменяться — обновить wsRoles
             // для member-sidebar и .author в сообщениях.
             if (uiContext.state.selectedWorkspaceId === wsId) {
-              uiContext.state.wsRoles = uiContext.state.wsRoles.map((r) =>
-                r.id === updated.id ? updated : r,
-              );
+              uiContext.state.wsRoles = applyUpdatedRole(uiContext.state.wsRoles);
               uiContext.userColorCache = null;
             }
           } catch (err) {
@@ -638,7 +659,8 @@ export function attachWorkspaceRolesHandlers(): void {
       const wsId = rs.workspaceId;
       const sel = rs.roles.find((r) => r.id === rs.selectedRoleId);
       const userId = cb.dataset.roleMember;
-      if (!wsId || !sel || !userId) return;
+      const member = uiContext.state.members.find((m) => m.userId === userId);
+      if (!wsId || !sel || !userId || !member || member.bot || !canAssignWorkspaceRole(sel)) return;
       const previousChecked = !cb.checked;
       try {
         if (cb.checked) {
@@ -670,14 +692,24 @@ export function attachWorkspaceRolesHandlers(): void {
 }
 
 export function renderRoleMembersAssignment(role: WorkspaceRole): string {
+  if (isAssistantWorkspaceRole(role)) {
+    const member = assistantRoleMember(role);
+    return member ? `
+      <label class="role-member-row locked">
+        <input type="checkbox" checked disabled />
+        <span>${escapeHtml(member.displayName || member.username)}</span>
+        <span class="role-member-sub">@${escapeHtml(member.username)}</span>
+      </label>
+    ` : `<div class="settings-hint">Ассистент не участвует в воркспейсе.</div>`;
+  }
   // state.members — участники текущего канала. Для назначения нужны все
   // участники воркспейса; на данный момент в state.members лежат участники
   // ws (member-sidebar). Если пусто — лениво подсказываем загрузить.
   if (uiContext.state.members.length === 0) {
     return `<div class="roles-empty">Откройте панель участников хотя бы раз, чтобы прогрузить список — он используется здесь же.</div>`;
   }
-  const isOwnerRole = role.code === "owner";
-  const sorted = [...uiContext.state.members].sort((a, b) =>
+  const assignable = canAssignWorkspaceRole(role);
+  const sorted = uiContext.state.members.filter((member) => !member.bot).sort((a, b) =>
     (a.displayName || a.username).localeCompare(
       b.displayName || b.username,
       "ru",
@@ -687,8 +719,8 @@ export function renderRoleMembersAssignment(role: WorkspaceRole): string {
     .map((m) => {
       const has = role.memberUserIds.includes(m.userId);
       return `
-      <label class="role-member-row${isOwnerRole ? " locked" : ""}">
-        <input type="checkbox" data-role-member="${escapeHtml(m.userId)}" ${has ? "checked" : ""} ${isOwnerRole ? "disabled" : ""} />
+      <label class="role-member-row${assignable ? "" : " locked"}">
+        <input type="checkbox" data-role-member="${escapeHtml(m.userId)}" ${has ? "checked" : ""} ${assignable ? "" : "disabled"} />
         <span>${escapeHtml(m.displayName || m.username)}</span>
         <span class="role-member-sub">@${escapeHtml(m.username)}</span>
       </label>

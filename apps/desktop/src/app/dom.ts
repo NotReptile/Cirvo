@@ -5,14 +5,18 @@ function nodeKey(node: Node): string | undefined {
   if (!(node instanceof HTMLElement)) return undefined;
   if (node.id) return node.id;
   if (node.dataset.rowId) return `row:${node.dataset.rowId}`;
+  if (node.dataset.voiceInlineSession) return `voice:${node.dataset.voiceChannel}:${node.dataset.voiceInlineSession}`;
   if (node.classList.contains("message"))
     return `message:${node.dataset.id ?? node.dataset.revealBlocked}`;
   for (const key of [
+    "voiceStageKey",
+    "voiceScreenVideo",
     "voicePeer",
     "voiceSelf",
     "callSelf",
     "callRemote",
     "memberUser",
+    "composerChannel",
     "ws",
     "ch",
   ]) {
@@ -29,6 +33,12 @@ export function patchChildren(element: HTMLElement, html: string): void {
     childrenOnly: true,
     getNodeKey: nodeKey,
     onBeforeElUpdated(from, to) {
+      if (from instanceof HTMLCanvasElement && from.id === "wallpaper-preview-frame") return false;
+      if (from instanceof HTMLDetailsElement && to instanceof HTMLDetailsElement &&
+          from.classList.contains("md-code-fold") &&
+          from.parentElement?.dataset.codeSource === to.parentElement?.dataset.codeSource) {
+        to.open = from.open;
+      }
       if (
         from.dataset.mediaUrl &&
         from.dataset.mediaUrl === to.dataset.mediaUrl &&
@@ -48,7 +58,7 @@ export function patchChildren(element: HTMLElement, html: string): void {
       )
         to.classList.add("revealed");
       if (
-        (from instanceof HTMLInputElement ||
+        ((from instanceof HTMLInputElement && from.type !== "file") ||
           from instanceof HTMLTextAreaElement) &&
         (from === document.activeElement ||
           (from.value !== from.defaultValue &&

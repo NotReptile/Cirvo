@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
+	"github.com/NotReptile/Cirvo/libs/shared-go/musicbot"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
 	"github.com/NotReptile/Cirvo/libs/shared-go/realtimebus"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/authctx"
@@ -40,7 +41,8 @@ type Module struct {
 	publisher *realtimebus.Publisher
 	logger    *slog.Logger
 	// limit — выбран в NewModule из sfuEnabled; mesh- или sfu-потолок.
-	limit int
+	limit      int
+	sfuEnabled bool
 }
 
 func NewModule(db *postgres.Pool, publisher *realtimebus.Publisher, sfuEnabled bool, logger *slog.Logger) *Module {
@@ -48,27 +50,37 @@ func NewModule(db *postgres.Pool, publisher *realtimebus.Publisher, sfuEnabled b
 	if sfuEnabled {
 		limit = sfuLimit
 	}
-	return &Module{db: db, publisher: publisher, logger: logger, limit: limit}
+	return &Module{db: db, publisher: publisher, logger: logger, limit: limit, sfuEnabled: sfuEnabled}
 }
 
 func (m *Module) RegisterRoutes(router routing.Router) {
 	router.Protected("POST /api/v1/channels/{channelId}/voice/join", m.handleJoin)
 	router.Protected("POST /api/v1/channels/{channelId}/voice/leave", m.handleLeave)
+	router.Protected("POST /api/v1/channels/{channelId}/voice/move", m.handleMove)
 	router.Protected("GET /api/v1/channels/{channelId}/voice/participants", m.handleList)
+	router.Protected("PATCH /api/v1/workspaces/{workspaceId}/members/{userId}/voice", m.handleModerate)
+	router.Protected("GET /api/v1/workspaces/{workspaceId}/members/{userId}/voice", m.handleGetModeration)
+	router.Protected("POST /api/v1/channels/{channelId}/voice/disconnect", m.handleDisconnect)
+	router.Protected("GET /api/v1/voice/session", m.handleSession)
+	router.Protected("DELETE /api/v1/voice/session", m.handleLeaveSession)
 }
 
 type participantView struct {
-	UserID      string    `json:"userId"`
-	SessionID   string    `json:"sessionId"`
-	Username    string    `json:"username"`
-	DisplayName string    `json:"displayName,omitempty"`
-	JoinedAt    time.Time `json:"joinedAt"`
+	voicePolicy
+	UserID       string    `json:"userId"`
+	SessionID    string    `json:"sessionId"`
+	MembershipID string    `json:"membershipId"`
+	Username     string    `json:"username"`
+	DisplayName  string    `json:"displayName,omitempty"`
+	JoinedAt     time.Time `json:"joinedAt"`
+	Bot          string    `json:"bot,omitempty"`
 }
 
 type joinResponse struct {
-	ChannelID string            `json:"channelId"`
-	Self      participantView   `json:"self"`
-	Others    []participantView `json:"others"`
+	ChannelID  string            `json:"channelId"`
+	Self       participantView   `json:"self"`
+	Others     []participantView `json:"others"`
+	LeaseOwner string            `json:"leaseOwner,omitempty"`
 }
 
 type listResponse struct {
@@ -87,132 +99,74 @@ func (m *Module) handleJoin(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid channel id")
 		return
 	}
-	scope, ok := channel.Resolve(r.Context(), m.db, channelID, userID)
-	if !ok {
-		sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "channel not visible")
-		return
+	var body struct {
+		LeaseOwner *uuid.UUID `json:"leaseOwner"`
 	}
-	if scope.Kind != "voice" {
-		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "channel is not voice")
-		return
+	if r.ContentLength != 0 {
+		if err := sharedhttp.ReadJSON(w, r, &body); err != nil || body.LeaseOwner != nil && *body.LeaseOwner == uuid.Nil {
+			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid voice join")
+			return
+		}
 	}
-	// Wave 8: в архивный voice-канал не подключаемся — сначала вернуть из архива.
-	var archivedAt *time.Time
-	if err := m.db.QueryRow(r.Context(),
-		`select archived_at from channels where id = $1`, channelID).Scan(&archivedAt); err == nil && archivedAt != nil {
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "channel is archived")
-		return
-	}
-
-	tx, err := m.db.Begin(r.Context())
+	response, err := m.transition(r.Context(), userID, sessionID, uuid.Nil, channelID, body.LeaseOwner)
 	if err != nil {
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+		m.writeTransitionError(w, r, err)
 		return
 	}
-	defer func() { _ = tx.Rollback(r.Context()) }()
-
-	// Считаем участников ДРУГИХ сессий — переподключение собственного
-	// клиента не должно упираться в лимит.
-	var others int
-	err = tx.QueryRow(r.Context(),
-		`select count(*) from channel_participants where channel_id = $1 and session_id <> $2`,
-		channelID, sessionID,
-	).Scan(&others)
-	if err != nil {
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
-		return
-	}
-	if others >= m.limit {
-		sharedhttp.WriteError(w, r, http.StatusConflict, sharedhttp.CodeConflict, "voice channel is full")
-		return
-	}
-
-	now := time.Now().UTC()
-	_, err = tx.Exec(r.Context(),
-		`insert into channel_participants (channel_id, user_id, session_id, joined_at)
-		 values ($1, $2, $3, $4)
-		 on conflict (channel_id, session_id) do update set joined_at = excluded.joined_at, user_id = excluded.user_id`,
-		channelID, userID, sessionID, now,
-	)
-	if err != nil {
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not join voice channel")
-		return
-	}
-
-	self, err := readSelf(r.Context(), tx, userID, sessionID, now)
-	if err != nil {
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not read self")
-		return
-	}
-	rest, err := readOthers(r.Context(), tx, channelID, sessionID)
-	if err != nil {
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not read participants")
-		return
-	}
-
-	if err := tx.Commit(r.Context()); err != nil {
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "commit failed")
-		return
-	}
-
-	m.broadcast("voice.joined", scope.WorkspaceID, channelID, participantEnvelope{
-		ChannelID:   channelID.String(),
-		UserID:      self.UserID,
-		SessionID:   self.SessionID,
-		Username:    self.Username,
-		DisplayName: self.DisplayName,
-		JoinedAt:    self.JoinedAt,
-	})
-
-	sharedhttp.WriteJSON(w, http.StatusOK, joinResponse{
-		ChannelID: channelID.String(),
-		Self:      self,
-		Others:    rest,
-	})
+	sharedhttp.WriteJSON(w, http.StatusOK, response)
 }
 
 func (m *Module) handleLeave(w http.ResponseWriter, r *http.Request) {
+	channelID, ok := parseUUID(r, "channelId")
+	if !ok {
+		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid channel id")
+		return
+	}
+	m.leave(w, r, &channelID, nil)
+}
+
+func (m *Module) handleLeaveSession(w http.ResponseWriter, r *http.Request) {
+	var expected *uuid.UUID
+	if raw := r.URL.Query().Get("membershipId"); raw != "" {
+		id, err := uuid.Parse(raw)
+		if err != nil || id == uuid.Nil {
+			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid membership id")
+			return
+		}
+		expected = &id
+	}
+	m.leave(w, r, nil, expected)
+}
+
+func (m *Module) leave(w http.ResponseWriter, r *http.Request, channelID, expected *uuid.UUID) {
 	userID := authctx.MustUserID(r.Context())
 	sessionID, ok := authctx.SessionID(r.Context())
 	if !ok {
 		sharedhttp.WriteError(w, r, http.StatusUnauthorized, sharedhttp.CodeAuthenticationFailed, "no session")
 		return
 	}
-	channelID, ok := parseUUID(r, "channelId")
-	if !ok {
-		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid channel id")
-		return
-	}
-	// Не зовём channel.Resolve: если канал уже удалён / юзер из него
-	// вышел, leave всё равно идемпотентен. Workspace для broadcast'а
-	// тянем напрямую.
-	var workspaceID uuid.UUID
+	// Уход разрешён и после утраты доступа. Получаем канал из той строки,
+	// которую удалили: она могла переместиться до выполнения DELETE.
+	var old membership
 	err := m.db.QueryRow(r.Context(),
-		`select workspace_id from channels where id = $1`,
-		channelID,
-	).Scan(&workspaceID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
-		return
-	}
-
-	tag, err := m.db.Exec(r.Context(),
-		`delete from channel_participants where channel_id = $1 and session_id = $2`,
-		channelID, sessionID,
-	)
-	if err != nil {
+		`with removed as (
+			delete from channel_participants where session_id = $1 and user_id = $2
+			and ($3::uuid is null or channel_id = $3)
+			and (membership_id = $4 or ($4::uuid is null and lease_owner is null))
+			returning channel_id, membership_id
+		) select removed.channel_id, c.workspace_id, removed.membership_id
+		from removed join channels c on c.id = removed.channel_id`, sessionID, userID, channelID, expected,
+	).Scan(&old.channelID, &old.workspaceID, &old.id)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not leave")
 		return
 	}
-	if tag.RowsAffected() > 0 {
-		m.broadcast("voice.left", workspaceID, channelID, participantEnvelope{
-			ChannelID: channelID.String(),
-			UserID:    userID.String(),
-			SessionID: sessionID.String(),
+	if err == nil {
+		m.broadcast("voice.left", old.workspaceID, old.channelID, participantEnvelope{
+			ChannelID:    old.channelID.String(),
+			UserID:       userID.String(),
+			SessionID:    sessionID.String(),
+			MembershipID: old.id.String(),
 		})
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -225,16 +179,22 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid channel id")
 		return
 	}
-	if _, ok := channel.Resolve(r.Context(), m.db, channelID, userID); !ok {
+	scope, ok := channel.Resolve(r.Context(), m.db, channelID, userID)
+	if !ok {
 		sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "channel not visible")
 		return
 	}
 
 	rows, err := m.db.Query(r.Context(),
-		`select cp.user_id, cp.session_id, u.username, u.display_name, cp.joined_at
+		`select cp.user_id, cp.session_id, cp.membership_id, u.username, u.display_name, cp.joined_at, wm.voice_muted, wm.voice_deafened, wm.voice_revision
 		 from channel_participants cp
 		 join users u on u.id = cp.user_id
+ join channels c on c.id = cp.channel_id
+ join workspace_members wm on wm.workspace_id = c.workspace_id and wm.user_id = cp.user_id
+		 join user_sessions s on s.id = cp.session_id and s.user_id = cp.user_id
 		 where cp.channel_id = $1
+		 and (cp.lease_expires_at is null or cp.lease_expires_at > now())
+		 and s.revoked_at is null and s.refresh_expires_at > now() and u.banned_at is null and not u.must_change_password
 		 order by cp.joined_at`,
 		channelID,
 	)
@@ -252,21 +212,38 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, v)
 	}
+	if rows.Err() != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "participants unavailable")
+		return
+	}
+	if m.limit == sfuLimit && scope.Kind == "voice" {
+		items, err = appendMusicParticipant(r.Context(), m.db, channelID, items)
+		if err != nil {
+			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "participants unavailable")
+			return
+		}
+	}
 	sharedhttp.WriteJSON(w, http.StatusOK, listResponse{Items: items})
 }
 
 // ---- helpers ---------------------------------------------------------------
 
 type participantEnvelope struct {
-	ChannelID   string    `json:"channelId"`
-	UserID      string    `json:"userId"`
-	SessionID   string    `json:"sessionId"`
-	Username    string    `json:"username,omitempty"`
-	DisplayName string    `json:"displayName,omitempty"`
-	JoinedAt    time.Time `json:"joinedAt,omitempty"`
+	voicePolicy
+	ChannelID    string    `json:"channelId"`
+	UserID       string    `json:"userId"`
+	SessionID    string    `json:"sessionId"`
+	MembershipID string    `json:"membershipId,omitempty"`
+	Username     string    `json:"username,omitempty"`
+	DisplayName  string    `json:"displayName,omitempty"`
+	JoinedAt     time.Time `json:"joinedAt,omitempty"`
 }
 
 func (m *Module) broadcast(event string, workspaceID, channelID uuid.UUID, payload participantEnvelope) {
+	m.publish(event, workspaceID, channelID, "", payload)
+}
+
+func (m *Module) publish(event string, workspaceID, channelID uuid.UUID, userID string, payload any) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		m.logger.Warn("voice broadcast marshal failed", slog.String("error", err.Error()))
@@ -276,29 +253,31 @@ func (m *Module) broadcast(event string, workspaceID, channelID uuid.UUID, paylo
 		Event:       event,
 		WorkspaceID: workspaceID.String(),
 		ChannelID:   channelID.String(),
+		UserID:      userID,
 		Payload:     raw,
 	}); err != nil {
 		m.logger.Warn("voice broadcast publish failed", slog.String("error", err.Error()))
 	}
 }
 
-func readSelf(ctx context.Context, tx pgx.Tx, userID, sessionID uuid.UUID, joinedAt time.Time) (participantView, error) {
+func readSelf(ctx context.Context, tx pgx.Tx, channelID, userID, sessionID, membershipID uuid.UUID, joinedAt time.Time) (participantView, error) {
 	var (
 		username    string
 		displayName *string
 	)
+	var policy voicePolicy
 	err := tx.QueryRow(ctx,
-		`select username, display_name from users where id = $1`,
-		userID,
-	).Scan(&username, &displayName)
+		`select u.username, u.display_name, wm.voice_muted, wm.voice_deafened, wm.voice_revision from users u join workspace_members wm on wm.user_id=u.id join channels c on c.workspace_id=wm.workspace_id where u.id=$1 and c.id=$2`, userID, channelID).Scan(&username, &displayName, &policy.ServerMuted, &policy.ServerDeafened, &policy.Revision)
 	if err != nil {
 		return participantView{}, err
 	}
 	v := participantView{
-		UserID:    userID.String(),
-		SessionID: sessionID.String(),
-		Username:  username,
-		JoinedAt:  joinedAt,
+		voicePolicy:  policy,
+		UserID:       userID.String(),
+		SessionID:    sessionID.String(),
+		MembershipID: membershipID.String(),
+		Username:     username,
+		JoinedAt:     joinedAt,
 	}
 	if displayName != nil {
 		v.DisplayName = *displayName
@@ -308,10 +287,15 @@ func readSelf(ctx context.Context, tx pgx.Tx, userID, sessionID uuid.UUID, joine
 
 func readOthers(ctx context.Context, tx pgx.Tx, channelID, sessionID uuid.UUID) ([]participantView, error) {
 	rows, err := tx.Query(ctx,
-		`select cp.user_id, cp.session_id, u.username, u.display_name, cp.joined_at
+		`select cp.user_id, cp.session_id, cp.membership_id, u.username, u.display_name, cp.joined_at, wm.voice_muted, wm.voice_deafened, wm.voice_revision
 		 from channel_participants cp
 		 join users u on u.id = cp.user_id
+ join channels c on c.id = cp.channel_id
+ join workspace_members wm on wm.workspace_id = c.workspace_id and wm.user_id = cp.user_id
+		 join user_sessions s on s.id = cp.session_id and s.user_id = cp.user_id
 		 where cp.channel_id = $1 and cp.session_id <> $2
+		 and (cp.lease_expires_at is null or cp.lease_expires_at > now())
+		 and s.revoked_at is null and s.refresh_expires_at > now() and u.banned_at is null and not u.must_change_password
 		 order by cp.joined_at`,
 		channelID, sessionID,
 	)
@@ -327,29 +311,43 @@ func readOthers(ctx context.Context, tx pgx.Tx, channelID, sessionID uuid.UUID) 
 		}
 		out = append(out, v)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func scanParticipant(rows pgx.Rows) (participantView, error) {
 	var (
-		uid, sid    uuid.UUID
-		username    string
-		displayName *string
-		joinedAt    time.Time
+		uid, sid, membershipID uuid.UUID
+		username               string
+		displayName            *string
+		joinedAt               time.Time
 	)
-	if err := rows.Scan(&uid, &sid, &username, &displayName, &joinedAt); err != nil {
+	var policy voicePolicy
+	if err := rows.Scan(&uid, &sid, &membershipID, &username, &displayName, &joinedAt, &policy.ServerMuted, &policy.ServerDeafened, &policy.Revision); err != nil {
 		return participantView{}, err
 	}
 	v := participantView{
-		UserID:    uid.String(),
-		SessionID: sid.String(),
-		Username:  username,
-		JoinedAt:  joinedAt,
+		voicePolicy:  policy,
+		UserID:       uid.String(),
+		SessionID:    sid.String(),
+		MembershipID: membershipID.String(),
+		Username:     username,
+		JoinedAt:     joinedAt,
 	}
 	if displayName != nil {
 		v.DisplayName = *displayName
 	}
 	return v, nil
+}
+
+func appendMusicParticipant(ctx context.Context, db musicbot.Querier, channelID uuid.UUID, participants []participantView) ([]participantView, error) {
+	bot, err := musicbot.ActiveParticipant(ctx, db, channelID)
+	if err != nil || bot == nil {
+		return participants, err
+	}
+	return append(participants, participantView{
+		UserID: bot.UserID, SessionID: bot.SessionID, MembershipID: bot.MembershipID,
+		Username: bot.Username, DisplayName: bot.DisplayName, JoinedAt: bot.JoinedAt, Bot: bot.Bot,
+	}), nil
 }
 
 func parseUUID(r *http.Request, name string) (uuid.UUID, bool) {

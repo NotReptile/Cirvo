@@ -1,0 +1,38 @@
+# Optional streaming catalog for the voice panel. Add to docker-compose.yml.
+services:
+  core-api:
+    environment:
+      CIRVO_MUSIC_CATALOG_INTERNAL_URL: http://music-search:8123/catalog.json
+    networks:
+      - default
+      - music-search-internal
+  sfu:
+    environment:
+      CIRVO_MUSIC_CATALOG_INTERNAL_URL: http://music-search:8123/catalog.json
+    networks:
+      - default
+      - music-search-internal
+  music-search:
+    image: rucord-music-search:local
+    build:
+      context: ../..
+      dockerfile: deploy/Dockerfile.music-import
+    entrypoint: ["python3", "/app/music_catalog_server.py"]
+    restart: unless-stopped
+    read_only: true
+    user: "65532:65532"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 384m
+    cpus: 0.75
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=192m
+    networks:
+      - music-search-internal
+      - music-search-egress
+
+networks:
+  music-search-internal:
+    internal: true
+  music-search-egress: {}

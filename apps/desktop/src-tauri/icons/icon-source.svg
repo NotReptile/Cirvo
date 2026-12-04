@@ -1,13 +1,10 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
   <defs>
-    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024">
-      <rect width="1024" height="1024" fill="white"/>
-      <path d="M 346 236 L 512 640 L 678 236" fill="none" stroke="black" stroke-width="172" stroke-linecap="round" stroke-linejoin="round"/>
-    </mask>
+    <linearGradient id="glass" x1="0" x2="1" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#32394a"/><stop offset="1" stop-color="#171a24"/>
+    </linearGradient>
   </defs>
-  <rect width="1024" height="1024" rx="230" fill="#6d28d9"/>
-  <!-- C: почти замкнутое кольцо -->
-  <path d="M 811 486 A 300 300 0 1 0 705 742" fill="none" stroke="#ffffff" stroke-width="96" stroke-linecap="round" mask="url(#cut)"/>
-  <!-- V продета сквозь кольцо -->
-  <path d="M 346 236 L 512 640 L 678 236" fill="none" stroke="#22d3ee" stroke-width="96" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="4" y="4" width="120" height="120" rx="30" fill="url(#glass)" stroke="#555c6e" stroke-width="2"/>
+  <path d="M56 34h12q26 0 26 26v14q0 20-20 20H60q-26 0-26-26V54q0-20 22-20Z"
+    transform="rotate(-15 64 64)" fill="none" stroke="#f3f4fc" stroke-width="9"/>
 </svg>

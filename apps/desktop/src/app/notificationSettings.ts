@@ -6,6 +6,7 @@
 
 // Wave 4: выбор звука. Все варианты синтезируются WebAudio — без ассетов.
 export type NotificationSoundKind = "beep" | "ding" | "pop" | "chime";
+export type Ringtone = "double" | "soft";
 
 export const SOUND_LABELS: Record<NotificationSoundKind, string> = {
   beep: "Бип (классика)",
@@ -19,6 +20,8 @@ export interface NotificationSettings {
   soundEnabled: boolean;
   muteEveryone: boolean;
   sound: NotificationSoundKind;
+  ringtoneEnabled: boolean;
+  ringtone: Ringtone;
 }
 
 const LS_KEY = "cirvo:notifications";
@@ -27,7 +30,9 @@ const DEFAULTS: NotificationSettings = {
   desktopEnabled: true,
   soundEnabled: true,
   muteEveryone: false,
-  sound: "beep"
+  sound: "beep",
+  ringtoneEnabled: true,
+  ringtone: "double"
 };
 
 let cache: NotificationSettings | null = null;
@@ -38,7 +43,7 @@ function read(): NotificationSettings {
     const raw = localStorage.getItem(LS_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<NotificationSettings>;
-      cache = { ...DEFAULTS, ...parsed };
+      cache = { ...DEFAULTS, ...parsed, ringtoneEnabled: parsed.ringtoneEnabled ?? parsed.soundEnabled ?? true };
       return cache;
     }
   } catch {
@@ -67,6 +72,69 @@ export function updateNotificationSettings(
 
 // Звуки синтезируются WebAudio — без wav-ассетов. Громкость ~0.08 (не пугаем).
 let audioCtx: AudioContext | null = null;
+function soundContext(): AudioContext {
+  audioCtx ??= new AudioContext();
+  if (audioCtx.state === "suspended") void audioCtx.resume().catch(() => {});
+  return audioCtx;
+}
+
+// Unlock browser audio on the first interaction, including for a subsequent background call.
+export function enableCallAudio(): void {
+  const unlock = () => {
+    try { soundContext(); } catch { return; }
+    document.removeEventListener("pointerdown", unlock, true);
+    document.removeEventListener("keydown", unlock, true);
+  };
+  document.addEventListener("pointerdown", unlock, true);
+  document.addEventListener("keydown", unlock, true);
+}
+
+let ringSource: AudioBufferSourceNode | null = null;
+let previewSource: AudioBufferSourceNode | null = null;
+let ringKey = "";
+
+// The silence is part of the loop, so ringing also works in a background WebView with throttled timers.
+function makeRingtone(kind: Ringtone, loop: boolean): AudioBufferSourceNode {
+  const ctx = soundContext();
+  const rate = 22050, cycle = 2.8;
+  const buffer = ctx.createBuffer(1, Math.ceil(rate * cycle), rate);
+  const samples = buffer.getChannelData(0);
+  const soft = kind === "soft";
+  for (const [start, frequency] of [[0, soft ? 392 : 480], [0.34, soft ? 494 : 480]]) {
+    const duration = soft ? 0.32 : 0.23;
+    for (let i = 0; i < Math.floor(duration * rate); i++) {
+      const t = i / rate;
+      const envelope = Math.min(1, t / 0.025, (duration - t) / 0.075);
+      samples[Math.floor(start * rate) + i] = 0.075 * envelope *
+        (Math.sin(2 * Math.PI * frequency * t) + 0.36 * Math.sin(2 * Math.PI * frequency * 1.25 * t));
+    }
+  }
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.loop = loop;
+  source.connect(ctx.destination);
+  source.onended = () => { source.disconnect(); if (source === previewSource) previewSource = null; };
+  source.start();
+  return source;
+}
+
+export function previewRingtone(kind: Ringtone): void {
+  if (ringSource) return;
+  previewSource?.stop();
+  try { previewSource = makeRingtone(kind, false); } catch { previewSource = null; }
+}
+
+export function syncIncomingRingtone(callId: string | null, allowed: boolean): void {
+  const s = read();
+  const key = callId && allowed && s.ringtoneEnabled ? callId + "/" + s.ringtone : "";
+  if (key === ringKey) return;
+  ringSource?.stop();
+  ringSource = null;
+  ringKey = key;
+  if (!key) return;
+  previewSource?.stop();
+  try { ringSource = makeRingtone(s.ringtone, true); } catch { ringKey = ""; }
+}
 
 // Один тон: частота, время старта (отступ от now), длительность, форма.
 function tone(ctx: AudioContext, freq: number, at: number, dur: number, type: OscillatorType = "sine", vol = 0.08): void {
@@ -94,8 +162,7 @@ export function playNotificationSound(preview?: NotificationSoundKind): void {
     window.AudioContext ?? (window as unknown as { webkitAudioContext?: AC }).webkitAudioContext;
   if (!Ctor) return;
   try {
-    if (!audioCtx) audioCtx = new Ctor();
-    const ctx = audioCtx;
+    const ctx = soundContext();
     switch (preview ?? settings.sound) {
       case "ding":
         tone(ctx, 1320, 0, 0.4);

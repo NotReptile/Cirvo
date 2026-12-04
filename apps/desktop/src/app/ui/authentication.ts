@@ -3,7 +3,6 @@ import { CIRVO_MARK, CIRVO_TAGLINE } from "../brand";
 import { confirmDialog } from "../dialogs";
 import { bindEvent } from "../dom";
 import { describeError } from "../errors";
-import { requestRender as render } from "../runtime";
 import {
   clearStoredServerUrl,
   getStoredServerUrl,
@@ -43,14 +42,9 @@ export async function loadPublicConfig(): Promise<void> {
       uiContext.state.registrationOpen === cfg.registrationOpen
     )
       return;
-    const previous = uiContext.state.registrationOpen;
     uiContext.state.registrationOpen = cfg.registrationOpen;
-    // Перерисовка формы входа стирает набранные логин и пароль, поэтому её
-    // делаем, только когда вид действительно меняется: вкладка «Регистрация»
-    // появляется или исчезает.
-    const tabVisibilityChanged =
-      cfg.registrationOpen === false || previous === false;
-    if (tabVisibilityChanged && !uiContext.httpClient.getTokens()) render();
+    const form = uiContext.rootEl.querySelector<HTMLFormElement>("#auth-form");
+    if (form) updateRegistrationAvailability(form);
   } catch {
     /* не критично */
   }
@@ -217,20 +211,13 @@ export function renderAuth(): void {
             <div class="brand-tagline">${CIRVO_TAGLINE}</div>
           </div>
         </div>
-        ${
-          uiContext.state.registrationOpen === false
-            ? `
-          <p class="onboarding-hint auth-closed-note">
-            Регистрация на этом сервере закрыта. Попроси администратора создать для тебя аккаунт.
-          </p>
-        `
-            : `
-          <div class="auth-tabs">
-            <button data-tab="login" class="auth-tab active">Войти</button>
-            <button data-tab="register" class="auth-tab">Регистрация</button>
-          </div>
-        `
-        }
+        <p class="onboarding-hint auth-closed-note" hidden>
+          Регистрация на этом сервере закрыта. Попроси администратора создать для тебя аккаунт.
+        </p>
+        <div class="auth-tabs">
+          <button type="button" data-tab="login" class="auth-tab active" aria-pressed="true">Войти</button>
+          <button type="button" data-tab="register" class="auth-tab" aria-pressed="false">Регистрация</button>
+        </div>
         <form id="auth-form" class="auth-form" data-mode="login">
           <label data-only="login">Логин или email
             <input name="login" autocomplete="username" />
@@ -247,7 +234,7 @@ export function renderAuth(): void {
           <label>Пароль
             <input name="password" type="password" autocomplete="current-password" required minlength="8" />
           </label>
-          ${uiContext.state.authError ? `<div class="auth-error">${escapeHtml(uiContext.state.authError)}</div>` : ""}
+          <div class="auth-error" role="alert"${uiContext.state.authError ? "" : " hidden"}>${escapeHtml(uiContext.state.authError ?? "")}</div>
           <button type="submit" class="primary">Продолжить</button>
         </form>
         ${
@@ -280,15 +267,23 @@ export function renderAuth(): void {
   const tabs =
     uiContext.rootEl.querySelectorAll<HTMLButtonElement>(".auth-tab");
   if (!form) return;
+  const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+  const errorEl = form.querySelector<HTMLDivElement>(".auth-error")!;
+  const showError = (message: string | null): void => {
+    uiContext.state.authError = message;
+    errorEl.textContent = message ?? "";
+    errorEl.hidden = !message;
+  };
   updateAuthVisibility(form, "login");
+  updateRegistrationAvailability(form);
   tabs.forEach((tab) => {
     bindEvent(
       tab,
       "click",
       (e) => {
         e.preventDefault();
-        tabs.forEach((t) => t.classList.remove("active"));
-        tab.classList.add("active");
+        if (tab.dataset.tab === form.dataset.mode) return;
+        showError(null);
         updateAuthVisibility(
           form,
           tab.dataset.tab === "register" ? "register" : "login",
@@ -302,9 +297,12 @@ export function renderAuth(): void {
     "submit",
     async (e) => {
       e.preventDefault();
+      if (submit.disabled) return;
       const data = new FormData(form);
       const mode = form.dataset.mode === "register" ? "register" : "login";
-      uiContext.state.authError = null;
+      showError(null);
+      submit.disabled = true;
+      tabs.forEach((tab) => (tab.disabled = true));
       try {
         if (mode === "register") {
           const rawUsername = String(data.get("username") ?? "")
@@ -312,9 +310,7 @@ export function renderAuth(): void {
             .toLowerCase();
           const username = rawUsername.replace(/[^a-z0-9_]/g, "_");
           if (!/^[a-z0-9_]{3,32}$/.test(username)) {
-            uiContext.state.authError =
-              "Имя пользователя: 3–32 символа, только a–z, 0–9, _";
-            render();
+            showError("Имя пользователя: 3–32 символа, только a–z, 0–9, _");
             return;
           }
           await uiContext.httpClient.register({
@@ -332,12 +328,25 @@ export function renderAuth(): void {
         }
         await bootstrapSession();
       } catch (err) {
-        uiContext.state.authError = describeError(err);
-        render();
+        showError(describeError(err));
+      } finally {
+        submit.disabled = false;
+        tabs.forEach((tab) => (tab.disabled = false));
       }
     },
     "bind-127857",
   );
+}
+
+function updateRegistrationAvailability(form: HTMLFormElement): void {
+  const closed = uiContext.state.registrationOpen === false;
+  const card = form.closest(".auth-card");
+  const note = card?.querySelector<HTMLElement>(".auth-closed-note");
+  const tabs = card?.querySelector<HTMLElement>(".auth-tabs");
+  if (note) note.hidden = !closed;
+  if (tabs) tabs.hidden = closed;
+  if (closed && form.dataset.mode === "register")
+    updateAuthVisibility(form, "login");
 }
 
 export function updateAuthVisibility(
@@ -345,6 +354,19 @@ export function updateAuthVisibility(
   mode: "login" | "register",
 ): void {
   form.dataset.mode = mode;
+  form
+    .closest(".auth-card")
+    ?.querySelectorAll<HTMLButtonElement>(".auth-tab")
+    .forEach((tab) => {
+      const active = tab.dataset.tab === mode;
+      tab.classList.toggle("active", active);
+      tab.setAttribute("aria-pressed", String(active));
+    });
+  const password = form.querySelector<HTMLInputElement>(
+    'input[name="password"]',
+  );
+  if (password)
+    password.autocomplete = mode === "register" ? "new-password" : "current-password";
   form.querySelectorAll<HTMLElement>("[data-only]").forEach((el) => {
     const onlyFor = el.dataset.only;
     const isVisible = onlyFor === mode;

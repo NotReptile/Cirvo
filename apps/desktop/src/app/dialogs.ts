@@ -77,6 +77,7 @@ export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
     const finish = (v: boolean): void => {
       if (finished) return;
       finished = true;
+      document.removeEventListener("keydown", onKey, true);
       close(host, () => resolve(v));
     };
 
@@ -95,9 +96,6 @@ export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
       }
     };
     document.addEventListener("keydown", onKey, true);
-    host.addEventListener("transitionend", () => {
-      if (finished) document.removeEventListener("keydown", onKey, true);
-    });
 
     if (typedInput) {
       typedInput.addEventListener("input", () => {
@@ -151,6 +149,7 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
     const finish = (v: string | null): void => {
       if (finished) return;
       finished = true;
+      document.removeEventListener("keydown", onKey, true);
       close(host, () => resolve(v));
     };
 
@@ -193,9 +192,6 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
       }
     };
     document.addEventListener("keydown", onKey, true);
-    host.addEventListener("transitionend", () => {
-      if (finished) document.removeEventListener("keydown", onKey, true);
-    });
 
     setTimeout(() => {
       input.focus();

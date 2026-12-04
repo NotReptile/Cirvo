@@ -4,8 +4,9 @@ import type { ApiError, HttpClient } from "../../network/httpClient";
 import { isSessionRejected, isTransientError } from "../../network/httpClient";
 import type { RealtimeClient } from "../../realtime/realtimeClient";
 import { applyAppearance, watchSystemTheme } from "../appearance";
+import { enableCallAudio } from "../notificationSettings";
 import { describeError } from "../errors";
-import { resetPresence } from "../presence";
+import { isConversationActive, resetPresence } from "../presence";
 import { installQaHarness } from "../qaHarness";
 import { queueRender, setRenderer } from "../runtime";
 import { uiContext } from "../state";
@@ -14,14 +15,15 @@ import type {
   Channel,
   ChannelCategory,
   Me,
-  VoicePeekParticipant,
   Workspace,
 } from "../types";
 import { escapeHtml } from "../util/html";
 import { loadPublicConfig } from "./authentication";
 import { handleRealtimeEvent } from "./events";
 import { setTransientStatus } from "./helpers";
+import { VOICE_CONNECTION_FAILED } from "../../call/mediaConfig";
 import {
+  applyPttModeToActiveSessions,
   initUpdateCheck,
   installGlobalKeyboardShortcuts,
   loadDMs,
@@ -30,6 +32,7 @@ import {
   loadNotifPrefs,
   loadNotifications,
   loadUnread,
+  notePresenceActivity,
   refreshSelfPresence,
   selectChannel,
   startIdleAutoDetect,
@@ -37,7 +40,9 @@ import {
 import { render, syncConnectionBanner } from "./renderer";
 import { createConnectionGate } from "../../realtime/connectionGrace";
 import { installNativeGuards, loadWsRoles } from "./shell";
+import { applyAppearanceSnapshot, profileAppearanceRevision, resetProfileAppearance } from "./profileAppearance";
 import { attachVoiceVideoStreams } from "./voiceView";
+import { loadVoicePeek } from "./voicePeeks";
 import { loadWorkspaceCapabilities, workspaceCapabilities, channelCapabilities } from "./capabilities";
 
 export function saveCollapsedCategories(): void {
@@ -122,6 +127,7 @@ export function renderApp(
   // для режима "auto" — переключаться при смене OS-темы.
   applyAppearance();
   watchSystemTheme();
+  enableCallAudio();
 
   installGlobalKeyboardShortcuts();
   installTooltips();
@@ -148,24 +154,39 @@ export function renderApp(
   window.addEventListener("online", nudgeReconnect);
   document.addEventListener("visibilitychange", nudgeReconnect);
   callManager.subscribe((snap) => {
+    const wasActive = isConversationActive(uiContext.state.voiceSnapshot?.state, uiContext.state.callSnapshot?.state);
     const next = snap.state === "idle" ? null : snap;
     const changed =
       JSON.stringify(uiContext.state.callSnapshot) !== JSON.stringify(next);
     uiContext.state.callSnapshot = next;
+    if (wasActive !== isConversationActive(uiContext.state.voiceSnapshot?.state, next?.state)) notePresenceActivity();
     if (changed) queueRender("call");
     attachVoiceVideoStreams();
   });
   voiceManager.subscribe((snap) => {
+    if ((snap.state === "joining" || snap.state === "active") && uiContext.state.status === VOICE_CONNECTION_FAILED) {
+      setTransientStatus("");
+    }
+    const previous = uiContext.state.voiceSnapshot;
+    const wasActive = isConversationActive(previous?.state, uiContext.state.callSnapshot?.state);
     const next = snap.state === "idle" ? null : snap;
     const changed =
-      JSON.stringify(uiContext.state.voiceSnapshot) !== JSON.stringify(next);
+      JSON.stringify(previous) !== JSON.stringify(next);
     uiContext.state.voiceSnapshot = next;
+    if (wasActive !== isConversationActive(next?.state, uiContext.state.callSnapshot?.state)) notePresenceActivity();
+    if (!previous?.channelId && next?.channelId) applyPttModeToActiveSessions();
+    if (next?.channelId && previous?.channelId && next.channelId !== previous.channelId &&
+        previous.channelId === uiContext.state.selectedChannelId &&
+        uiContext.state.channels.some((ch) => ch.id === next.channelId)) {
+      void selectChannel(next.channelId);
+    }
     if (changed) queueRender("voice", "channels");
     attachVoiceVideoStreams();
   });
   http.onTokensChanged((tokens) => {
     if (!tokens) {
       resetPresence();
+      resetProfileAppearance();
       workspaceCapabilities.clear();
       channelCapabilities.clear();
       Object.assign(uiContext.state, {
@@ -178,8 +199,10 @@ export function renderApp(
         selectedChannelId: null,
         messages: [],
         editingMessageId: null,
+        attachmentDrafts: new Map(),
         invitesOpen: false,
         invites: [],
+        memberMenu: null,
         modal: null,
         members: [],
         pinsPopupOpen: false,
@@ -214,7 +237,9 @@ export async function bootstrapSession(): Promise<void> {
   try {
     uiContext.state.status = "Загрузка профиля…";
     render();
-    uiContext.state.me = await uiContext.httpClient.get<Me>("/api/v1/users/me");
+    const appearanceStarted = profileAppearanceRevision();
+    const me = await uiContext.httpClient.get<Me>("/api/v1/users/me");
+    uiContext.state.me = applyAppearanceSnapshot(me.id, me, appearanceStarted);
     if (uiContext.state.me.mustChangePassword) {
       // Временный пароль: остальной API закрыт, показываем экран смены пароля.
       uiContext.state.status = "";
@@ -222,14 +247,14 @@ export async function bootstrapSession(): Promise<void> {
       render();
       return;
     }
-    await loadWorkspaces();
+    startIdleAutoDetect();
+    // Вход и начальный WebSocket-снимок могут загружать воркспейс одновременно.
+    // Выбор первого воркспейса при входе не должен отменять этот снимок.
+    await loadWorkspaces(uiContext.syncGeneration);
     void loadNotifications();
     void loadDMs();
     void loadFriends();
     void loadNotifPrefs();
-    // Флаг автоматического idle переживает перезапуск: сервер хранит его вместе с режимом.
-    uiContext.idleAutoSet = Boolean(uiContext.state.me.autoIdle);
-    startIdleAutoDetect();
     void initUpdateCheck();
     uiContext.state.status = "";
     uiContext.state.bootError = null;
@@ -294,7 +319,9 @@ export async function selectWorkspace(
   preserveSyncGeneration = false,
 ): Promise<void> {
   if (!preserveSyncGeneration) uiContext.syncGeneration += 1;
+  const generation = uiContext.syncGeneration;
   uiContext.state.selectedWorkspaceId = id;
+  uiContext.state.memberMenu = null;
   uiContext.state.selectedChannelId = null;
   uiContext.state.channels = [];
   uiContext.state.categories = [];
@@ -317,6 +344,10 @@ export async function selectWorkspace(
       .catch(() => ({ items: [] })),
     loadWorkspaceCapabilities(id),
   ]);
+  if (
+    uiContext.state.selectedWorkspaceId !== id ||
+    (preserveSyncGeneration && generation !== uiContext.syncGeneration)
+  ) return;
   uiContext.state.channels = channelsResp.items ?? [];
   uiContext.state.categories = categoriesResp.items ?? [];
   // Резолвинг authorId → имя в сообщениях. Не блокируем загрузку каналов.
@@ -336,32 +367,10 @@ export async function selectWorkspace(
 // заходить. Дальше поддерживается realtime'ом через voice.joined/voice.left.
 export async function loadAllVoicePeeks(
   workspaceId: string,
-  generation?: number,
+  generation = uiContext.syncGeneration,
 ): Promise<void> {
   const voiceChannels = uiContext.state.channels.filter(
     (c) => c.kind === "voice" && c.workspaceId === workspaceId,
   );
-  if (voiceChannels.length === 0) return;
-  const results = await Promise.allSettled(
-    voiceChannels.map((c) =>
-      uiContext.httpClient
-        .get<{ items: VoicePeekParticipant[] }>(
-          `/api/v1/channels/${c.id}/voice/participants`,
-        )
-        .then((d) => ({ channelId: c.id, items: d.items ?? [] })),
-    ),
-  );
-  if (
-    uiContext.state.selectedWorkspaceId !== workspaceId ||
-    (generation !== undefined && generation !== uiContext.syncGeneration)
-  )
-    return;
-  const next: Record<string, VoicePeekParticipant[]> = {};
-  for (const r of results) {
-    if (r.status === "fulfilled" && r.value.items.length > 0) {
-      next[r.value.channelId] = r.value.items;
-    }
-  }
-  uiContext.state.voicePeekAll = next;
-  queueRender("all");
+  await Promise.allSettled(voiceChannels.map(channel => loadVoicePeek(workspaceId, channel.id, generation)));
 }

@@ -1,0 +1,10 @@
+[Unit]
+Description=Prepare new RuCord music as Ogg Opus
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/rucord/music-import.conf
+ExecStart=/usr/bin/docker run --rm --name rucord-music-import --network none --read-only --cap-drop ALL --security-opt no-new-privileges --cpus=0.5 --memory=256m --pids-limit=64 --user ${RUCORD_MUSIC_IMPORT_USER} --mount "type=bind,source=${RUCORD_MUSIC_IMPORT_DIR},target=/music" rucord-music-import:local --in-place /music
+TimeoutStartSec=15min

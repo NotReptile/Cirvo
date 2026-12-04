@@ -6,10 +6,12 @@ function currentDialog(): HTMLElement | null {
   if (status) return status;
   const picker = document.querySelector<HTMLElement>(".cirvo-input-picker:popover-open");
   if (picker) return picker;
+  const emoji = document.querySelector<HTMLElement>("#cirvo-emoji-picker .ep-card");
+  if (emoji) return emoji;
   const confirmation = document.querySelector<HTMLElement>("#cirvo-dialogs .dlg-backdrop:last-child .dlg-card");
   if (confirmation) return confirmation;
   const region = document.querySelector("#region-modal");
-  const dialogs = region?.querySelectorAll<HTMLElement>('[role="dialog"], .modal');
+  const dialogs = region?.querySelectorAll<HTMLElement>(':is([role="dialog"], .modal):not([data-nonmodal-profile])');
   return dialogs?.length ? dialogs[dialogs.length - 1] : null;
 }
 

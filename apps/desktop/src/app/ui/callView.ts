@@ -4,8 +4,8 @@ import { uiContext } from "../state";
 import type { AuditDescription, AuditEntry } from "../types";
 import { shortId } from "../util/format";
 import { escapeHtml } from "../util/html";
-import { dmsByPeer, friendsById, membersById } from "./indexes";
 import { isDeafened } from "./loaders";
+import { resolveAuthorAppearance } from "./profileAppearance";
 import { getUserColor, renderAvatar, resolvePeerAvatarMediaId } from "./shell";
 
 // Both the stage and self strip read the same manager snapshot.
@@ -13,8 +13,9 @@ export function renderActiveCallAudioControls(): string {
   const snap = uiContext.state.callSnapshot;
   if (!snap || snap.state !== "active") return "";
   const deafened = isDeafened();
+  const muted = snap.muted || deafened;
   return `
-    ${callIconButton("call-mute", snap.muted ? "mic-off" : "mic", snap.muted ? "Включить микрофон" : "Заглушить", snap.muted ? "danger" : "", false, snap.muted)}
+    ${callIconButton("call-mute", muted ? "mic-off" : "mic", muted ? "Включить микрофон" : "Заглушить", muted ? "danger" : "", deafened, muted)}
     ${callIconButton("call-deafen", deafened ? "headphones-off" : "headphones", deafened ? "Включить звук" : "Заглушить всё", deafened ? "danger" : "", false, deafened)}
   `;
 }
@@ -40,7 +41,7 @@ export function renderCallOverlay(): string {
       <div class="call-video-overlay" role="dialog">
         <div class="call-video-stack">
           <div class="call-video-tile remote">
-            <video data-call-remote="1" autoplay playsinline></video>
+            <video data-call-remote="1" autoplay playsinline muted></video>
           </div>
           <div class="call-video-tile self">
             <video data-call-self="1" autoplay playsinline muted></video>
@@ -61,7 +62,7 @@ export function renderCallOverlay(): string {
         <div class="call-bar-actions">
           ${renderActiveCallAudioControls()}
           ${callIconButton("call-camera", snap.cameraOn ? "camera-off" : "camera", snap.cameraOn ? "Выключить камеру" : "Включить камеру", snap.cameraOn ? "active" : "", snap.screenSharing, snap.cameraOn)}
-          ${callIconButton("call-screen", snap.screenSharing ? "screen-off" : "screen", snap.screenSharing ? "Прекратить демо" : "Поделиться экраном", snap.screenSharing ? "active" : "", false, snap.screenSharing)}
+          ${callIconButton("call-screen", snap.screenSharing ? "screen-off" : "screen", snap.screenSharing ? "Прекратить демонстрацию" : "Поделиться экраном", snap.screenSharing ? "active" : "", false, snap.screenSharing)}
           ${callIconButton("call-hangup", "phone-off", "Завершить", "hangup")}
         </div>
       </div>
@@ -196,48 +197,30 @@ export function badgeHtml(emoji?: string, label?: string): string {
 // высший приоритет — это личная кастомизация), иначе role-цвет
 // (union-резолвер по всем ролям юзера, см. getUserColor / Wave 5).
 // Иначе пустая строка — наследует дефолтный --text.
-export function authorColorStyle(userId: string): string {
-  if (uiContext.state.me?.id === userId) {
-    const selfGradient = nameGradientStyle(uiContext.state.me.nameGradient);
-    if (selfGradient) return selfGradient;
-  }
-  const m = membersById().get(userId);
-  if (!m) return "";
-  const grad = nameGradientStyle(m.nameGradient);
+export function authorColorStyle(
+  userId: string,
+  appearance = resolveAuthorAppearance(userId),
+): string {
+  const grad = nameGradientStyle(appearance.nameGradient);
   if (grad) return grad;
   // I.5: цвета ролей можно выключить в Settings → Внешний вид.
-  if (!getAppearance().roleColors) return "";
-  const color = getUserColor(userId, m.role);
-  return color ? ` style="color:${color};"` : "";
+  if (uiContext.state.dmMode || !getAppearance().roleColors) return "";
+  const color = getUserColor(userId, appearance.role);
+  return color ? ` style="color:${escapeHtml(color)};"` : "";
 }
 
 // Бейдж участника по userId (для чата/сайдбара).
-export function authorBadge(userId: string): string {
-  const m = membersById().get(userId);
-  return m ? badgeHtml(m.badgeEmoji, m.badgeLabel) : "";
+export function authorBadge(
+  userId: string,
+  appearance = resolveAuthorAppearance(userId),
+): string {
+  return badgeHtml(appearance.badgeEmoji, appearance.badgeLabel);
 }
 
 export function describePeer(userId: string | null): string {
   if (!userId) return "—";
-  // Сам пользователь — в DM author всегда либо я, либо peer; без
-  // этой ветки своё имя в DM показывалось бы как uuid (state.members
-  // workspace-scoped и в DM-режиме может быть пустым).
-  if (uiContext.state.me && userId === uiContext.state.me.id) {
-    return (
-      uiContext.state.me.displayName ||
-      uiContext.state.me.username ||
-      userId.slice(0, 8)
-    );
-  }
-  const member = membersById().get(userId);
-  if (member) return member.displayName || member.username;
-  // DM-peer'ы лежат в state.dms — отдельный источник от workspace-членов.
-  const dm = dmsByPeer().get(userId);
-  if (dm) return dm.peer.displayName || dm.peer.username;
-  // Wave 3: друзья — третий источник (friend-экран вне workspace-контекста).
-  const fr = friendsById().get(userId);
-  if (fr) return fr.displayName || fr.username;
-  return userId.slice(0, 8);
+  const appearance = resolveAuthorAppearance(userId);
+  return appearance.displayName || appearance.username || userId.slice(0, 8);
 }
 
 export function formatDuration(ms: number): string {

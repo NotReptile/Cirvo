@@ -6,10 +6,10 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/NotReptile/Cirvo/libs/shared-go/channelacl"
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
@@ -17,43 +17,40 @@ import (
 	"github.com/NotReptile/Cirvo/services/realtime/internal/hub"
 )
 
-const (
-	membershipTTL  = 30 * time.Second
-	maxPayloadSize = 32 * 1024
-)
+const maxPayloadSize = 32 * 1024
 
 var relayEvents = map[string]struct{}{
-	// 1-к-1 звонки (CallManager на клиенте).
+	// 1-Рє-1 Р·РІРѕРЅРєРё (CallManager РЅР° РєР»РёРµРЅС‚Рµ).
 	"call.invite": {},
 	"call.offer":  {},
 	"call.answer": {},
 	"call.ice":    {},
 	"call.hangup": {},
-	// Voice-каналы mesh (VoiceChannelManager). Отдельный namespace,
-	// чтобы CallManager не подхватывал mesh-offer как входящий звонок.
+	// Voice-РєР°РЅР°Р»С‹ mesh (VoiceChannelManager). РћС‚РґРµР»СЊРЅС‹Р№ namespace,
+	// С‡С‚РѕР±С‹ CallManager РЅРµ РїРѕРґС…РІР°С‚С‹РІР°Р» mesh-offer РєР°Рє РІС…РѕРґСЏС‰РёР№ Р·РІРѕРЅРѕРє.
 	"voice.offer":  {},
 	"voice.answer": {},
 	"voice.ice":    {},
 	"voice.hangup": {},
-	// Track-kind / mute-state синхронизация. Принимающий не может
-	// определить по MediaStreamTrack, делится ли peer экраном или
-	// камерой — отдельный канал signalling'а несёт `state` JSON.
+	// Track-kind / mute-state СЃРёРЅС…СЂРѕРЅРёР·Р°С†РёСЏ. РџСЂРёРЅРёРјР°СЋС‰РёР№ РЅРµ РјРѕР¶РµС‚
+	// РѕРїСЂРµРґРµР»РёС‚СЊ РїРѕ MediaStreamTrack, РґРµР»РёС‚СЃСЏ Р»Рё peer СЌРєСЂР°РЅРѕРј РёР»Рё
+	// РєР°РјРµСЂРѕР№ вЂ” РѕС‚РґРµР»СЊРЅС‹Р№ РєР°РЅР°Р» signalling'Р° РЅРµСЃС‘С‚ `state` JSON.
 	"voice.state": {},
 }
 
 type Module struct {
+	sfuEnabled bool
 	logger     *slog.Logger
 	db         *postgres.Pool
 	hub        *hub.Hub
-	membership *membershipCache
 }
 
-func NewModule(logger *slog.Logger, db *postgres.Pool, h *hub.Hub) *Module {
+func NewModule(logger *slog.Logger, db *postgres.Pool, h *hub.Hub, sfuEnabled bool) *Module {
 	return &Module{
 		logger:     logger,
 		db:         db,
 		hub:        h,
-		membership: newMembershipCache(membershipTTL),
+		sfuEnabled: sfuEnabled,
 	}
 }
 
@@ -124,7 +121,7 @@ func (m *Module) Relay(ctx context.Context, event string, fromUser, fromSession 
 		return
 	}
 
-	// ACL: source and (resolved) target user must share a workspace.
+	// Resolve session-only targets before checking the call or voice membership.
 	resolvedUser := targetUser
 	if targetSession != uuid.Nil {
 		// A session target must belong to the claimed target user.
@@ -134,26 +131,31 @@ func (m *Module) Relay(ctx context.Context, event string, fromUser, fromSession 
 		}
 		resolvedUser = uid
 	}
-	var voiceSessions []uuid.UUID
+	var recipients []uuid.UUID
+	var err error
 	if strings.HasPrefix(event, "voice.") {
-		channelID, err := uuid.Parse(p.ChannelID)
-		if err != nil {
+		metadataOnly := event == "voice.state" || event == "voice.hangup"
+		if m.sfuEnabled && !metadataOnly {
 			return
 		}
-		voiceSessions, err = m.voiceRecipients(ctx, channelID, fromUser, fromSession, resolvedUser, targetSession)
-		if err != nil || len(voiceSessions) == 0 {
+		channelID, parseErr := uuid.Parse(p.ChannelID)
+		if parseErr != nil {
 			return
 		}
-	} else if resolvedUser != fromUser {
-		shared, err := m.membership.sharedWorkspace(ctx, m.db, fromUser, resolvedUser)
-		if err != nil {
-			m.logger.Warn("signaling acl lookup failed", "error", err)
+		recipients, err = m.voiceRecipients(ctx, channelID, fromUser, fromSession, resolvedUser, targetSession, metadataOnly)
+	} else {
+		callID, parseErr := uuid.Parse(p.CallID)
+		if parseErr != nil {
 			return
 		}
-		if !shared {
-			m.logger.Debug("signaling acl denied", "from", fromUser, "to", resolvedUser, "event", event)
-			return
-		}
+		recipients, err = m.callRecipients(ctx, callID, fromUser, fromSession, resolvedUser, targetSession, event == "call.hangup")
+	}
+	if err != nil {
+		m.logger.Warn("signaling acl lookup failed", "error", err)
+		return
+	}
+	if len(recipients) == 0 {
+		return
 	}
 
 	// Rebuild envelope with from_* fields injected.
@@ -186,22 +188,14 @@ func (m *Module) Relay(ctx context.Context, event string, fromUser, fromSession 
 		return
 	}
 
-	if strings.HasPrefix(event, "voice.") {
-		for _, sessionID := range voiceSessions {
-			m.hub.BroadcastSession(sessionID, encoded)
-		}
-		return
+	for _, sessionID := range recipients {
+		m.hub.BroadcastSession(sessionID, encoded)
 	}
-	if targetSession != uuid.Nil {
-		m.hub.BroadcastSession(targetSession, encoded)
-		return
-	}
-	m.hub.BroadcastUser(targetUser, encoded)
 }
 
 // voiceRecipients checks current ACL and actual voice endpoints without caching
 // grants. User-only targets receive signaling only on participating sessions.
-func (m *Module) voiceRecipients(ctx context.Context, channelID, fromUser, fromSession, targetUser, targetSession uuid.UUID) ([]uuid.UUID, error) {
+func (m *Module) voiceRecipients(ctx context.Context, channelID, fromUser, fromSession, targetUser, targetSession uuid.UUID, metadataOnly bool) ([]uuid.UUID, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	access, err := channelacl.VisibleMembers(ctx, m.db, channelID, []uuid.UUID{fromUser, targetUser})
@@ -214,10 +208,14 @@ func (m *Module) voiceRecipients(ctx context.Context, channelID, fromUser, fromS
 	 join user_sessions source_session on source_session.id=source.session_id and source_session.user_id=source.user_id
 	 join channel_participants target on target.channel_id=c.id and target.user_id=$4
 	 join user_sessions target_session on target_session.id=target.session_id and target_session.user_id=target.user_id
-	 where c.id=$1 and c.kind='voice' and c.archived_at is null
+	 join workspace_members sm on sm.workspace_id=c.workspace_id and sm.user_id=source.user_id
+ join workspace_members tm on tm.workspace_id=c.workspace_id and tm.user_id=target.user_id
+ where ($6 or not (sm.voice_muted or sm.voice_deafened or tm.voice_muted or tm.voice_deafened)) and c.id=$1 and c.kind='voice' and c.archived_at is null
 	 and source_session.revoked_at is null and source_session.refresh_expires_at>now()
 	 and target_session.revoked_at is null and target_session.refresh_expires_at>now()
-	 and ($5='00000000-0000-0000-0000-000000000000'::uuid or target.session_id=$5)`, channelID, fromUser, fromSession, targetUser, targetSession)
+	 and (source.lease_expires_at is null or source.lease_expires_at > now())
+	 and (target.lease_expires_at is null or target.lease_expires_at > now())
+	 and ($5='00000000-0000-0000-0000-000000000000'::uuid or target.session_id=$5)`, channelID, fromUser, fromSession, targetUser, targetSession, metadataOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -247,66 +245,29 @@ func (m *Module) lookupSessionUser(ctx context.Context, sessionID uuid.UUID) (uu
 	return userID, true
 }
 
-// membershipCache caches "does user belong to workspace W" answers.
-type membershipCache struct {
-	ttl   time.Duration
-	mu    sync.Mutex
-	users map[uuid.UUID]*membershipEntry
-}
-
-type membershipEntry struct {
-	workspaces map[uuid.UUID]struct{}
-	expires    time.Time
-}
-
-func newMembershipCache(ttl time.Duration) *membershipCache {
-	return &membershipCache{ttl: ttl, users: make(map[uuid.UUID]*membershipEntry)}
-}
-
-func (c *membershipCache) sharedWorkspace(ctx context.Context, db *postgres.Pool, a, b uuid.UUID) (bool, error) {
-	wa, err := c.workspacesFor(ctx, db, a)
-	if err != nil {
-		return false, err
-	}
-	wb, err := c.workspacesFor(ctx, db, b)
-	if err != nil {
-		return false, err
-	}
-	if len(wa) > len(wb) {
-		wa, wb = wb, wa
-	}
-	for ws := range wa {
-		if _, ok := wb[ws]; ok {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-func (c *membershipCache) workspacesFor(ctx context.Context, db *postgres.Pool, user uuid.UUID) (map[uuid.UUID]struct{}, error) {
-	c.mu.Lock()
-	entry, ok := c.users[user]
-	c.mu.Unlock()
-	if ok && time.Now().Before(entry.expires) {
-		return entry.workspaces, nil
-	}
-	qctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+// A hangup and the HTTP end request may arrive in either order. The short
+// grace only permits the final hangup between the original two participants.
+func (m *Module) callRecipients(ctx context.Context, callID, fromUser, fromSession, targetUser, targetSession uuid.UUID, hangup bool) ([]uuid.UUID, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	rows, err := db.Query(qctx, `select workspace_id from workspace_members where user_id = $1`, user)
+	rows, err := m.db.Query(ctx, `select target.id from calls c
+		join user_sessions source on source.user_id = $2 and source.id = $3
+		join users caller on caller.id = source.user_id
+		join user_sessions target on target.user_id = $4
+		join users recipient on recipient.id = target.user_id
+		where c.id = $1 and c.kind = 'one_to_one'
+		and ((c.initiator_user_id = $2 and c.peer_user_id = $4)
+		  or (c.initiator_user_id = $4 and c.peer_user_id = $2))
+		and (c.ended_at is null or ($6 and c.ended_at > now() - interval '30 seconds'))
+		and source.revoked_at is null and source.refresh_expires_at > now()
+		and target.revoked_at is null and target.refresh_expires_at > now()
+		and caller.banned_at is null and not caller.must_change_password
+		and recipient.banned_at is null and not recipient.must_change_password
+		and ($5 = '00000000-0000-0000-0000-000000000000'::uuid or target.id = $5)
+		and exists (select 1 from workspace_members a join workspace_members b using (workspace_id)
+		            where a.user_id = $2 and b.user_id = $4)`, callID, fromUser, fromSession, targetUser, targetSession, hangup)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	set := make(map[uuid.UUID]struct{})
-	for rows.Next() {
-		var ws uuid.UUID
-		if err := rows.Scan(&ws); err != nil {
-			return nil, err
-		}
-		set[ws] = struct{}{}
-	}
-	c.mu.Lock()
-	c.users[user] = &membershipEntry{workspaces: set, expires: time.Now().Add(c.ttl)}
-	c.mu.Unlock()
-	return set, nil
+	return pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 }

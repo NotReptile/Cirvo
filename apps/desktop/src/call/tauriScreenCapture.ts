@@ -8,12 +8,10 @@
 // ошибка Tauri-команды → `isAvailable() === false`, caller использует
 // старый `getDisplayMedia` как fallback.
 //
-// Performance: JPEG-кодирование на CPU и копирование через IPC ограничивают
-// путь примерно 15-25 кадрами/с на 1080p (оценка по устройству, замеров на
-// живом стриме нет). Для 60 FPS клиент использует getDisplayMedia, см.
-// screenSharePicker.ts. Кадры идут бинарным ответом IPC, а не base64.
+// Захват передаёт JPEG через IPC. Для аппаратного пути пользователь может выбрать системный захват в настройках.
 
 export interface ScreenSource {
+  pid?: number | null;
   id: string;
   name: string;
   kind: "screen" | "window";
@@ -117,9 +115,10 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65): Pr
     // не спамить ошибками. Caller увидит, что stream завершился.
     console.warn("[screen-capture] frame error", err);
     stopped = true;
-    try { await writer.close(); } catch { /* already closed */ }
     trackGen.stop();
-    active = null;
+    trackGen.dispatchEvent(new Event("ended"));
+    if (active?.stream === stream) active = null;
+    await writer.close().catch(() => {});
   };
 
   // Rust сам выдерживает FPS и отдаёт новый кадр, как только он готов
@@ -148,19 +147,21 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65): Pr
 
   const stop = (): void => {
     stopped = true;
-    try { void writer.close(); } catch { /* ignore */ }
+    void writer.close().catch(() => {});
     trackGen.stop();
     if (active && active.stream === stream) active = null;
     // Capture-поток в Rust иначе жил бы ещё 5 с простоя.
     void invoke("screen_capture_stop_all").catch(() => { /* не критично */ });
   };
 
+  // MediaStreamTrack.stop() does not fire "ended". The owner disposes the
+  // capture explicitly, including on hangup and when a picker resolves late.
   active = { stream, stop };
   return stream;
 }
 
-export function stopCapture(): void {
-  if (!active) return;
+export function stopCapture(track?: MediaStreamTrack): void {
+  if (!active || (track && !active.stream.getVideoTracks().includes(track))) return;
   active.stop();
   active = null;
 }

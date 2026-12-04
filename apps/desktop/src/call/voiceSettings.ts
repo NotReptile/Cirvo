@@ -166,15 +166,15 @@ export function buildAudioConstraints(): MediaTrackConstraints {
 
 // Для getUserMedia({video}). Если камера не выбрана и нет custom-разрешения —
 // возвращаем `true` чтобы браузер сам подобрал.
-export function buildVideoConstraints(): MediaTrackConstraints | boolean {
+export function buildVideoConstraints(deviceId = read().videoInputId): MediaTrackConstraints {
   const s = read();
   const profile = RESOLUTION_PROFILES[s.cameraResolution] ?? RESOLUTION_PROFILES["720p"];
   const c: MediaTrackConstraints = {
     width: { ideal: profile.width },
     height: { ideal: profile.height }
   };
-  if (s.videoInputId) {
-    c.deviceId = { exact: s.videoInputId };
+  if (deviceId) {
+    c.deviceId = { exact: deviceId };
   }
   return c;
 }

@@ -207,10 +207,10 @@ export function renderSettingsVoiceTab(): string {
       <small class="settings-hint">
         ${t("vs.ptt.hint", { link: `<a href="#" data-settings-tab="hotkeys">${t("vs.ptt.hotkeys_link")}</a>` })}
       </small>
-      <div class="settings-row settings-row-slider" ${s.pushToTalk ? "" : 'style="opacity:0.5;pointer-events:none"'}>
+      <div class="settings-row settings-row-slider" ${s.pushToTalk ? "" : 'style="opacity:0.5"'}>
         <label for="vs-ptt-delay">${t("vs.ptt.delay")}</label>
         <div class="settings-slider-wrap">
-          <input id="vs-ptt-delay" type="range" min="0" max="2000" step="50" value="${s.pttReleaseDelay}" />
+          <input id="vs-ptt-delay" type="range" min="0" max="2000" step="50" value="${s.pttReleaseDelay}" ${s.pushToTalk ? "" : "disabled"} />
           <span id="vs-ptt-delay-val" class="settings-slider-val">${t("vs.ptt.delay.ms", { v: s.pttReleaseDelay })}</span>
         </div>
         <small class="settings-hint">${t("vs.ptt.delay.hint")}</small>

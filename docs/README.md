@@ -4,8 +4,8 @@
 Язык: основные руководства и runbook'и на русском, часть
 архитектурных заметок на английском.
 
-Корневые файлы: [README.md](../README.md) (быстрый старт), [CHANGELOG.md](../CHANGELOG.md),
-[SECURITY.md](../SECURITY.md).
+Быстрый старт доступен [на русском](../README.ru.md) и [на английском](../README.md).
+См. также [журнал изменений](../CHANGELOG.md) и [политику безопасности](../SECURITY.md).
 
 ## Оператору сервера
 
@@ -21,7 +21,7 @@
 
 | Документ | Для чего |
 | --- | --- |
-| [runbooks/windows-client.md](runbooks/windows-client.md) | Установка клиента на Windows, подключение к серверу |
+| [runbooks/windows-client.md](runbooks/windows-client.md) | Установка на Windows, подключение к серверу, темы и обращение к ассистенту |
 | [runbooks/desktop-release.md](runbooks/desktop-release.md) | Как собрать exe и выпустить релиз |
 
 ## Разработчику
