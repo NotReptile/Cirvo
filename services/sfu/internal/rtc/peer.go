@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,8 +22,9 @@ const negotiationTimeout = 10 * time.Second
 
 // SDPPayload / ICEPayload — JSON-формы сигналинга (зеркало клиента).
 type SDPPayload struct {
-	Type string `json:"type"`
-	SDP  string `json:"sdp"`
+	Type  string          `json:"type"`
+	SDP   string          `json:"sdp"`
+	Slots *PublishedSlots `json:"slots,omitempty"`
 }
 
 type ICEPayload struct {
@@ -34,11 +36,12 @@ type ICEPayload struct {
 // Разделение на два PC исключает glare: на каждом PC offer'ы ходят
 // только в одну сторону, perfect-negotiation не нужен.
 type Peer struct {
-	userID    uuid.UUID
-	sessionID uuid.UUID
-	room      *Room
-	logger    *slog.Logger
-	signal    Signaler
+	userID       uuid.UUID
+	sessionID    uuid.UUID
+	membershipID uuid.UUID
+	room         *Room
+	logger       *slog.Logger
+	signal       Signaler
 
 	pub *webrtc.PeerConnection
 	sub *webrtc.PeerConnection
@@ -49,6 +52,7 @@ type Peer struct {
 	negTimer    *time.Timer
 	closed      bool
 	published   []*webrtc.TrackLocalStaticRTP
+	policy      atomic.Pointer[VoicePolicy]
 }
 
 func newPeer(room *Room, userID, sessionID uuid.UUID, signal Signaler) (*Peer, error) {
@@ -115,6 +119,8 @@ func newPeer(room *Room, userID, sessionID uuid.UUID, signal Signaler) (*Peer, e
 
 func (p *Peer) SessionID() uuid.UUID { return p.sessionID }
 
+func (p *Peer) SetMembershipID(id uuid.UUID) { p.membershipID = id }
+
 // ---- входящий сигналинг (вызывается из WS read-loop, последовательно) ----
 
 func (p *Peer) HandlePubOffer(desc SDPPayload) {
@@ -122,6 +128,9 @@ func (p *Peer) HandlePubOffer(desc SDPPayload) {
 	if err := p.pub.SetRemoteDescription(offer); err != nil {
 		p.logger.Warn("pub offer rejected", "error", err)
 		return
+	}
+	if desc.Slots != nil {
+		p.room.updateSlots(p, *desc.Slots)
 	}
 	answer, err := p.pub.CreateAnswer(nil)
 	if err != nil {
@@ -207,7 +216,11 @@ func (p *Peer) forwardTrack(remote *webrtc.TrackRemote) {
 		go p.pliLoop(keyframe, stopPLI)
 	}
 
-	p.room.publish(p, local, keyframe)
+	if !p.room.publish(p, remote, local, keyframe) {
+		close(stopPLI)
+		p.removePublished(local)
+		return
+	}
 	p.logger.Info("track published", "kind", remote.Kind().String(), "track", remote.ID())
 
 	buf := make([]byte, 1500)
@@ -216,25 +229,31 @@ func (p *Peer) forwardTrack(remote *webrtc.TrackRemote) {
 		if readErr != nil {
 			break
 		}
+		if remote.Kind() == webrtc.RTPCodecTypeAudio && p.audioMuted() {
+			continue
+		}
 		if _, writeErr := local.Write(buf[:n]); writeErr != nil && !errors.Is(writeErr, io.ErrClosedPipe) {
 			break
 		}
 	}
 
 	close(stopPLI)
+	if p.removePublished(local) {
+		p.room.unpublish(p.sessionID, local)
+	}
+	p.logger.Info("track unpublished", "track", remote.ID())
+}
+
+func (p *Peer) removePublished(local *webrtc.TrackLocalStaticRTP) bool {
 	p.mu.Lock()
+	defer p.mu.Unlock()
 	for i, t := range p.published {
 		if t == local {
 			p.published = append(p.published[:i], p.published[i+1:]...)
-			break
+			return !p.closed
 		}
 	}
-	closed := p.closed
-	p.mu.Unlock()
-	if !closed {
-		p.room.unpublish(p, local)
-	}
-	p.logger.Info("track unpublished", "track", remote.ID())
+	return false
 }
 
 // pliLoop — страховка: редкий периодический keyframe-запрос на случай,
@@ -255,8 +274,25 @@ func (p *Peer) pliLoop(kf *keyframeRequester, stop <-chan struct{}) {
 
 // addForward подключает чужой опубликованный трек к sub-PC этого peer'а.
 // Renegotiation НЕ делает — вызывающий батчит и зовёт negotiateSub().
-func (p *Peer) addForward(local *webrtc.TrackLocalStaticRTP, keyframe *keyframeRequester) {
-	sender, err := p.sub.AddTrack(local)
+func (p *Peer) addForward(local webrtc.TrackLocal, keyframe *keyframeRequester, distinctTrack bool) {
+	if local.Kind() == webrtc.RTPCodecTypeAudio {
+		local = &audibleTrack{TrackLocal: local, peer: p}
+	}
+	var sender *webrtc.RTPSender
+	var err error
+	if distinctTrack {
+		// A recycled m-line can retain the previous remote track ID. The
+		// physical camera, screen and screen audio have their own m-lines.
+		var transceiver *webrtc.RTPTransceiver
+		transceiver, err = p.sub.AddTransceiverFromTrack(local, webrtc.RTPTransceiverInit{
+			Direction: webrtc.RTPTransceiverDirectionSendonly,
+		})
+		if err == nil {
+			sender = transceiver.Sender()
+		}
+	} else {
+		sender, err = p.sub.AddTrack(local)
+	}
 	if err != nil {
 		p.logger.Warn("forward add failed", "error", err)
 		return
@@ -283,9 +319,13 @@ func (p *Peer) addForward(local *webrtc.TrackLocalStaticRTP, keyframe *keyframeR
 	keyframe.Request()
 }
 
-func (p *Peer) removeForward(local *webrtc.TrackLocalStaticRTP) {
+func (p *Peer) removeForward(local webrtc.TrackLocal) {
 	for _, sender := range p.sub.GetSenders() {
-		if sender.Track() == local {
+		track := sender.Track()
+		if gated, ok := track.(*audibleTrack); ok {
+			track = gated.TrackLocal
+		}
+		if track == local {
 			if err := p.sub.RemoveTrack(sender); err != nil {
 				p.logger.Debug("forward remove failed", "error", err)
 			}
@@ -352,6 +392,11 @@ func (p *Peer) failNegotiation(reason string) {
 	p.signal.Close(reason)
 }
 
+// IsCurrent distinguishes the media peer from an older socket during reconnect.
+func (p *Peer) IsCurrent() bool {
+	return p.room.findPeer(p.sessionID) == p
+}
+
 // Close снимает peer'а с комнаты: его треки убираются у подписчиков,
 // оба PC закрываются. Идемпотентен.
 func (p *Peer) Close(reason string) {
@@ -370,7 +415,7 @@ func (p *Peer) Close(reason string) {
 	p.mu.Unlock()
 
 	for _, local := range published {
-		p.room.unpublish(p, local)
+		p.room.unpublish(p.sessionID, local)
 	}
 	p.room.removePeer(p)
 	_ = p.pub.Close()

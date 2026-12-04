@@ -46,13 +46,18 @@ func (m *Module) RegisterRoutes(router routing.Router) {
 }
 
 type peerView struct {
-	UserID        string `json:"userId"`
-	Username      string `json:"username"`
-	DisplayName   string `json:"displayName,omitempty"`
-	Online        bool   `json:"online"`
-	AvatarMediaID string `json:"avatarMediaId,omitempty"`
-	PresenceMode  string `json:"presenceMode,omitempty"`
-	CustomStatus  string `json:"customStatus,omitempty"`
+	UserID           string `json:"userId"`
+	Username         string `json:"username"`
+	DisplayName      string `json:"displayName,omitempty"`
+	Online           bool   `json:"online"`
+	AvatarMediaID    string `json:"avatarMediaId,omitempty"`
+	PresenceMode     string `json:"presenceMode,omitempty"`
+	CustomStatus     string `json:"customStatus,omitempty"`
+	NameGradient     string `json:"nameGradient,omitempty"`
+	BadgeEmoji       string `json:"badgeEmoji,omitempty"`
+	BadgeLabel       string `json:"badgeLabel,omitempty"`
+	AvatarDecoration string `json:"avatarDecoration,omitempty"`
+	MessageCard      string `json:"messageCard,omitempty"`
 }
 
 type dmView struct {
@@ -100,7 +105,9 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 		         (select last_read_at from read_receipts r
 		           where r.channel_id = c.id and r.user_id = $1),
 		         'epoch'::timestamptz)) as unread_count,
-		   u.avatar_media_id
+		   u.avatar_media_id,
+		   coalesce(u.name_gradient, ''), coalesce(u.badge_emoji, ''), coalesce(u.badge_label, ''),
+		   coalesce(u.avatar_decoration, ''), u.message_card
 		 from dm_channels d
 		 join channels c on c.id = d.channel_id
 		 join users u on u.id = case when d.user_a = $1 then d.user_b else d.user_a end
@@ -128,18 +135,18 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 			lastMsg     *time.Time
 			unread      int
 			avatarID    *uuid.UUID
+			pv          peerView
 		)
-		if err := rows.Scan(&chID, &created, &peerID, &username, &displayName, &effMode, &effStatus, &lastMsg, &unread, &avatarID); err != nil {
+		if err := rows.Scan(&chID, &created, &peerID, &username, &displayName, &effMode, &effStatus, &lastMsg, &unread, &avatarID,
+			&pv.NameGradient, &pv.BadgeEmoji, &pv.BadgeLabel, &pv.AvatarDecoration, &pv.MessageCard); err != nil {
 			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "row scan failed")
 			return
 		}
-		pv := peerView{
-			UserID:       peerID.String(),
-			Username:     username,
-			DisplayName:  displayName,
-			Online:       effMode != "offline",
-			PresenceMode: effMode,
-		}
+		pv.UserID = peerID.String()
+		pv.Username = username
+		pv.DisplayName = displayName
+		pv.Online = effMode != "offline"
+		pv.PresenceMode = effMode
 		if avatarID != nil {
 			pv.AvatarMediaID = avatarID.String()
 		}
@@ -341,6 +348,7 @@ func (m *Module) respondOpened(w http.ResponseWriter, r *http.Request, channelID
 		lastMsg     *time.Time
 		unread      int
 		avatarID    *uuid.UUID
+		pv          peerView
 	)
 	err := m.db.QueryRow(r.Context(),
 		`select u.username, coalesce(u.display_name, ''),
@@ -364,22 +372,23 @@ func (m *Module) respondOpened(w http.ResponseWriter, r *http.Request, channelID
 		               (select last_read_at from read_receipts r
 		                 where r.channel_id = c.id and r.user_id = $2),
 		               'epoch'::timestamptz)),
-		        u.avatar_media_id
+		        u.avatar_media_id,
+		        coalesce(u.name_gradient, ''), coalesce(u.badge_emoji, ''), coalesce(u.badge_label, ''),
+		        coalesce(u.avatar_decoration, ''), u.message_card
 		 from users u, channels c
 		 where u.id = $1 and c.id = $3`,
 		peerID, viewerID, channelID,
-	).Scan(&username, &displayName, &effMode, &effStatus, &createdAt, &lastMsg, &unread, &avatarID)
+	).Scan(&username, &displayName, &effMode, &effStatus, &createdAt, &lastMsg, &unread, &avatarID,
+		&pv.NameGradient, &pv.BadgeEmoji, &pv.BadgeLabel, &pv.AvatarDecoration, &pv.MessageCard)
 	if err != nil {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not load dm view")
 		return
 	}
-	pv := peerView{
-		UserID:       peerID.String(),
-		Username:     username,
-		DisplayName:  displayName,
-		Online:       effMode != "offline",
-		PresenceMode: effMode,
-	}
+	pv.UserID = peerID.String()
+	pv.Username = username
+	pv.DisplayName = displayName
+	pv.Online = effMode != "offline"
+	pv.PresenceMode = effMode
 	if avatarID != nil {
 		pv.AvatarMediaID = avatarID.String()
 	}

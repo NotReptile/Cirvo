@@ -121,6 +121,7 @@ type tokens struct {
 		ID       string `json:"id"`
 		Email    string `json:"email"`
 		Username string `json:"username"`
+		IsRoot   bool   `json:"isRoot"`
 	} `json:"user"`
 }
 
@@ -183,12 +184,17 @@ func resetAuthLimits(t *testing.T) {
 
 func registerFresh(t *testing.T) tokens {
 	t.Helper()
+	return registerFreshWithPassword(t, "smoke-password-12345")
+}
+
+func registerFreshWithPassword(t *testing.T, password string) tokens {
+	t.Helper()
 	resetAuthLimits(t)
 	suffix := uniqSuffix()
 	body := map[string]any{
 		"email":       "smoke-" + suffix + "@example.test",
 		"username":    "smoke_" + suffix,
-		"password":    "smoke-password-12345",
+		"password":    password,
 		"displayName": "Smoke " + suffix,
 	}
 	code, raw := doReq(t, http.MethodPost, "/api/v1/auth/register", "", body)
@@ -197,10 +203,45 @@ func registerFresh(t *testing.T) tokens {
 	}
 	var tk tokens
 	mustJSON(t, raw, &tk)
+	if tk.User.IsRoot {
+		t.Fatal("public registration granted instance administrator rights")
+	}
 	if tk.AccessToken == "" || tk.RefreshToken == "" {
 		t.Fatalf("register: empty tokens — %s", string(raw))
 	}
 	return tk
+}
+
+// An installation with an existing root can supply its test bootstrap login.
+// An isolated smoke DB temporarily promotes only the account created by this test.
+func smokeRoot(t *testing.T) tokens {
+	t.Helper()
+	ctx := context.Background()
+	var exists bool
+	if err := dbPool.QueryRow(ctx, `select exists(select 1 from users where is_root)`).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		resetAuthLimits(t)
+		code, raw := doReq(t, http.MethodPost, "/api/v1/auth/login", "", map[string]string{
+			"login": os.Getenv("CIRVO_BOOTSTRAP_USERNAME"), "password": os.Getenv("CIRVO_BOOTSTRAP_PASSWORD"),
+		})
+		var root tokens
+		if code != http.StatusOK || json.Unmarshal(raw, &root) != nil || !root.User.IsRoot {
+			t.Fatal("privileged smoke tests require an isolated database or its test bootstrap credentials")
+		}
+		return root
+	}
+	root := registerFreshWithPassword(t, uuid.NewString())
+	if _, err := dbPool.Exec(ctx, `update users set is_root = true where id = $1`, root.User.ID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := dbPool.Exec(ctx, `update users set is_root = false where id = $1`, root.User.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	return root
 }
 
 // ---- subtests ----------------------------------------------------------------
@@ -1303,18 +1344,8 @@ func testAttachmentUpload(t *testing.T) {
 // testServerSettings — D.1. Проверяем root-only доступ, GET/PUT и что
 // сниженный max_message_bytes действительно ловит сообщение в handleCreate.
 func testServerSettings(t *testing.T) {
-	root := registerFresh(t)
+	root := smokeRoot(t)
 	regular := registerFresh(t)
-
-	// Принудительно делаем root'ом — в shared smoke-БД мог уже жить
-	// другой root от прошлого теста / bootstrap. is_root остаётся
-	// у первого юзера; чтобы детерминированно проверить ручки, явно
-	// промоутим обоих в нужное состояние через прямой UPDATE.
-	ctx := context.Background()
-	if _, err := dbPool.Exec(ctx, `update users set is_root = (id = $1) where id in ($1, $2)`,
-		root.User.ID, regular.User.ID); err != nil {
-		t.Fatalf("promote root: %v", err)
-	}
 
 	// regular: GET → 404 (не палим существование ручки).
 	code, raw := doReq(t, http.MethodGet, "/api/v1/server/settings", regular.AccessToken, nil)
@@ -1379,18 +1410,10 @@ func testServerSettings(t *testing.T) {
 // Root-only доступ, бан блокирует login и ревокирует refresh, root защищён от
 // бана/удаления, self-action запрещён.
 func testAdminPanel(t *testing.T) {
-	root := registerFresh(t)
+	root := smokeRoot(t)
 	regular := registerFresh(t)
 	victim := registerFresh(t)
 	victimPassword := "smoke-password-12345"
-
-	// Промоутим root детерминированно (см. комментарий в testServerSettings).
-	ctx := context.Background()
-	if _, err := dbPool.Exec(ctx,
-		`update users set is_root = (id = $1) where id in ($1, $2, $3)`,
-		root.User.ID, regular.User.ID, victim.User.ID); err != nil {
-		t.Fatalf("promote root: %v", err)
-	}
 
 	// regular → 404 на admin-ручках.
 	code, _ := doReq(t, http.MethodGet, "/api/v1/server/users", regular.AccessToken, nil)
@@ -1529,13 +1552,9 @@ func testAdminPanel(t *testing.T) {
 // кроме смены пароля, /users/me и logout), сброс флага после смены и запись
 // в журнал аудита.
 func testAdminCreateUser(t *testing.T) {
-	root := registerFresh(t)
+	root := smokeRoot(t)
 	regular := registerFresh(t)
 	ctx := context.Background()
-	if _, err := dbPool.Exec(ctx, `update users set is_root = (id = $1) where id in ($1, $2)`,
-		root.User.ID, regular.User.ID); err != nil {
-		t.Fatalf("promote root: %v", err)
-	}
 	wsID := createWorkspace(t, root.AccessToken)
 
 	// Публичная конфигурация доступна без токена и отдаёт registrationOpen.
@@ -1758,15 +1777,10 @@ func testAdminCreateUser(t *testing.T) {
 // (1) старое сообщение удаляется по message_retention_days; (2) свежее —
 // остаётся; (3) non-root → 404.
 func testRetentionSweep(t *testing.T) {
-	root := registerFresh(t)
+	root := smokeRoot(t)
 	regular := registerFresh(t)
 
 	ctx := context.Background()
-	if _, err := dbPool.Exec(ctx,
-		`update users set is_root = (id = $1) where id in ($1, $2)`,
-		root.User.ID, regular.User.ID); err != nil {
-		t.Fatalf("promote root: %v", err)
-	}
 
 	// non-root → 404
 	code, _ := doReq(t, http.MethodPost, "/api/v1/server/retention/run", regular.AccessToken, nil)

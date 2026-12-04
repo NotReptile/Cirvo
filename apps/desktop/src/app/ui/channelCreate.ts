@@ -12,14 +12,8 @@ export function renderCreateChannelModal(): string {
   const cc = uiContext.state.createChannel;
   const ws = uiContext.state.workspaces.find((w) => w.id === cc.workspaceId);
   if (!ws) return "";
-  const kindLabel =
-    cc.kind === "voice"
-      ? "голосовой"
-      : cc.kind === "forum"
-        ? "форум"
-        : "текстовый";
   const rolesBlock = !cc.isPrivate
-    ? `<div class="modal-hint">Канал виден всем участникам воркспейса.</div>`
+    ? ``
     : cc.rolesLoading
       ? `<div class="modal-hint">Загрузка ролей…</div>`
       : cc.roles.length === 0
@@ -57,13 +51,13 @@ export function renderCreateChannelModal(): string {
     <div class="modal-backdrop" data-modal-close>
       <div class="modal cc-modal" role="dialog">
         <div class="modal-header">
-          <h3>Создать ${kindLabel} канал · ${escapeHtml(ws.name)}</h3>
-          <button class="ghost modal-close-btn" data-modal-close>✕</button>
+          <h3>Создать канал<small class="cc-workspace">${escapeHtml(ws.name)}</small></h3>
+          <button class="ghost modal-close-btn" aria-label="Закрыть" data-modal-close>${icon("x", { size: 18 })}</button>
         </div>
         <div class="modal-body">
           <div class="cc-field">
             <span class="cc-field-label">Тип канала</span>
-            <div class="settings-radio-group">
+            <div class="settings-radio-group cc-kind-grid">
               <label class="settings-radio">
                 <input type="radio" name="cc-kind" value="text" ${cc.kind === "text" ? "checked" : ""} />
                 <span>${icon("channel-text", { size: 14 })} Текстовый</span>
@@ -89,8 +83,8 @@ export function renderCreateChannelModal(): string {
               : `<label class="cc-field cc-field-toggle">
             <input id="create-channel-private" type="checkbox" ${cc.isPrivate ? "checked" : ""} />
             <span class="cc-field-toggle-body">
-              <span class="cc-field-label">🔒 Приватный канал</span>
-              <span class="cc-field-hint">Видят только выбранные роли + админы. Можно сменить позже в настройках канала.</span>
+              <span class="cc-field-label">Приватный канал</span>
+              <span class="cc-field-hint">Доступ только для выбранных ролей и администраторов.</span>
             </span>
           </label>
           <div class="cc-roles">${rolesBlock}</div>`
@@ -292,7 +286,7 @@ export function renderCreateForumPostModal(): string {
       <div class="modal cc-modal forum-post-modal" role="dialog">
         <div class="modal-header">
           <h3>${t("forum.newPost")} · ${escapeHtml(ch.name)}</h3>
-          <button class="ghost modal-close-btn" data-modal-close>✕</button>
+          <button class="ghost modal-close-btn" aria-label="Закрыть" data-modal-close>${icon("x", { size: 18 })}</button>
         </div>
         <div class="modal-body">
           <label class="cc-field">

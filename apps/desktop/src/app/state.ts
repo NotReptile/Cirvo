@@ -15,7 +15,6 @@ import type {
 AdminCreateState,
 AppState,
 ChannelSettingsTab,
-PresenceMode,
 ProfileStyleDraft,
 ProfileWidget,
 ScreenShareQualityKey,
@@ -64,6 +63,10 @@ const ACTION_LABELS_RU: Record<string, string> = {
   "audit.read": "Читать журнал событий",
   "member.manage_role": "Менять роли участников",
   "member.kick": "Кикать участников",
+  "voice.move_members": "Перемещать участников между голосовыми каналами",
+  "voice.mute_members": "Отключать микрофон участников на сервере",
+  "voice.deafen_members": "Отключать звук участников на сервере",
+  "voice.disconnect_members": "Отключать участников от голосовых каналов",
   "workspace.update": "Изменять воркспейс",
 };
 
@@ -147,11 +150,9 @@ export function createInitialState(): AppState {
     channelPinsChannelId: null,
     auditEntries: [],
     auditLoading: false,
-    pendingUploads: [],
-    uploadInFlight: false,
+    attachmentDrafts: new Map(),
     callSnapshot: null,
     voiceSnapshot: null,
-    voicePeek: null,
     voicePeekAll: {},
     replyingTo: null,
     mentionAutocomplete: null,
@@ -180,6 +181,12 @@ export function createInitialState(): AppState {
       tab: "settings",
       settings: null,
       settingsDraft: null,
+      bots: null,
+      botFolders: [],
+      onlineCatalogUrl: "",
+      botModelCatalog: [],
+      botsBusy: false,
+      botsError: null,
       settingsSaving: false,
       settingsError: null,
       users: [],
@@ -333,19 +340,11 @@ let updateCheckStarted = false;
 // дописал ещё букв, старый ответ выбросим.
 let searchToken = 0;
 
-// H.8.i: idle auto-detect. После 5 минут без mousemove/keydown/click
-// клиент сам переводит presence в "idle" (если юзер был "online"). На
-// первый input — возвращает в "online", но только если idle поставили
-// мы автоматически (idleAutoSet=true). Если юзер вручную выбрал idle/
-// dnd/invisible — не трогаем; auto-режим работает только в паре
-// online↔idle.
 const IDLE_THRESHOLD_MS = 5 * 60_000;
 
-const IDLE_CHECK_INTERVAL_MS = 30_000;
+const IDLE_CHECK_INTERVAL_MS = 5_000;
 
 let idleLastActivity = Date.now();
-
-let idleAutoSet = false;
 
 let idleTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -397,7 +396,7 @@ let typingPruneTimer: ReturnType<typeof setInterval> | null = null;
 // её ре-рендеры триггерятся только переключением вкладки, что и должно
 // очищать поля.
 const PRESERVED_INPUT_SELECTORS = [
-  '#send-form input[name="body"]',
+  '#send-form textarea[name="body"]',
   "#search-input",
   "#admin-user-search",
   "#dm-find-input",
@@ -410,22 +409,6 @@ const PRESERVED_INPUT_SELECTORS = [
 // ввода и drag&drop-навигация (файл, брошенный мимо дроп-зоны чата,
 // открывался самим WebView2 поверх приложения).
 let nativeGuardsInstalled = false;
-
-const PRESENCE_OPTIONS: { mode: PresenceMode; label: string; hint: string }[] =
-  [
-    { mode: "online", label: "В сети", hint: "Виден как онлайн" },
-    {
-      mode: "idle",
-      label: "Неактивен",
-      hint: "Жёлтая точка, виден как онлайн",
-    },
-    {
-      mode: "dnd",
-      label: "Не беспокоить",
-      hint: "Системные уведомления подавляются",
-    },
-    { mode: "invisible", label: "Невидимый", hint: "Другие видят тебя офлайн" },
-  ];
 
 // H.7: цвета ролей. По умолчанию подтягиваем из workspace_roles
 // (loadWsRoles при выборе ws); хардкод-палитра ниже — fallback пока
@@ -523,6 +506,10 @@ const ALL_PERMISSION_ACTIONS = [
   "audit.read",
   "member.manage_role",
   "member.kick",
+  "voice.move_members",
+  "voice.mute_members",
+  "voice.deafen_members",
+  "voice.disconnect_members",
   "message.write",
   "message.react",
   "message.attach",
@@ -800,12 +787,6 @@ export const uiContext = {
   set idleLastActivity(value: typeof idleLastActivity) {
     idleLastActivity = value;
   },
-  get idleAutoSet() {
-    return idleAutoSet;
-  },
-  set idleAutoSet(value: typeof idleAutoSet) {
-    idleAutoSet = value;
-  },
   get idleTimer() {
     return idleTimer;
   },
@@ -874,9 +855,6 @@ export const uiContext = {
   },
   set nativeGuardsInstalled(value: typeof nativeGuardsInstalled) {
     nativeGuardsInstalled = value;
-  },
-  get PRESENCE_OPTIONS() {
-    return PRESENCE_OPTIONS;
   },
   get ROLE_COLORS_FALLBACK() {
     return ROLE_COLORS_FALLBACK;

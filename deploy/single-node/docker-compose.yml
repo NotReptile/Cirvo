@@ -86,6 +86,8 @@ services:
     environment:
       <<: *go-service-env
       CIRVO_HTTP_ADDRESS: ":8080"
+      CIRVO_ASSISTANT_API_KEY: ${CIRVO_ASSISTANT_API_KEY:-}
+      CIRVO_ASSISTANT_OLLAMA_URL: ${CIRVO_ASSISTANT_OLLAMA_URL:-}
       # Bootstrap первого админа — применяется один раз при пустой БД.
       CIRVO_BOOTSTRAP_EMAIL: ${CIRVO_BOOTSTRAP_EMAIL:-}
       CIRVO_BOOTSTRAP_USERNAME: ${CIRVO_BOOTSTRAP_USERNAME:-}
@@ -149,6 +151,11 @@ services:
   coturn:
     image: coturn/coturn:4.6
     restart: unless-stopped
+    environment:
+      TURN_REALM: ${CIRVO_DOMAIN:-localhost}
+      ICE_TURN_SHARED_SECRET: ${ICE_TURN_SHARED_SECRET:-}
+      ICE_TURN_USERNAME: ${ICE_TURN_USERNAME:-}
+      ICE_TURN_CREDENTIAL: ${ICE_TURN_CREDENTIAL:-}
     ports:
       - "3478:3478"
       - "3478:3478/udp"
@@ -156,18 +163,19 @@ services:
     entrypoint: ["/bin/sh", "-c"]
     command:
       - >
-        EXTIP=$$(getent hosts ${CIRVO_DOMAIN:-localhost} | awk '{print $$1}');
-        echo "coturn external-ip=$$EXTIP realm=${CIRVO_DOMAIN:-localhost}";
-        if [ -n "${ICE_TURN_SHARED_SECRET:-}" ]; then
-          AUTH="--use-auth-secret --static-auth-secret=${ICE_TURN_SHARED_SECRET}";
+        EXTIP=$$(getent hosts "$$TURN_REALM" | awk 'NR==1 {print $$1}');
+        if [ -n "$$ICE_TURN_SHARED_SECRET" ] && [ "$$ICE_TURN_SHARED_SECRET" != replace-with-random-turn-secret ]; then
+          set -- --use-auth-secret "--static-auth-secret=$$ICE_TURN_SHARED_SECRET";
+        elif [ -z "$$ICE_TURN_SHARED_SECRET" ] && [ -n "$$ICE_TURN_USERNAME" ] && [ -n "$$ICE_TURN_CREDENTIAL" ]; then
+          set -- --lt-cred-mech "--user=$$ICE_TURN_USERNAME:$$ICE_TURN_CREDENTIAL";
         else
-          AUTH="--lt-cred-mech --user=${ICE_TURN_USERNAME:-rucord}:${ICE_TURN_CREDENTIAL:-rucord}";
+          echo 'Configure a unique TURN secret or explicit TURN credentials' >&2; exit 1;
         fi;
         exec turnserver -n --no-cli --no-tls --no-dtls
         --listening-port=3478
         --min-port=49160 --max-port=49200
-        --realm=${CIRVO_DOMAIN:-localhost}
-        $$AUTH
+        "--realm=$$TURN_REALM"
+        "$$@"
         $${EXTIP:+--external-ip=$$EXTIP}
         --log-file=stdout --simple-log
 

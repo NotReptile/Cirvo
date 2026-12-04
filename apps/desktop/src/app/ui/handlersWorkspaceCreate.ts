@@ -1,9 +1,9 @@
-import { confirmDialog, promptDialog } from "../dialogs";
+import { promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import type { ChannelCategory, Workspace } from "../types";
+import type { Workspace } from "../types";
 import { attachCreateChannelHandlers } from "./channelCreate";
 import { createCategoryFlow, isArchiveCollapsed } from "./channelView";
 import { setTransientStatus } from "./helpers";
@@ -19,6 +19,8 @@ import {
   openCreateChannelModal,
 } from "./workspaceSettings";
 
+const workspaceSlugPattern = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
+
 export function attachWorkspaceCreateRegion(): void {
   uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-rail-create")
     ? bindEvent(
@@ -32,12 +34,19 @@ export function attachWorkspaceCreateRegion(): void {
           });
           const name = raw?.trim();
           if (!name) return;
-          const slug = slugify(name);
-          if (slug.length < 3) {
-            uiContext.state.status =
-              "Имя должно содержать минимум 3 буквы/цифры для генерации адреса.";
-            render();
-            return;
+          let slug = slugify(name);
+          if (!workspaceSlugPattern.test(slug)) {
+            const address = await promptDialog({
+              title: "Адрес воркспейса",
+              label: `Адрес для «${name}»`,
+              initial: slug,
+              placeholder: "my-community",
+              validate: (value) => workspaceSlugPattern.test(value.trim())
+                ? null
+                : "От 3 до 64 латинских букв в нижнем регистре, цифр и дефисов. Дефис не может стоять в начале или конце.",
+            });
+            if (address === null) return;
+            slug = address.trim();
           }
           try {
             const ws = await uiContext.httpClient.post<Workspace>(
@@ -177,87 +186,19 @@ export function attachWorkspaceCreateRegion(): void {
     },
     "delegate-478161",
   );
-  // Click-outside закрывает dropdown.
-  if (uiContext.state.workspaceMenuOpen) {
-    const onOutside = (ev: MouseEvent): void => {
+  bindEvent(
+    document,
+    "click",
+    (ev) => {
+      if (!uiContext.state.workspaceMenuOpen) return;
       const target = ev.target as HTMLElement | null;
       if (target?.closest(".ws-menu") || target?.closest("#open-ws-menu"))
         return;
       uiContext.state.workspaceMenuOpen = false;
-      document.removeEventListener("click", onOutside, true);
       render();
-    };
-    setTimeout(
-      () => bindEvent(document, "click", onOutside, "bind-478332", true),
-      0,
-    );
-  }
-
-  // J.5: ⚙ управления категорией — выпадающее меню «Переименовать / Удалить».
-  delegate<HTMLButtonElement, "click">(
-    uiContext.rootEl,
-    ".ch-category-settings",
-    "click",
-    async (e, btn) => {
-      e.stopPropagation();
-      const catId = btn.dataset.categoryId;
-      if (!catId) return;
-      const cat = uiContext.state.categories.find((c) => c.id === catId);
-      if (!cat) return;
-      const ok = await confirmDialog({
-        title: `Категория «${cat.name}»`,
-        body: "Что сделать?",
-        confirmLabel: "Переименовать",
-        cancelLabel: "Удалить",
-      });
-      if (ok) {
-        // Переименовать
-        const raw = await promptDialog({
-          title: "Переименовать категорию",
-          label: "Название",
-          initial: cat.name,
-        });
-        const name = raw?.trim();
-        if (!name || name === cat.name) return;
-        try {
-          const updated = await uiContext.httpClient.patch<ChannelCategory>(
-            `/api/v1/categories/${cat.id}`,
-            { name },
-          );
-          uiContext.state.categories = uiContext.state.categories.map((c) =>
-            c.id === updated.id ? updated : c,
-          );
-          render();
-        } catch (err) {
-          uiContext.state.status = describeError(err);
-          render();
-        }
-      } else {
-        // Удалить — typed-confirm на имя категории.
-        const confirmed = await confirmDialog({
-          title: "Удалить категорию",
-          body: `Категория «${cat.name}» исчезнет, каналы переедут в «Без категории».`,
-          confirmText: cat.name,
-          confirmLabel: "Удалить",
-          danger: true,
-        });
-        if (!confirmed) return;
-        try {
-          await uiContext.httpClient.del(`/api/v1/categories/${cat.id}`);
-          uiContext.state.categories = uiContext.state.categories.filter(
-            (c) => c.id !== cat.id,
-          );
-          uiContext.state.channels = uiContext.state.channels.map((ch) =>
-            ch.categoryId === cat.id ? { ...ch, categoryId: null } : ch,
-          );
-          render();
-        } catch (err) {
-          uiContext.state.status = describeError(err);
-          render();
-        }
-      }
     },
-    "delegate-479519",
+    "bind-478332",
+    true,
   );
 
   // J.6: toggle свёрнутости категории.

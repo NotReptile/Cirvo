@@ -3,10 +3,12 @@ import { getLocale } from "./i18n";
 // Keep the form inputs and their existing change handlers; render Cirvo controls
 // in the top layer so scrollable settings cannot clip the picker.
 let activePicker: HTMLDivElement | null = null;
+let activeTrigger: HTMLButtonElement | null = null;
 
 function closePicker(): void {
   activePicker?.remove();
   activePicker = null;
+  activeTrigger = null;
 }
 
 function labelFor(input: HTMLInputElement): string {
@@ -23,10 +25,8 @@ function pickerFor(trigger: HTMLButtonElement): HTMLDivElement {
   picker.setAttribute("aria-label", trigger.getAttribute("aria-label") || "");
   document.body.appendChild(picker);
   activePicker = picker;
+  activeTrigger = trigger;
   picker.showPopover();
-  const rect = trigger.getBoundingClientRect();
-  picker.style.left = `${Math.max(8, Math.min(rect.left, innerWidth - 292))}px`;
-  picker.style.top = `${Math.max(8, Math.min(rect.bottom + 6, innerHeight - 340))}px`;
   picker.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.preventDefault(); event.stopPropagation(); closePicker(); trigger.focus();
@@ -36,6 +36,16 @@ function pickerFor(trigger: HTMLButtonElement): HTMLDivElement {
     if ((event as ToggleEvent).newState === "closed" && activePicker === picker && picker.isConnected) closePicker();
   });
   return picker;
+}
+
+function positionPicker(picker: HTMLElement, trigger: HTMLElement): void {
+  const anchor = trigger.getBoundingClientRect();
+  const { width, height } = picker.getBoundingClientRect();
+  const below = anchor.bottom + 6;
+  const above = anchor.top - height - 6;
+  const top = below + height > innerHeight - 8 && above >= 8 ? above : below;
+  picker.style.left = `${Math.max(8, Math.min(anchor.left, innerWidth - width - 8))}px`;
+  picker.style.top = `${Math.max(8, Math.min(top, innerHeight - height - 8))}px`;
 }
 
 function setValue(input: HTMLInputElement, value: string, trigger: HTMLButtonElement): void {
@@ -52,12 +62,65 @@ function syncTrigger(input: HTMLInputElement, trigger: HTMLButtonElement): void 
     trigger.textContent = input.value.toUpperCase();
     trigger.style.setProperty("--control-color", input.value);
   } else {
-    trigger.textContent = input.value || (getLocale() === "ru" ? "Выбрать дату" : "Choose date");
+    trigger.textContent = input.value || input.dataset.emptyLabel || (getLocale() === "ru" ? "Выбрать дату" : "Choose date");
   }
 }
 
+interface HsvColor {
+  hue: number;
+  saturation: number;
+  value: number;
+}
+
+function hexToHsv(hex: string): HsvColor {
+  const [red, green, blue] = [1, 3, 5].map(offset => parseInt(hex.slice(offset, offset + 2), 16) / 255);
+  const max = Math.max(red, green, blue);
+  const delta = max - Math.min(red, green, blue);
+  let hue = 0;
+  if (delta > 0) {
+    if (max === red) hue = (green - blue) / delta;
+    else if (max === green) hue = (blue - red) / delta + 2;
+    else hue = (red - green) / delta + 4;
+  }
+  return { hue: (hue * 60 + 360) % 360, saturation: max ? delta / max : 0, value: max };
+}
+
+function hsvToHex({ hue, saturation, value }: HsvColor): string {
+  const channel = (offset: number) => {
+    const position = (offset + hue / 60) % 6;
+    const factor = Math.max(0, Math.min(position, 4 - position, 1));
+    return Math.round(255 * value * (1 - saturation * factor)).toString(16).padStart(2, "0");
+  };
+  return "#" + [5, 3, 1].map(channel).join("");
+}
+
+const clampUnit = (value: number): number => Math.min(1, Math.max(0, value));
+
 function openColor(input: HTMLInputElement, trigger: HTMLButtonElement): void {
   const picker = pickerFor(trigger);
+  picker.classList.add("cirvo-color-picker");
+  const ru = getLocale() === "ru";
+  let color = hexToHsv(input.value);
+
+  const plane = document.createElement("button");
+  plane.type = "button";
+  plane.className = "cirvo-color-plane";
+  plane.setAttribute("aria-label", ru
+    ? "Насыщенность и яркость. Для выбора используйте стрелки"
+    : "Saturation and brightness. Use the arrow keys to select");
+  const point = document.createElement("span");
+  point.setAttribute("aria-hidden", "true");
+  plane.appendChild(point);
+
+  const hueLabel = document.createElement("label");
+  hueLabel.className = "cirvo-color-hue";
+  hueLabel.textContent = ru ? "Оттенок" : "Hue";
+  const hue = document.createElement("input");
+  hue.type = "range";
+  hue.min = "0";
+  hue.max = "359";
+  hueLabel.appendChild(hue);
+
   const palette = document.createElement("div");
   palette.className = "cirvo-color-palette";
   for (const color of ["#5865f2", "#3ba55c", "#faa61a", "#ed4245", "#eb459e", "#9b59b6", "#1abc9c", "#ffffff", "#80848e", "#111214"]) {
@@ -69,7 +132,10 @@ function openColor(input: HTMLInputElement, trigger: HTMLButtonElement): void {
     palette.appendChild(button);
   }
   const label = document.createElement("label");
-  label.textContent = getLocale() === "ru" ? "Цвет HEX" : "HEX color";
+  label.className = "cirvo-color-hex";
+  const hexLabel = document.createElement("span");
+  hexLabel.textContent = "HEX";
+  label.appendChild(hexLabel);
   const hex = document.createElement("input");
   hex.type = "text";
   hex.value = input.value;
@@ -78,17 +144,73 @@ function openColor(input: HTMLInputElement, trigger: HTMLButtonElement): void {
   hex.required = true;
   hex.spellcheck = false;
   label.appendChild(hex);
+  const swatch = document.createElement("span");
+  swatch.className = "cirvo-color-swatch";
+  swatch.setAttribute("aria-hidden", "true");
+  label.appendChild(swatch);
   const apply = document.createElement("button");
   apply.type = "button";
-  apply.textContent = getLocale() === "ru" ? "Применить" : "Apply";
+  apply.className = "cirvo-color-apply";
+  apply.textContent = ru ? "Применить" : "Apply";
+
+  const paint = (value: string): void => {
+    plane.style.setProperty("--plane-hue", `hsl(${color.hue}, 100%, 50%)`);
+    point.style.left = `${color.saturation * 100}%`;
+    point.style.top = `${(1 - color.value) * 100}%`;
+    hue.value = String(Math.min(359, Math.round(color.hue)));
+    swatch.style.backgroundColor = value;
+  };
+  const updateFromPlane = (event: PointerEvent): void => {
+    const rect = plane.getBoundingClientRect();
+    color.saturation = clampUnit((event.clientX - rect.left) / rect.width);
+    color.value = clampUnit(1 - (event.clientY - rect.top) / rect.height);
+    hex.value = hsvToHex(color);
+    paint(hex.value);
+  };
+  plane.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    plane.setPointerCapture(event.pointerId);
+    updateFromPlane(event);
+  });
+  plane.addEventListener("pointermove", (event) => {
+    if (plane.hasPointerCapture(event.pointerId)) updateFromPlane(event);
+  });
+  plane.addEventListener("keydown", (event) => {
+    const step = event.shiftKey ? 0.1 : 0.02;
+    switch (event.key) {
+      case "ArrowLeft": color.saturation = clampUnit(color.saturation - step); break;
+      case "ArrowRight": color.saturation = clampUnit(color.saturation + step); break;
+      case "ArrowDown": color.value = clampUnit(color.value - step); break;
+      case "ArrowUp": color.value = clampUnit(color.value + step); break;
+      default: return;
+    }
+    event.preventDefault();
+    hex.value = hsvToHex(color);
+    paint(hex.value);
+  });
+  hue.addEventListener("input", () => {
+    color.hue = Number(hue.value);
+    hex.value = hsvToHex(color);
+    paint(hex.value);
+  });
+  hex.addEventListener("input", () => {
+    if (!hex.validity.valid) return;
+    color = hexToHsv(hex.value);
+    paint(hex.value);
+  });
   const submit = () => {
     if (!hex.reportValidity()) return;
     setValue(input, hex.value, trigger); closePicker(); trigger.focus();
   };
-  apply.addEventListener("click", submit);
-  hex.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); submit(); } });
-  picker.append(palette, label, apply);
-  hex.focus();
+  const fields = document.createElement("form");
+  fields.className = "cirvo-color-fields";
+  apply.type = "submit";
+  fields.addEventListener("submit", (event) => { event.preventDefault(); submit(); });
+  fields.append(label, apply);
+  picker.append(plane, hueLabel, palette, fields);
+  paint(input.value);
+  positionPicker(picker, trigger);
+  hex.focus({ preventScroll: true });
 }
 
 function dateKey(year: number, month: number, day: number): string {
@@ -144,6 +266,7 @@ function openDate(input: HTMLInputElement, trigger: HTMLButtonElement): void {
     picker.append(header, grid, clear);
   };
   draw();
+  positionPicker(picker, trigger);
   picker.querySelector<HTMLButtonElement>(`[aria-label="${input.value}"]`)?.focus();
   if (!picker.contains(document.activeElement)) picker.querySelector<HTMLButtonElement>("button")?.focus();
 }
@@ -170,4 +293,18 @@ export function polishInputControls(root: ParentNode): void {
 }
 
 window.addEventListener("resize", closePicker);
-document.addEventListener("scroll", closePicker, true);
+document.addEventListener("scroll", event => {
+  const picker = activePicker;
+  const trigger = activeTrigger;
+  const target = event.target;
+  if (!picker || !trigger || !(target instanceof Node) ||
+      picker.contains(target) || !target.contains(trigger)) return;
+  const anchor = trigger.getBoundingClientRect();
+  const clip = target instanceof HTMLElement ? target.getBoundingClientRect() : null;
+  if (anchor.bottom < Math.max(0, clip?.top ?? 0) ||
+      anchor.top > Math.min(innerHeight, clip?.bottom ?? innerHeight)) {
+    closePicker();
+    return;
+  }
+  positionPicker(picker, trigger);
+}, true);

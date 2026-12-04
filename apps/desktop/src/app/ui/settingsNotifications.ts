@@ -2,11 +2,12 @@ import { bindEvent } from "../dom";
 
 import { t } from "../i18n";
 
-import type { NotificationSoundKind } from "../notificationSettings";
+import type { NotificationSoundKind, Ringtone } from "../notificationSettings";
 
 import {
   getNotificationSettings,
   playNotificationSound,
+  previewRingtone,
   SOUND_LABELS,
   updateNotificationSettings,
 } from "../notificationSettings";
@@ -86,9 +87,16 @@ export function renderSettingsNotificationsTab(): string {
         </select>
         <button id="notif-sound-test" class="primary">${t("nt.sound.test")}</button>
       </div>
-      <small class="settings-hint">
-        ${t("nt.sound.hint")}
-      </small>
+    </div>
+    <div class="settings-section">
+      <h3>${t("nt.ring.title")}</h3>
+      <label class="settings-check"><input type="checkbox" id="notif-ring" ${s.ringtoneEnabled ? "checked" : ""}><span>${t("nt.ring.toggle")}</span></label>
+      <div class="settings-row notification-audio-row">
+        <select id="notif-ring-kind" class="settings-select" aria-label="${t("nt.ring.title")}">
+          ${(["double","soft"] as const).map(k => `<option value="${k}" ${k === s.ringtone ? "selected" : ""}>${t("nt.ring."+k)}</option>`).join("")}
+        </select>
+        <button id="notif-ring-test" class="primary">${t("nt.sound.test")}</button>
+      </div>
     </div>
 
     <div class="settings-section">
@@ -110,6 +118,16 @@ export function attachSettingsNotificationsHandlers(): void {
     uiContext.state.settings.tab !== "notifications"
   )
     return;
+  bindEvent(uiContext.rootEl.querySelector<HTMLInputElement>("#notif-ring"), "change", e => {
+    updateNotificationSettings({ringtoneEnabled:(e.currentTarget as HTMLInputElement).checked});
+    render();
+  }, "notif-ring");
+  bindEvent(uiContext.rootEl.querySelector<HTMLSelectElement>("#notif-ring-kind"), "change", e => {
+    const ringtone = (e.currentTarget as HTMLSelectElement).value as Ringtone;
+    updateNotificationSettings({ringtone});
+    previewRingtone(ringtone);
+  }, "notif-ring-kind");
+  bindEvent(uiContext.rootEl.querySelector("#notif-ring-test"), "click", () => previewRingtone(getNotificationSettings().ringtone), "notif-ring-test");
   uiContext.rootEl.querySelector<HTMLInputElement>("#notif-desktop")
     ? bindEvent(
         uiContext.rootEl.querySelector<HTMLInputElement>("#notif-desktop"),

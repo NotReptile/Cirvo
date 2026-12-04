@@ -75,12 +75,20 @@ async function loadSegmenter(): Promise<ImageSegmenterT> {
         wasmLoaderPath: wasmJsUrl.default,
         wasmBinaryPath: wasmBinUrl.default
       };
-      return ImageSegmenter.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: modelUrl.default, delegate: "GPU" },
-        runningMode: "VIDEO",
+      const options = {
+        runningMode: "VIDEO" as const,
         outputCategoryMask: false,
         outputConfidenceMasks: true
-      });
+      };
+      try {
+        return await ImageSegmenter.createFromOptions(fileset, {
+          ...options, baseOptions: { modelAssetPath: modelUrl.default, delegate: "GPU" }
+        });
+      } catch {
+        return ImageSegmenter.createFromOptions(fileset, {
+          ...options, baseOptions: { modelAssetPath: modelUrl.default, delegate: "CPU" }
+        });
+      }
     })();
     // Ошибку не кэшируем — следующее включение камеры попробует заново.
     segmenterPromise.catch(() => {
@@ -90,8 +98,7 @@ async function loadSegmenter(): Promise<ImageSegmenterT> {
   return segmenterPromise;
 }
 
-export async function wrapCameraTrack(raw: MediaStreamTrack): Promise<CameraPipeline> {
-  const effect = getVoiceSettings().cameraEffect;
+export async function wrapCameraTrack(raw: MediaStreamTrack, effect = getVoiceSettings().cameraEffect): Promise<CameraPipeline> {
   if (effect === "none") {
     return passthrough(raw);
   }
@@ -155,7 +162,6 @@ export async function wrapCameraTrack(raw: MediaStreamTrack): Promise<CameraPipe
           px[i * 4 + 3] = (conf[i] * 255) | 0;
         }
         maskCtx.putImageData(maskImage, 0, 0);
-        result.close();
 
         // 1) маска со сглаженными краями заменяет содержимое канваса;
         outCtx.globalCompositeOperation = "copy";
@@ -172,6 +178,7 @@ export async function wrapCameraTrack(raw: MediaStreamTrack): Promise<CameraPipe
         outCtx.filter = "none";
         outCtx.globalCompositeOperation = "source-over";
       }
+      result.close();
       scheduleNext();
     };
 

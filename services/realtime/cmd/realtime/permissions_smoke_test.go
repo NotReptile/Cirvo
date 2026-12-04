@@ -11,12 +11,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
 	"github.com/NotReptile/Cirvo/libs/shared-go/realtimebus"
 	"github.com/NotReptile/Cirvo/services/realtime/internal/eventjournal"
 	"github.com/NotReptile/Cirvo/services/realtime/internal/hub"
 	"github.com/NotReptile/Cirvo/services/realtime/internal/modules/typing"
+	"github.com/google/uuid"
 )
 
 func TestChannelPermissionsFilterLiveReplayAndTyping(t *testing.T) {
@@ -73,6 +73,20 @@ func TestChannelPermissionsFilterLiveReplayAndTyping(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := eventjournal.New(db)
+	t.Run("private_workspace_event_audience", func(t *testing.T) {
+		var directSeq int64
+		err := db.QueryRow(ctx, `insert into realtime_events(event_id,event_type,workspace_id,user_id,payload)
+		values($1,'voice.moderation_updated',$2,$3,'{}') returning seq`, uuid.New(), ws, member).Scan(&directSeq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for user, want := range map[uuid.UUID]int{owner: 0, member: 1} {
+			replay, err := journal.Replay(ctx, user, []uuid.UUID{ws}, directSeq-1, directSeq)
+			if err != nil || len(replay) != want {
+				t.Fatalf("private replay count %d want %d: %v", len(replay), want, err)
+			}
+		}
+	})
 	legacyNotification := realtimebus.Envelope{Event: "notification.created", UserID: member.String(),
 		Payload: json.RawMessage(`{"kind":"mention","payload":{"channelId":"` + channel.String() + `","snippet":"private QA"}}`)}
 	var legacySeq int64

@@ -107,6 +107,20 @@ Windows-сборка.
 
 ## Локальная сборка
 
+При сборке на личном компьютере Rust может включить в приложение абсолютный
+путь к исходникам зависимостей. Чтобы скрыть имя пользователя и расположение
+репозитория, из корня проекта перед сборкой добавьте к флагам Cargo два параметра.
+
+```powershell
+$profileDir = [Environment]::GetFolderPath('UserProfile')
+$repoDir = (Get-Location).Path
+$pathFlags = @("--remap-path-prefix=$profileDir=build-user", "--remap-path-prefix=$repoDir=source")
+$env:CARGO_ENCODED_RUSTFLAGS = (@($env:CARGO_ENCODED_RUSTFLAGS) + $pathFlags | Where-Object { $_ }) -join [char]31
+```
+
+Для распространяемой сборки используйте чистый `CARGO_TARGET_DIR`. Упаковщик
+MSI может включить оставшиеся в `target/release` DLL от предыдущего продукта.
+
 Требования: Rust stable, MSVC Build Tools, Node.js 20.19+ (или 22.12+).
 `createUpdaterArtifacts: true` требует приватный ключ и при локальном
 `npm run tauri build`:

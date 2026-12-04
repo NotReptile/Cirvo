@@ -65,7 +65,7 @@ func main() {
 
 	if err := bootstrap.Run(rootCtx, db, logger, bootstrap.LoadFromEnv()); err != nil {
 		logger.Error("bootstrap admin failed", "error", err)
-		return
+		os.Exit(1)
 	}
 
 	limiter := ratelimit.New(redisClient.Client)
@@ -84,6 +84,7 @@ func main() {
 	}
 
 	server := app.NewServer(cfg.ServiceName, version, container)
+	go server.RunVoiceLeaseSweep(rootCtx)
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddress,
 		Handler:           server.Handler(),

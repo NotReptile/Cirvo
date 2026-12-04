@@ -13,11 +13,11 @@ import {
   isAvailable as isTauriCaptureAvailable,
   listSources,
   startCapture,
+  stopCapture,
   type ScreenSource
 } from "./tauriScreenCapture";
 import {
   DEFAULT_SCREEN_SHARE_OPTIONS,
-  shouldUseNativeCapture,
   type ScreenShareOptions
 } from "./screenShareTuning";
 import {
@@ -34,12 +34,13 @@ export interface ScreenShareQuality {
 
 interface AcquireResult {
   stream: MediaStream;
+  audioNotice?: string;
   // true если стрим пришёл из Tauri-pipeline (нужно явно stopCapture'нуть
   // при выключении screen-share); false если из getDisplayMedia (стрим
   // останавливается через track.stop() как раньше).
   fromTauri: boolean;
   // K.5(c): true если в stream добавлен audio-track системного звука
-  // (cpal+WASAPI). При выключении нужно вызвать stopScreenAudio().
+  // (WASAPI process loopback). При выключении нужно вызвать stopScreenAudio().
   hasSystemAudio: boolean;
 }
 
@@ -48,63 +49,38 @@ interface PickerChoice {
   includeAudio: boolean;
 }
 
-// Собственный захват Tauri отдаёт JPEG-кадры через IPC: на 1080p он
-// упирается в кодирование JPEG и копирование, реальные ~15–25 FPS и лишние
-// 100+ мс задержки, поэтому для 60 FPS и разрешений выше 1080p в режиме
-// «авто» используем нативный getDisplayMedia (аппаратный захват WebView2).
-// Если нативный путь не поддержан рантаймом, откатываемся на захват Tauri.
+// The Cirvo picker provides its own capture indication. Browser capture keeps its system controls.
 export async function acquireScreenShareStream(
   quality?: ScreenShareQuality,
   options: ScreenShareOptions = DEFAULT_SCREEN_SHARE_OPTIONS
 ): Promise<AcquireResult> {
-  if (!(await isTauriCaptureAvailable())) return acquireDisplayMedia(quality);
-  if (shouldUseNativeCapture(options.capture, quality)) {
-    const startedAt = performance.now();
-    try {
-      const result = await acquireDisplayMedia(quality);
-      if (!result.hasSystemAudio && (await isScreenAudioAvailable())) {
-        try {
-          result.stream.addTrack(await startScreenAudio());
-          return { ...result, hasSystemAudio: true };
-        } catch (err) {
-          console.warn("[screen-share] system audio failed, продолжаем без него", err);
-        }
-      }
-      return result;
-    } catch (err) {
-      if (options.capture === "native" || !isCaptureUnsupported(err, performance.now() - startedAt)) {
-        throw err;
-      }
-      console.warn("[screen-share] getDisplayMedia unavailable, fallback to Tauri capture", err);
-    }
+  const desktop = await isTauriCaptureAvailable();
+  if (!desktop || options.capture === "native") {
+    return acquireDisplayMedia(quality, desktop && await isScreenAudioAvailable());
   }
-  return acquireTauriCapture(quality);
+  return acquireTauriCapture(quality, options.capture === "auto");
 }
 
-// Ошибка «захват не поддержан», а не «пользователь отказался»: человек не
-// успеет закрыть системный выбор источника быстрее ~400 мс, поэтому
-// мгновенный NotAllowedError означает, что рантайм вообще не даёт захват.
-function isCaptureUnsupported(err: unknown, elapsedMs: number): boolean {
-  const name = err instanceof DOMException || err instanceof Error ? err.name : "";
-  if (name === "NotSupportedError" || name === "TypeError" || name === "NotFoundError") return true;
-  return name === "NotAllowedError" && elapsedMs < 400;
+export function isScreenShareCancelled(err: unknown): boolean {
+  return err instanceof Error && ["AbortError", "NotAllowedError"].includes(err.name);
 }
 
-async function acquireTauriCapture(quality?: ScreenShareQuality): Promise<AcquireResult> {
+async function acquireTauriCapture(quality: ScreenShareQuality | undefined, allowFallback: boolean): Promise<AcquireResult> {
   let sources: ScreenSource[];
   try {
     sources = await listSources();
   } catch (err) {
-    console.warn("[screen-share] Tauri listSources failed, fallback to getDisplayMedia", err);
-    return acquireDisplayMedia(quality);
+    if (!allowFallback) throw err;
+    return acquireDisplayMedia(quality, await isScreenAudioAvailable());
   }
   if (sources.length === 0) {
-    return acquireDisplayMedia(quality);
+    if (!allowFallback) throw new DOMException("Нет доступных источников", "NotFoundError");
+    return acquireDisplayMedia(quality, await isScreenAudioAvailable());
   }
   const audioAvailable = await isScreenAudioAvailable();
   const picked = await showPicker(sources, audioAvailable);
   if (!picked) {
-    throw new Error("screen share cancelled");
+    throw new DOMException("Выбор источника отменён", "AbortError");
   }
   // K.5(a): quality preset → fps + JPEG quality. Resolution = native размер
   // источника (в sender'е он приводится к пресету через scaleResolutionDownBy),
@@ -117,22 +93,30 @@ async function acquireTauriCapture(quality?: ScreenShareQuality): Promise<Acquir
   const jpegQuality = quality ? presetToJpegQuality(quality.height) : 65;
   const stream = await startCapture(picked.source.id, fps, jpegQuality);
   let hasSystemAudio = false;
+  let audioNotice: string | undefined;
   if (picked.includeAudio) {
     try {
-      const audioTrack = await startScreenAudio();
+      const audioTrack = await startScreenAudio(picked.source.id, picked.source.pid);
       stream.addTrack(audioTrack);
       hasSystemAudio = true;
     } catch (err) {
       console.warn("[screen-share] system audio failed, продолжаем без него", err);
+      audioNotice = "Демонстрация идёт без звука. Для этого источника Windows не предоставила изолированный звук.";
     }
   }
-  return { stream, fromTauri: true, hasSystemAudio };
+  const video = stream.getVideoTracks()[0];
+  if (!video || video.readyState === "ended") {
+    if (video) releaseScreenShare(video, stream.getAudioTracks()[0] ?? null);
+    for (const track of stream.getTracks()) track.stop();
+    throw new Error("Выбранный источник закрыт");
+  }
+  return { stream, fromTauri: true, hasSystemAudio, audioNotice };
 }
 
-// K.5(c): caller обязан звать это в свой stopScreenShare-flow если
-// hasSystemAudio был true — иначе capture-thread+cpal-stream остаются жить.
-export async function releaseScreenAudio(): Promise<void> {
-  await stopScreenAudio();
+// Останавливаем именно ресурсы этой демонстрации, включая нативный захват.
+export function releaseScreenShare(video: MediaStreamTrack | null, audio: MediaStreamTrack | null): void {
+  if (video) stopCapture(video);
+  if (audio) void stopScreenAudio(audio);
 }
 
 function presetToJpegQuality(height: number): number {
@@ -142,7 +126,7 @@ function presetToJpegQuality(height: number): number {
   return 80;
 }
 
-async function acquireDisplayMedia(quality?: ScreenShareQuality): Promise<AcquireResult> {
+async function acquireDisplayMedia(quality?: ScreenShareQuality, isolatedAudio = false): Promise<AcquireResult> {
   // frameRate: ideal просит нужный FPS, max не даёт драйверу захвата
   // выдавать лишнее (на 144 Гц мониторе иначе кодер получал бы 144 кадра/с).
   // cursor: курсор рисуется в кадре, а не отдельным слоем.
@@ -154,12 +138,31 @@ async function acquireDisplayMedia(quality?: ScreenShareQuality): Promise<Acquir
         cursor: "always"
       }
     : {};
-  const stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints });
-  // getDisplayMedia может сам предоставить audio-track если юзер выбрал
-  // «Включить системный звук» в браузерной плашке — детектим по наличию
-  // audio-track'а в stream.
-  const hasSystemAudio = stream.getAudioTracks().length > 0;
-  return { stream, fromTauri: false, hasSystemAudio };
+  const options = { video: videoConstraints, audio: isolatedAudio, systemAudio: "include",
+    windowAudio: "exclude", surfaceSwitching: "exclude" } as DisplayMediaStreamOptions;
+  const stream = await navigator.mediaDevices.getDisplayMedia(options);
+  // Отметка в системном диалоге разрешает звук, но его дорожка может
+  // содержать собеседников. Её нельзя отправлять даже при сбое WASAPI.
+  const deviceTracks = stream.getAudioTracks();
+  for (const track of deviceTracks) {
+    stream.removeTrack(track);
+    track.stop();
+  }
+  const monitor = stream.getVideoTracks()[0]?.getSettings().displaySurface === "monitor";
+  if (isolatedAudio && monitor && deviceTracks.length) {
+    try {
+      stream.addTrack(await startScreenAudio("monitor"));
+      return { stream, fromTauri: false, hasSystemAudio: true };
+    } catch (err) {
+      console.warn("[screen-share] isolated monitor audio unavailable", err);
+    }
+  }
+  const audioNotice = isolatedAudio && !monitor
+    ? "Демонстрация идёт без звука. Для звука отдельного окна выбери совместимый захват в настройках голоса."
+    : isolatedAudio && deviceTracks.length
+      ? "Демонстрация идёт без звука. Windows не предоставила изолированный звук экрана."
+      : undefined;
+  return { stream, fromTauri: false, hasSystemAudio: false, audioNotice };
 }
 
 function escapeHtml(s: string): string {
@@ -175,9 +178,11 @@ type Tab = "screen" | "window";
 
 function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<PickerChoice | null> {
   return new Promise((resolve) => {
-    let tab: Tab = "screen";
-    let selectedId: string | null = sources.find((s) => s.kind === "screen")?.id ?? sources[0]?.id ?? null;
+    const firstSource = sources.find((s) => s.kind === "screen") ?? sources[0];
+    let tab: Tab = firstSource?.kind ?? "screen";
+    let selectedId: string | null = firstSource?.id ?? null;
     let includeAudio = audioAvailable; // по умолчанию включено если доступно
+    const previousFocus = document.activeElement;
 
     const host = document.createElement("div");
     host.className = "ssp-backdrop";
@@ -199,6 +204,8 @@ function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<P
       setTimeout(() => {
         host.remove();
         document.removeEventListener("keydown", onKey, true);
+        if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
+          previousFocus.focus();
         resolve(v);
       }, 120);
     };
@@ -206,13 +213,33 @@ function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<P
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === "Escape") {
         e.preventDefault();
+        e.stopPropagation();
         finishPick(null);
-      } else if (e.key === "Enter" && selectedId) {
+        return;
+      }
+      if (e.key === "Tab") {
+        const controls = card.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)");
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        const focused = document.activeElement;
+        if (
+          focused === card || !card.contains(focused) ||
+          (e.shiftKey ? focused === first : focused === last)
+        ) {
+          e.preventDefault();
+          (e.shiftKey ? last : first)?.focus();
+        }
+        return;
+      }
+      if (e.key !== "Enter") return;
+      if (e.target === card) {
         e.preventDefault();
         finishPick(selectedId);
+      } else if (e.target instanceof HTMLButtonElement && grid.contains(e.target)) {
+        e.preventDefault();
+        finishPick(e.target.dataset.sourceId ?? null);
       }
     };
-    document.addEventListener("keydown", onKey, true);
 
     const renderGrid = (): string => {
       const visible = sources.filter((s) => s.kind === tab);
@@ -222,7 +249,7 @@ function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<P
       return visible
         .map(
           (s) => `
-            <button class="ssp-source ${selectedId === s.id ? "selected" : ""}" data-source-id="${escapeHtml(s.id)}">
+            <button type="button" class="ssp-source" data-source-id="${escapeHtml(s.id)}">
               <div class="ssp-thumb">
                 <img src="data:image/jpeg;base64,${s.thumbnail}" alt="" />
               </div>
@@ -233,60 +260,83 @@ function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<P
         .join("");
     };
 
-    const renderAll = (): void => {
-      host.innerHTML = `
-        <div class="ssp-card" role="dialog" aria-modal="true">
+    host.innerHTML = `
+        <div class="ssp-card" role="dialog" aria-modal="true" aria-labelledby="ssp-title" tabindex="-1">
           <header class="ssp-header">
-            <h2>Поделиться экраном</h2>
+            <h2 id="ssp-title">Поделиться экраном</h2>
             <button class="ssp-close" aria-label="Закрыть">✕</button>
           </header>
           <div class="ssp-tabs">
-            <button class="ssp-tab ${tab === "screen" ? "active" : ""}" data-tab="screen">Экраны</button>
-            <button class="ssp-tab ${tab === "window" ? "active" : ""}" data-tab="window">Окна</button>
+            <button class="ssp-tab" data-tab="screen">Экраны</button>
+            <button class="ssp-tab" data-tab="window">Окна</button>
           </div>
-          <div class="ssp-grid">${renderGrid()}</div>
+          <div class="ssp-grid"></div>
           ${audioAvailable
             ? `<label class="ssp-audio-toggle">
                  <input type="checkbox" id="ssp-audio" ${includeAudio ? "checked" : ""} />
-                 <span>Делиться системным звуком</span>
+                 <span>Передавать звук источника</span>
                </label>`
             : ""}
           <footer class="ssp-footer">
             <button class="ssp-cancel">Отмена</button>
-            <button class="ssp-confirm primary" ${selectedId ? "" : "disabled"}>Поделиться</button>
+            <button class="ssp-confirm primary">Поделиться</button>
           </footer>
         </div>
       `;
-      host.querySelector<HTMLButtonElement>(".ssp-close")?.addEventListener("click", () => finishPick(null));
-      host.querySelector<HTMLButtonElement>(".ssp-cancel")?.addEventListener("click", () => finishPick(null));
-      host.querySelector<HTMLButtonElement>(".ssp-confirm")?.addEventListener("click", () => {
-        finishPick(selectedId);
-      });
-      host.querySelector<HTMLInputElement>("#ssp-audio")?.addEventListener("change", (e) => {
-        includeAudio = (e.currentTarget as HTMLInputElement).checked;
-      });
-      host.querySelectorAll<HTMLButtonElement>(".ssp-tab").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          tab = btn.dataset.tab as Tab;
-          const firstInTab = sources.find((s) => s.kind === tab);
-          selectedId = firstInTab?.id ?? null;
-          renderAll();
-        });
-      });
-      host.querySelectorAll<HTMLButtonElement>(".ssp-source").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          selectedId = btn.dataset.sourceId ?? null;
-          renderAll();
-        });
-        btn.addEventListener("dblclick", () => {
-          finishPick(btn.dataset.sourceId ?? null);
-        });
-      });
-      host.addEventListener("click", (e) => {
-        if (e.target === host) finishPick(null);
-      });
+    const card = host.querySelector<HTMLElement>(".ssp-card")!;
+    const grid = card.querySelector<HTMLElement>(".ssp-grid")!;
+    const confirm = card.querySelector<HTMLButtonElement>(".ssp-confirm")!;
+    const tabs = card.querySelectorAll<HTMLButtonElement>(".ssp-tab");
+    const renderSelection = (): void => {
+      for (const button of grid.querySelectorAll<HTMLButtonElement>(".ssp-source")) {
+        const active = button.dataset.sourceId === selectedId;
+        button.classList.toggle("selected", active);
+        button.setAttribute("aria-pressed", String(active));
+      }
+      confirm.disabled = selectedId === null;
+    };
+    const renderTab = (): void => {
+      for (const button of tabs) {
+        const active = button.dataset.tab === tab;
+        button.classList.toggle("active", active);
+        button.setAttribute("aria-pressed", String(active));
+      }
+      grid.innerHTML = renderGrid();
+      grid.scrollTop = 0;
+      renderSelection();
     };
 
-    renderAll();
+    card.querySelector<HTMLButtonElement>(".ssp-close")?.addEventListener("click", () => finishPick(null));
+    card.querySelector<HTMLButtonElement>(".ssp-cancel")?.addEventListener("click", () => finishPick(null));
+    confirm.addEventListener("click", () => finishPick(selectedId));
+    card.querySelector<HTMLInputElement>("#ssp-audio")?.addEventListener("change", (e) => {
+      includeAudio = (e.currentTarget as HTMLInputElement).checked;
+    });
+    for (const button of tabs) {
+      button.addEventListener("click", () => {
+        const nextTab = button.dataset.tab as Tab;
+        if (nextTab === tab) return;
+        tab = nextTab;
+        selectedId = sources.find((s) => s.kind === tab)?.id ?? null;
+        renderTab();
+      });
+    }
+    grid.addEventListener("click", (e) => {
+      const source = (e.target as Element).closest<HTMLButtonElement>(".ssp-source");
+      if (!source) return;
+      selectedId = source.dataset.sourceId ?? null;
+      renderSelection();
+    });
+    grid.addEventListener("dblclick", (e) => {
+      const source = (e.target as Element).closest<HTMLButtonElement>(".ssp-source");
+      if (source) finishPick(source.dataset.sourceId ?? null);
+    });
+    host.addEventListener("click", (e) => {
+      if (e.target === host) finishPick(null);
+    });
+
+    renderTab();
+    document.addEventListener("keydown", onKey, true);
+    card.focus();
   });
 }

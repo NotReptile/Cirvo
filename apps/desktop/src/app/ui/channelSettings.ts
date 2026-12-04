@@ -25,16 +25,45 @@ import { setTransientStatus } from "./helpers";
 import { loadInvites } from "./loaders";
 import { canWorkspace, unavailablePermissionsModal } from "./capabilities";
 
+export function openChannelSettings(
+  channel: Channel,
+  tab: "overview" | "invites" = "overview",
+): void {
+  uiContext.state.modal = "channelSettings";
+  uiContext.state.channelSettings = {
+    channelId: channel.id,
+    tab,
+    loading: tab === "overview",
+    saving: false,
+    error: null,
+    data: null,
+    draft: {},
+    userData: null,
+    userDraft: {},
+    overviewDraft: {
+      name: channel.name,
+      topic: channel.topic ?? "",
+      slowMode: channel.slowModeSeconds ?? 0,
+      isNsfw: !!channel.isNsfw,
+      categoryId: channel.categoryId ?? "",
+      nameColor: channel.nameColor ?? "",
+    },
+  };
+  render();
+  if (tab === "invites") void loadInvites();
+  else void loadChannelPermissions();
+}
+
 export function renderChannelSettingsModal(): string {
   const cs = uiContext.state.channelSettings;
   const channel = uiContext.state.channels.find((c) => c.id === cs.channelId);
-  if (channel && !canWorkspace("channel.update", channel.workspaceId)) return unavailablePermissionsModal();
   const title = channel
     ? `Настройки · ${channelPrefix(channel)} ${escapeHtml(channel.name)}`
     : "Настройки канала";
   const allowedTabs = uiContext.CHANNEL_SETTINGS_TABS.filter((tab) => !channel ||
     canWorkspace(tab.id === "delete" ? "channel.delete" : tab.id === "invites" ? "invite.manage" : "channel.update", channel.workspaceId));
-  if (!allowedTabs.some((tab) => tab.id === cs.tab)) cs.tab = "overview";
+  if (allowedTabs.length === 0) return unavailablePermissionsModal();
+  if (!allowedTabs.some((tab) => tab.id === cs.tab)) cs.tab = allowedTabs[0].id;
   const tabsHtml = allowedTabs.map(
     (t) => `
     <button class="ws-settings-tab ${cs.tab === t.id ? "active" : ""} ${t.danger ? "danger" : ""}"
@@ -198,6 +227,10 @@ export function roleLabel(code: string): string {
   );
 }
 
+function isBotMember(userId: string): boolean {
+  return uiContext.state.members.some((member) => member.userId === userId && member.bot);
+}
+
 // Универсальная таблица «действия × колонки» с inherit/grant/deny селектами.
 // selClass различает таблицы (роли канала / юзеры канала / роли категории)
 // в обработчиках; data-key — roleCode либо userId.
@@ -240,13 +273,13 @@ export function renderChannelPermissionsTable(): string {
 
   // Wave 5: секция точечных прав участников. Колонки — юзеры из userDraft
   // (существующие overrides + добавленные в этом сеансе).
-  const overriddenIds = Object.keys(cs.userDraft);
+  const overriddenIds = Object.keys(cs.userDraft).filter((uid) => !isBotMember(uid));
   const userColumns = overriddenIds.map((uid) => ({
     key: uid,
     label: describePeer(uid),
   }));
   const addable = uiContext.state.members.filter(
-    (m) => !overriddenIds.includes(m.userId),
+    (m) => !m.bot && !overriddenIds.includes(m.userId),
   );
   const userSection = `
     <div class="perm-help" style="margin-top:18px">
@@ -275,7 +308,7 @@ export function renderChannelPermissionsTable(): string {
     </div>
     ${renderPermGrid(
       actions,
-      roles.map((r) => ({ key: r, label: roleLabel(r) })),
+      roles.filter((role) => role !== "bot.assistant").map((role) => ({ key: role, label: roleLabel(role) })),
       cs.draft,
       "perm-select",
     )}
@@ -321,6 +354,7 @@ export async function loadChannelPermissions(): Promise<void> {
 export function buildUserDraft(data: ChannelUserPermissionsView): PermDraft {
   const draft: PermDraft = {};
   for (const ov of data.overrides) {
+    if (isBotMember(ov.userId)) continue;
     draft[ov.userId] = {};
     for (const action of data.actions) draft[ov.userId][action] = "inherit";
     for (const a of ov.granted) draft[ov.userId][a] = "grant";
@@ -337,6 +371,7 @@ export function buildDraftFromOverrides(
     Record<string, "inherit" | "grant" | "deny">
   > = {};
   for (const role of data.roles) {
+    if (role === "bot.assistant") continue;
     draft[role] = {};
     for (const action of data.actions) {
       draft[role][action] = "inherit";
@@ -354,6 +389,7 @@ export function draftToOverrides(): RoleOverride[] {
   const out: RoleOverride[] = [];
   const draft = uiContext.state.channelSettings.draft;
   for (const role of Object.keys(draft)) {
+    if (role === "bot.assistant") continue;
     const granted: string[] = [];
     const denied: string[] = [];
     for (const action of Object.keys(draft[role])) {
@@ -449,7 +485,7 @@ export function attachChannelSettingsHandlers(): void {
     (_event, sel) => {
       const key = sel.dataset.key;
       const action = sel.dataset.action;
-      if (!key || !action) return;
+      if (!key || key === "bot.assistant" || !action) return;
       const value = sel.value as "inherit" | "grant" | "deny";
       if (!uiContext.state.channelSettings.draft[key])
         uiContext.state.channelSettings.draft[key] = {};
@@ -465,7 +501,7 @@ export function attachChannelSettingsHandlers(): void {
     (_event, sel) => {
       const key = sel.dataset.key;
       const action = sel.dataset.action;
-      if (!key || !action) return;
+      if (!key || isBotMember(key) || !action) return;
       const value = sel.value as "inherit" | "grant" | "deny";
       if (!uiContext.state.channelSettings.userDraft[key])
         uiContext.state.channelSettings.userDraft[key] = {};
@@ -479,7 +515,7 @@ export function attachChannelSettingsHandlers(): void {
         "change",
         (e) => {
           const uid = (e.currentTarget as HTMLSelectElement).value;
-          if (!uid) return;
+          if (!uid || isBotMember(uid)) return;
           const actions = uiContext.state.channelSettings.data?.actions ?? [];
           const row: Record<string, "inherit" | "grant" | "deny"> = {};
           for (const a of actions) row[a] = "inherit";
@@ -716,9 +752,9 @@ export async function saveChannelPermissions(): Promise<void> {
       uiContext.httpClient.put<ChannelUserPermissionsView>(
         `/api/v1/channels/${cs.channelId}/user-permissions`,
         {
-          overrides: permDraftToList(cs.userDraft).map(
-            ({ key, granted, denied }) => ({ userId: key, granted, denied }),
-          ),
+          overrides: permDraftToList(cs.userDraft)
+            .filter(({ key }) => !isBotMember(key))
+            .map(({ key, granted, denied }) => ({ userId: key, granted, denied })),
         },
       ),
     ]);

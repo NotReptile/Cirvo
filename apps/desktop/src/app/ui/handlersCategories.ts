@@ -1,9 +1,66 @@
+import { confirmDialog, promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
+import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
+import type { ChannelCategory } from "../types";
 import { openCategoryPermissions, saveCategoryPermissions } from "./modals";
 
+function showCategoryMenu(categoryId: string, anchorX: number, anchorY: number): void {
+  const x = Math.max(0, Math.min(anchorX, window.innerWidth - 220));
+  const y = Math.max(0, Math.min(anchorY, window.innerHeight - 180));
+  uiContext.state.categoryMenu = { categoryId, x, y };
+  render();
+}
+
+async function renameCategory(category: ChannelCategory): Promise<void> {
+  const raw = await promptDialog({
+    title: "Переименовать категорию",
+    label: "Название",
+    initial: category.name,
+  });
+  const name = raw?.trim();
+  if (!name || name === category.name) return;
+  const updated = await uiContext.httpClient.patch<ChannelCategory>(
+    `/api/v1/categories/${category.id}`,
+    { name },
+  );
+  uiContext.state.categories = uiContext.state.categories.map((c) =>
+    c.id === updated.id ? updated : c,
+  );
+}
+
+async function deleteCategory(category: ChannelCategory): Promise<void> {
+  const confirmed = await confirmDialog({
+    title: "Удалить категорию",
+    body: `Категория «${category.name}» исчезнет, каналы переедут в «Без категории».`,
+    confirmText: category.name,
+    confirmLabel: "Удалить",
+    danger: true,
+  });
+  if (!confirmed) return;
+  await uiContext.httpClient.del(`/api/v1/categories/${category.id}`);
+  uiContext.state.categories = uiContext.state.categories.filter(
+    (c) => c.id !== category.id,
+  );
+  uiContext.state.channels = uiContext.state.channels.map((channel) =>
+    channel.categoryId === category.id ? { ...channel, categoryId: null } : channel,
+  );
+}
+
 export function attachCategoriesRegion(): void {
+  delegate<HTMLButtonElement, "click">(
+    uiContext.rootEl,
+    ".ch-category-settings",
+    "click",
+    (_event, button) => {
+      const id = button.dataset.categoryId;
+      if (!id) return;
+      const anchor = button.getBoundingClientRect();
+      showCategoryMenu(id, anchor.left, anchor.bottom);
+    },
+    "delegate-479519",
+  );
   // Wave 5 (J.5b): ПКМ по заголовку категории.
   delegate<HTMLElement, "contextmenu">(
     uiContext.rootEl,
@@ -13,10 +70,7 @@ export function attachCategoriesRegion(): void {
       ev.preventDefault();
       const id = header.dataset.catDrag;
       if (!id) return;
-      const x = Math.min(ev.clientX, window.innerWidth - 220);
-      const y = Math.min(ev.clientY, window.innerHeight - 120);
-      uiContext.state.categoryMenu = { categoryId: id, x, y };
-      render();
+      showCategoryMenu(id, ev.clientX, ev.clientY);
     },
     "delegate-445023",
   );
@@ -44,6 +98,19 @@ export function attachCategoriesRegion(): void {
       uiContext.state.categoryMenu = null;
       if (action === "permissions") {
         void openCategoryPermissions(id);
+        return;
+      }
+      if (action === "rename" || action === "delete") {
+        const category = uiContext.state.categories.find((c) => c.id === id);
+        render();
+        if (!category) return;
+        try {
+          if (action === "rename") await renameCategory(category);
+          else await deleteCategory(category);
+        } catch (err) {
+          uiContext.state.status = describeError(err);
+        }
+        render();
         return;
       }
       if (action === "copy-id") {

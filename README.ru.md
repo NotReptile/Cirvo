@@ -1,30 +1,44 @@
-# RuCord
+# Cirvo
 
-Self-host чат и голос для небольших сообществ: свой «Discord», который вы запускаете сами.
+Чат, голос и демонстрация экрана на своём сервере для друзей и небольших сообществ.
 
 [English](README.md)
 
-[![smoke](https://github.com/NotReptile/RuCord/actions/workflows/smoke.yml/badge.svg)](https://github.com/NotReptile/RuCord/actions/workflows/smoke.yml)
-[![desktop-check](https://github.com/NotReptile/RuCord/actions/workflows/desktop-check.yml/badge.svg)](https://github.com/NotReptile/RuCord/actions/workflows/desktop-check.yml)
+[![smoke](https://github.com/NotReptile/Cirvo/actions/workflows/smoke.yml/badge.svg)](https://github.com/NotReptile/Cirvo/actions/workflows/smoke.yml)
+[![desktop-check](https://github.com/NotReptile/Cirvo/actions/workflows/desktop-check.yml/badge.svg)](https://github.com/NotReptile/Cirvo/actions/workflows/desktop-check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-RuCord рассчитан на дружеские кружки и небольшие и средние сообщества (десятки или сотни пользователей на инстанс). Один инстанс = один сервер; внутри допустимо несколько workspace'ов. Сервер работает на Linux в Docker, основной клиент: десктоп-приложение на Tauri для Windows.
+Установите сервер Cirvo на Linux через Docker и подключитесь в приложении для Windows. На одном сервере может быть несколько рабочих пространств со своими каналами, участниками и ролями.
 
-> **Статус: ранняя версия.** Windows-клиент и серверный стек выпускаются как ранняя версия. Web и Android-клиенты запланированы, но пока недоступны. Текущая версия и список изменений: [CHANGELOG.md](CHANGELOG.md).
+Проект на раннем этапе развития. Выпущенные версии и изменения в работе перечислены в [журнале изменений](CHANGELOG.md).
+
+![Чат Cirvo на фоне горного озера в теме «Призма»](docs/images/prism-chat.png)
+
+В демонстрационном пространстве выбрана «Призма» с личным фоном. Непрозрачность панелей — 25%, размытие — 0 пикселей. При первом запуске выбрана тема «Затмение».
+
+<details>
+<summary>Другие снимки демо</summary>
+
+![Ответ ассистента с заголовком, списком и блоком кода](docs/images/prism-assistant.png)
+
+![Редактор профиля вымышленного участника в теме «Призма»](docs/images/prism-profile.png)
+
+</details>
 
 ## Возможности
 
-- Рабочие пространства с текстовыми каналами, категориями, вложениями и реакциями
-- Треды и форум-каналы
-- Личные сообщения и друзья
-- Голосовые каналы и видеозвонки (mesh для малых звонков, SFU для групп), демонстрация экрана, шумоподавление
-- Роли и права (RBAC) с доступом на уровне каналов
-- Приглашения со сроком действия, создание пользователей администратором с принудительной сменой пароля
-- Присутствие и статусы, профили, уведомления
-- Поиск по сообщениям и превью ссылок
-- Журнал аудита и админ-панель (регистрация, размер вложений, квота хранилища)
-- Windows-клиент с подписанными автообновлениями
-- Для голоса не нужны внешние службы: STUN/TURN обеспечивает ваш собственный coturn
+- **Общение.** Текстовые каналы, треды и форумы. Файлы, реакции, поиск, закрепы и превью ссылок. Личные сообщения, друзья и уведомления.
+- **Голос и видео.** Голосовые каналы, звонки, демонстрация экрана и шумоподавление. SFU для групповых разговоров и coturn для ретрансляции можно запустить на своей инфраструктуре.
+- **Управление сервером.** Роли и права доступа к каналам, приглашения со сроком действия, журнал аудита, ограничения на вложения и хранилище, создание учётных записей с временным паролем.
+- **Клиент Windows.** Профили, статусы, горячие клавиши и подписанные обновления, которые размещает оператор сервера.
+
+В сборке в разработке появились темы с локальными изображениями и видео для фона, наборы оформления профиля, вставка вложений из буфера обмена и блоки кода со сворачиванием, копированием и скачиванием. Владелец может включить двух ботов. Ассистент отвечает на `@assistant:` в текстовом канале. Музыкальный бот играет общую очередь из настроенной медиатеки. Подробнее об этом в [руководстве по клиенту Windows](docs/runbooks/windows-client.md) и [настройке ботов](docs/runbooks/single-node.md#боты).
+
+## Хранение данных и приватность
+
+Сообщения, файлы и учётные записи хранятся на вашем сервере. Доступ регулируют роли и разрешения каналов, поэтому сервер и его оператор входят в контур доверия. При настроенном HTTPS соединения с API и WebSocket защищены при передаче. Клиент хранит данные сессий в диспетчере учётных данных Windows, а файлы фона остаются на устройстве.
+
+Владелец решает, включать ли ассистента и где он будет обрабатывать запросы. Cirvo обрабатывает каждое обращение отдельно. Настроенный провайдер получает текст после `@assistant:` и постоянную системную инструкцию. Ответ сохраняется в том же канале. Переписка, прежние ответы и вложения остаются на сервере. Если выбран внешний провайдер, на текст вопроса распространяются его правила обработки данных. Подключённые внешние музыкальные каталоги получают поисковые запросы. Подробности в [модели безопасности](docs/security/overview.md) и [настройке ботов](docs/runbooks/single-node.md#боты).
 
 ## Архитектура
 
@@ -36,73 +50,58 @@ RuCord рассчитан на дружеские кружки и небольш
 | `services/sfu` | Go SFU (pion) для группового голоса и видео | 8095, медиа по UDP 50000 |
 | `services/worker` | Go фоновые задачи: превью, ретеншн, уведомления | - |
 
-Инфраструктура: Postgres, Redis, MinIO (объектное хранилище), coturn (TURN, порт 3478) и Caddy (TLS и reverse-proxy).
-
-```
-                  +-----------+
-  Десктоп-клиент  |   Caddy   |  TLS, reverse-proxy
-  --------------> | 80 / 443  |
-                  +-----+-----+
-                        | HTTP / WebSocket
-        +---------------+---------------+
-        |               |               |
-   core-api :8080  realtime :8090   sfu :8095  (медиа: UDP 50000)
-        |               |               |
-        +------+--------+---------------+
-               |
-     Postgres, Redis, MinIO        coturn :3478 (TURN)
-
-   worker: фоновые задачи (превью, ретеншн, уведомления)
-```
+В стеке используются PostgreSQL для основных данных, Redis для событий и MinIO для файлов. Caddy обслуживает HTTPS и перенаправляет HTTP и WebSocket к сервисам. Медиатрафик обрабатывают SFU и coturn. Подробнее в [описании голосовых соединений](docs/architecture/realtime-and-calls.md).
 
 ## Быстрый старт
 
 ### Поднять свой сервер
 
-Требуется: Docker с `docker compose`.
+Для новой установки нужен Linux с Docker и Compose. Выполняйте команды из корня репозитория.
 
 ```bash
 cp deploy/.env.example deploy/.env
 # отредактируйте deploy/.env: секреты, домен, CORS, публичный IP для SFU, TURN
 
 docker compose -f deploy/single-node/docker-compose.yml --env-file deploy/.env run --rm migrate
-docker compose -f deploy/single-node/docker-compose.yml --env-file deploy/.env up -d
+docker compose -f deploy/single-node/docker-compose.yml --env-file deploy/.env up -d --build
 ```
 
-Перед первым запуском обязательно поменяйте минимум `RUCORD_JWT_SECRET` (не короче 32 байт), `POSTGRES_PASSWORD`, `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD`, значения `RUCORD_BOOTSTRAP_*` (первый администратор), `RUCORD_DOMAIN` (например `chat.example.com`), `RUCORD_CORS_ORIGINS` (без `*`; для Windows-клиента должен включать `tauri://localhost,http://tauri.localhost,https://tauri.localhost`), `RUCORD_SFU_PUBLIC_IP` (`<PUBLIC_IP>`) и настройки TURN (`ICE_TURN_URLS`, `ICE_TURN_SHARED_SECRET`).
+Задайте `POSTGRES_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `CIRVO_JWT_SECRET` (от 32 байт) и `ICE_TURN_SHARED_SECRET`. Учётные данные первого администратора задаются в `CIRVO_BOOTSTRAP_*`. Настройте `CIRVO_DOMAIN`, `CIRVO_TLS_EMAIL`, `CIRVO_SFU_PUBLIC_IP` и `ICE_TURN_URLS` для вашей сети. В явный список `CIRVO_CORS_ORIGINS` для клиента Windows включите `tauri://localhost,http://tauri.localhost,https://tauri.localhost`. Все параметры перечислены в [шаблоне окружения](deploy/.env.example).
 
 Порты, которые нужно открыть: `80/tcp`, `443/tcp`, `3478/tcp+udp`, `49160-49200/udp` и `50000/udp`.
 
-Полное руководство: [docs/runbooks/single-node.md](docs/runbooks/single-node.md).
+Настройка, проверка и обновление сервера описаны в [руководстве по развёртыванию](docs/runbooks/single-node.md).
 
 ### Разработка локально
 
-Требуется: Docker, Go 1.26+, Node.js 20.19+ или 22.12+ (в CI используется Node 22). Для сборки exe десктоп-клиента также нужны Rust (stable) и MSVC Build Tools.
+Для локальной разработки нужны Docker, Go 1.26+ и Node.js 20.19+ или 22.12+. В CI используется Node 22. Для сборки приложения Windows также нужны стабильная версия Rust и MSVC Build Tools.
 
 ```bash
 cp deploy/.env.example deploy/.env
-# для локального режима задайте RUCORD_SFU_URL= (пусто); экспортируйте переменные из deploy/.env в оболочку
+# для локального режима задайте CIRVO_SFU_URL= (пусто) и экспортируйте переменные из deploy/.env в оболочку
 
 docker compose --env-file deploy/.env -f deploy/local/docker-compose.yml up -d postgres redis minio
 docker compose --env-file deploy/.env -f deploy/local/docker-compose.yml run --rm migrate
 
 # каждая команда в своём терминале, с экспортированным окружением
-go run github.com/NotReptile/RuCord/services/core-api/cmd/core-api
-go run github.com/NotReptile/RuCord/services/realtime/cmd/realtime
-go run github.com/NotReptile/RuCord/services/worker/cmd/worker
+go run github.com/NotReptile/Cirvo/services/core-api/cmd/core-api
+go run github.com/NotReptile/Cirvo/services/realtime/cmd/realtime
+go run github.com/NotReptile/Cirvo/services/worker/cmd/worker
 
 # клиент
 npm ci
 npm run dev:desktop      # dev-сервер Vite на http://127.0.0.1:1420
 ```
 
-Подробности: [docs/runbooks/local-development.md](docs/runbooks/local-development.md).
+Загрузка переменных и проверка доставки сообщений описаны в [руководстве по локальной разработке](docs/runbooks/local-development.md).
 
 ## Десктоп-клиент
 
-Клиент рассчитан на Windows 10/11 (64-бит). Скачайте установщик `RuCord_<версия>_x64-setup.exe` из [GitHub Releases](https://github.com/NotReptile/RuCord/releases), запустите его и введите адрес сервера (например `chat.example.com`). Установщик пока не подписан Authenticode, поэтому SmartScreen покажет предупреждение: выберите «Подробнее», затем «Выполнить в любом случае». Обновления проверяются отдельным ключом подписи. См. [docs/runbooks/windows-client.md](docs/runbooks/windows-client.md) и [docs/runbooks/desktop-release.md](docs/runbooks/desktop-release.md).
+На 64-битной Windows 10 или 11 установите `Cirvo_<версия>_x64-setup.exe` из [GitHub Releases](https://github.com/NotReptile/Cirvo/releases) и введите адрес сервера, например `chat.example.com`. SmartScreen может показать предупреждение об издателе. Проверка установщика, сертификаты и подписанные обновления описаны в [руководстве по клиенту Windows](docs/runbooks/windows-client.md).
 
-Сборка из исходников:
+### Сборка клиента Windows
+
+Выполните из корня репозитория.
 
 ```bash
 npm ci
@@ -127,7 +126,7 @@ npm --workspace apps/desktop run tauri build    # exe для Windows; нужны
 
 ## Документация
 
-Начните с [docs/README.md](docs/README.md). Подробная документация ведётся на русском.
+Все руководства собраны в [оглавлении документации](docs/README.md).
 
 ## Участие в разработке
 
@@ -145,9 +144,9 @@ npm --workspace apps/desktop run tauri build    # exe для Windows; нужны
 
 4. Откройте pull request в `main`.
 
-Правила:
+### Правила репозитория
 
-- Сообщения коммитов можно писать на любом языке; желателен стиль conventional commits (`feat(scope): ...`, `fix(scope): ...`).
+- Пишите сообщения коммитов на русском в стиле Conventional Commits (`feat(scope): ...`, `fix(scope): ...`).
 - Новое право = новая константа `permission.Action` и запись в матрице. Никаких `if role == "..."` в обработчиках.
 - Миграции БД: только новый файл со следующим номером и парой `up`/`down`. Старые миграции не редактировать.
 - Не коммитьте секреты (`deploy/.env`, токены, ключи, пароли).

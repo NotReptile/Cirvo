@@ -19,6 +19,7 @@ const moderator = [...member, "channel.create", "channel.update", "channel.delet
 const admin = [...moderator, "workspace.update", "member.manage_role"];
 
 export function legacyAllows(role: string | undefined, action: string): boolean {
+  if (action.startsWith("voice.")) return false;
   return role === "owner" || (role === "admin" ? admin : role === "moderator" ? moderator : role === "member" ? member : []).includes(action);
 }
 
@@ -161,7 +162,8 @@ async function refreshInvalidatedPermissions(): Promise<void> {
 }
 
 function clearSelectedChannel(): void {
+  const id = uiContext.state.selectedChannelId;
+  if (id) uiContext.state.attachmentDrafts.delete(id);
   uiContext.state.selectedChannelId = null; uiContext.state.messages = [];
   uiContext.state.editingMessageId = null; uiContext.state.replyingTo = null;
-  uiContext.state.pendingUploads = [];
 }

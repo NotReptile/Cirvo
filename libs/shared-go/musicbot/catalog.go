@@ -1,0 +1,366 @@
+// Package musicbot defines the shared catalog and playback contracts.
+package musicbot
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+const (
+	Local             = "local"
+	Remote            = "remote"
+	maxCatalogEntries = 10000
+	maxAudioBytes     = 32 << 20
+	localManifest     = ".rucord-music.json"
+)
+
+type Track struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	Source     string `json:"source"`
+	Location   string `json:"-"`
+	Provider   string `json:"provider,omitempty"`
+	SourcePage string `json:"sourcePage,omitempty"`
+	License    string `json:"license,omitempty"`
+}
+
+// IsSearchCatalog identifies the optional sidecar fixed by the deployment.
+// Admin-provided URLs can never expand the internal HTTP origin.
+func IsSearchCatalog(endpoint string) bool {
+	return endpoint != "" && endpoint == os.Getenv("CIRVO_MUSIC_CATALOG_INTERNAL_URL")
+}
+
+func ListLocal(rootDir, folder string) ([]Track, error) {
+	if rootDir == "" {
+		return nil, nil
+	}
+	root, err := os.OpenRoot(rootDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	start := "."
+	if folder != "" {
+		if !validLocation(folder) || !inspectPath(root, folder, true) {
+			return nil, errors.New("music library folder is unavailable")
+		}
+		start = folder
+	}
+	var tracks []Track
+	metadata := localMetadata(root)
+	visited := 0
+	err = fs.WalkDir(root.FS(), start, func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		visited++
+		if visited > maxCatalogEntries {
+			return fs.SkipAll
+		}
+		if !entry.Type().IsRegular() || !validLocation(name) || !opusExtension(name) {
+			return nil
+		}
+		title := strings.TrimSuffix(path.Base(name), path.Ext(name))
+		if imported, ok := metadata[name]; ok {
+			title = imported
+		}
+		if validTitle(title) {
+			tracks = append(tracks, newTrack(Local, name, title))
+		}
+		return nil
+	})
+	return tracks, err
+}
+
+func localMetadata(root *os.Root) map[string]string {
+	file, err := root.Open(localManifest)
+	if err != nil {
+		return nil
+	}
+	defer file.Close()
+	var manifest struct {
+		Items []struct {
+			Path   string `json:"path"`
+			Title  string `json:"title"`
+			Artist string `json:"artist"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(io.LimitReader(file, 4<<20)).Decode(&manifest); err != nil || len(manifest.Items) > maxCatalogEntries {
+		return nil
+	}
+	names := make(map[string]string, len(manifest.Items))
+	for _, entry := range manifest.Items {
+		name := strings.TrimSpace(entry.Title)
+		if artist := strings.TrimSpace(entry.Artist); artist != "" && name != "" {
+			name = artist + " — " + name
+		}
+		if validLocation(entry.Path) && validTitle(name) {
+			names[entry.Path] = name
+		}
+	}
+	return names
+}
+
+func ListRemote(ctx context.Context, endpoint, query string) ([]Track, error) {
+	if endpoint == "" {
+		return nil, nil
+	}
+	catalog, err := parseCatalogURL(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	dynamic := IsSearchCatalog(endpoint)
+	if dynamic {
+		if query == "" {
+			return nil, nil
+		}
+		catalog.RawQuery = url.Values{"query": {query}}.Encode()
+	}
+	resp, err := openRemote(ctx, catalog, 4*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var manifest struct {
+		Items []struct {
+			Path       string `json:"path"`
+			Title      string `json:"title"`
+			SourcePage string `json:"sourcePage"`
+			License    string `json:"license"`
+		} `json:"items"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&manifest); err != nil {
+		return nil, err
+	}
+	if len(manifest.Items) > maxCatalogEntries {
+		return nil, errors.New("music catalog is too large")
+	}
+	tracks := make([]Track, 0, len(manifest.Items))
+	seen := make(map[string]bool)
+	for _, entry := range manifest.Items {
+		if !validLocation(entry.Path) || !opusExtension(entry.Path) || !validTitle(entry.Title) || seen[entry.Path] {
+			continue
+		}
+		seen[entry.Path] = true
+		track := newTrack(Remote, entry.Path, entry.Title)
+		if dynamic {
+			if !commonsMediaPath(entry.Path) || !commonsSourcePage(entry.SourcePage) {
+				continue
+			}
+			track.Provider = "Wikimedia Commons"
+			track.SourcePage = entry.SourcePage
+			track.License = entry.License
+		}
+		tracks = append(tracks, track)
+	}
+	return tracks, nil
+}
+
+func Open(ctx context.Context, rootDir, endpoint string, track Track) (io.ReadCloser, error) {
+	if !validLocation(track.Location) || !opusExtension(track.Location) {
+		return nil, errors.New("unsupported music location")
+	}
+	switch track.Source {
+	case Local:
+		if rootDir == "" {
+			return nil, errors.New("music library is unavailable")
+		}
+		root, err := os.OpenRoot(rootDir)
+		if err != nil {
+			return nil, err
+		}
+		defer root.Close()
+		if !inspectPath(root, track.Location, false) {
+			return nil, errors.New("unsupported music file path")
+		}
+		file, err := root.Open(filepath.FromSlash(track.Location))
+		if err != nil {
+			return nil, err
+		}
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() > maxAudioBytes {
+			_ = file.Close()
+			return nil, errors.New("unsupported music file")
+		}
+		return audioReader{Reader: io.LimitReader(file, maxAudioBytes), Closer: file}, nil
+	case Remote:
+		catalog, err := parseCatalogURL(endpoint)
+		if err != nil {
+			return nil, err
+		}
+		if IsSearchCatalog(endpoint) && !commonsMediaPath(track.Location) {
+			return nil, errors.New("unsupported Commons recording ID")
+		}
+		catalog.Path = path.Join(path.Dir(catalog.Path), track.Location)
+		catalog.RawPath = ""
+		streamTimeout := 25 * time.Minute
+		if IsSearchCatalog(endpoint) {
+			streamTimeout += 90 * time.Second
+		}
+		resp, err := openRemote(ctx, catalog, streamTimeout)
+		if err != nil {
+			return nil, err
+		}
+		mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+		if (mediaType != "audio/ogg" && mediaType != "application/ogg" && mediaType != "audio/opus") || resp.ContentLength > maxAudioBytes {
+			_ = resp.Body.Close()
+			return nil, errors.New("unsupported music media")
+		}
+		return audioReader{Reader: io.LimitReader(resp.Body, maxAudioBytes), Closer: resp.Body}, nil
+	default:
+		return nil, errors.New("unknown music source")
+	}
+}
+
+// ListFolders lets the instance owner choose among directories inside the
+// configured media root. Directory symlinks and absolute paths are omitted.
+func ListFolders(rootDir string) ([]string, error) {
+	out := make([]string, 0)
+	if rootDir == "" {
+		return out, nil
+	}
+	root, err := os.OpenRoot(rootDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return out, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	visited := 0
+	err = fs.WalkDir(root.FS(), ".", func(name string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		visited++
+		if visited > maxCatalogEntries || len(out) >= 500 {
+			return fs.SkipAll
+		}
+		if name == "." {
+			out = append(out, "")
+		} else if entry.IsDir() {
+			if !validLocation(name) {
+				return fs.SkipDir
+			}
+			out = append(out, name)
+		}
+		return nil
+	})
+	return out, err
+}
+
+func ValidFolder(rootDir, folder string) bool {
+	if folder == "" {
+		return true
+	}
+	if rootDir == "" || !validLocation(folder) {
+		return false
+	}
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return false
+	}
+	defer root.Close()
+	return inspectPath(root, folder, true)
+}
+
+func inspectPath(root *os.Root, name string, directory bool) bool {
+	parts := strings.Split(name, "/")
+	for i := range parts {
+		prefix := filepath.FromSlash(strings.Join(parts[:i+1], "/"))
+		info, err := root.Lstat(prefix)
+		if err != nil {
+			return false
+		}
+		if i < len(parts)-1 || directory {
+			if !info.IsDir() {
+				return false
+			}
+		} else if !info.Mode().IsRegular() {
+			return false
+		}
+	}
+	return true
+}
+func parseCatalogURL(endpoint string) (*url.URL, error) {
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && !(u.Scheme == "http" && IsSearchCatalog(endpoint))) || u.User != nil ||
+		u.Fragment != "" || u.RawQuery != "" || u.ForceQuery {
+		return nil, errors.New("music catalog requires HTTPS")
+	}
+	return u, nil
+}
+
+func commonsMediaPath(location string) bool {
+	if !strings.HasPrefix(location, "commons/") || !strings.HasSuffix(location, ".opus") {
+		return false
+	}
+	id := strings.TrimSuffix(strings.TrimPrefix(location, "commons/"), ".opus")
+	return len(id) > 0 && len(id) <= 16 && strings.IndexFunc(id, func(r rune) bool { return r < '0' || r > '9' }) < 0
+}
+
+func commonsSourcePage(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Scheme == "https" && u.Hostname() == "commons.wikimedia.org" && u.User == nil &&
+		(u.Port() == "" || u.Port() == "443") && strings.HasPrefix(u.Path, "/wiki/File:") && len(raw) <= 2048
+}
+
+func openRemote(ctx context.Context, target *url.URL, timeout time.Duration) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	client := http.Client{
+		Timeout:       timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		_ = resp.Body.Close()
+		return nil, errors.New("music provider returned an error")
+	}
+	return resp, nil
+}
+
+func validLocation(name string) bool {
+	return fs.ValidPath(name) && name != "." && len(name) <= 1024 && !strings.ContainsAny(name, "\\:?%#\x00")
+}
+
+func opusExtension(name string) bool {
+	ext := strings.ToLower(path.Ext(name))
+	return ext == ".opus" || ext == ".ogg"
+}
+
+func validTitle(title string) bool {
+	return strings.TrimSpace(title) != "" && utf8.ValidString(title) && len(title) <= 240
+}
+
+func newTrack(source, location, title string) Track {
+	hash := sha256.Sum256([]byte(source + "\x00" + location))
+	return Track{ID: hex.EncodeToString(hash[:]), Title: strings.TrimSpace(title), Source: source, Location: location}
+}
+
+type audioReader struct {
+	io.Reader
+	io.Closer
+}

@@ -1,13 +1,16 @@
 import { confirmDialog } from "../dialogs";
-import { bindEvent, delegate } from "../dom";
+import { bindEvent, delegate, patchChildren } from "../dom";
+import { openEmojiPicker } from "../emojiPicker";
 import { describeError } from "../errors";
 import type { Locale, TimeFormat } from "../i18n";
 import { setLocale, setTimeFormat, t } from "../i18n";
 import { icon } from "../icons";
+import { resolveUserPresence } from "../presence";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type {
   Me,
+  MessageCardPreset,
   ProfileFieldOpts,
   ProfileStyleDraft,
   ProfileWidget,
@@ -15,94 +18,100 @@ import type {
 } from "../types";
 import { escapeHtml } from "../util/html";
 import { findSettingsTab, settingsSearchIndex } from "./activity";
-import { parseGradient } from "./callView";
-import { setTransientStatus } from "./helpers";
-import { renderBody } from "./messageView";
-import { widgetIcon } from "./profile";
+import { badgeHtml, nameGradientStyle, parseGradient } from "./callView";
+import { hydrateMedia } from "./media";
+import { renderProfileCardVisuals, widgetIcon } from "./profile";
+import { applyUserAppearanceUpdate, messageCardClass, normalizeMessageCard } from "./profileAppearance";
 import { attachSettingsAppearanceHandlers } from "./settingsAppearance";
 import { attachSettingsHotkeysHandlers } from "./settingsHotkeys";
 import { attachSettingsNotificationsHandlers } from "./settingsNotifications";
 import { attachSettingsPrivacyHandlers } from "./settingsPrivacy";
 import { attachSettingsServerHandlers } from "./settingsServer";
-import { renderAvatar } from "./shell";
 import {
   attachSettingsVoiceHandlers,
   stopVoiceTestsIfNotActive,
 } from "./voiceSettings";
 
+type SaveFeedback = { message: string; error?: boolean } | null;
+let widgetsFeedback: SaveFeedback = null;
+let styleFeedback: SaveFeedback = null;
+
+function renderSaveFeedback(feedback: SaveFeedback): string {
+  return `<span class="profile-save-feedback${feedback?.error ? " error" : ""}" role="status">${escapeHtml(feedback?.message ?? "")}</span>`;
+}
+
+function clearSaveFeedback(section: string): void {
+  const feedback = uiContext.rootEl.querySelector(`${section} .profile-save-feedback`);
+  feedback?.classList.remove("error");
+  feedback?.replaceChildren();
+}
+
+function renderSettingsProfilePreview(me: Me): string {
+  const edit = uiContext.state.profileEdit;
+  const draft = uiContext.profileStyleDraft ?? styleDraftFromMe(me);
+  return renderProfileCardVisuals({
+    ...me,
+    displayName: edit.field === "displayName" ? edit.draftDisplayName.trim() : me.displayName,
+    bio: edit.field === "bio" ? edit.draftBio : me.bio,
+    bannerColor: edit.field === "bannerColor" ? edit.draftBannerColor : me.bannerColor,
+    profileTheme: draft.themeOn ? `${draft.themeA},${draft.themeB}` : "",
+    nameGradient: draft.gradOn ? `${draft.gradA},${draft.gradB}` : "",
+    badgeEmoji: draft.badgeEmoji.trim(),
+    badgeLabel: draft.badgeLabel.trim(),
+    avatarDecoration: draft.decoration,
+    profileEffect: draft.effect,
+    presenceMode: resolveUserPresence(me.id, me).mode,
+  });
+}
+
+export function updateSettingsProfilePreview(): void {
+  const me = uiContext.state.me;
+  const preview = uiContext.rootEl.querySelector<HTMLElement>("#profile-editor-preview");
+  if (!me || !preview) return;
+  patchChildren(preview, renderSettingsProfilePreview(me));
+  hydrateMedia(preview);
+  const messagePreview = uiContext.rootEl.querySelector<HTMLElement>(".profile-message-card-preview");
+  if (messagePreview) patchChildren(messagePreview, renderMessageCardExample(me, uiContext.profileStyleDraft ?? styleDraftFromMe(me)));
+}
+
+function renderProfileMediaActions(me: Me): string {
+  const media = [
+    { kind: "avatar", label: t("pf.media.avatar"), update: t("pf.avatar.change"), remove: t("pf.avatar.remove"), uploaded: me.avatarMediaId },
+    { kind: "banner", label: t("pf.media.banner"), update: t("pf.banner.upload"), remove: t("pf.banner.remove"), uploaded: me.bannerMediaId },
+  ];
+  return `
+    <input id="profile-banner-input" type="file" accept="image/*" hidden />
+    <div class="profile-media-actions">
+      ${media.map(({ kind, label, update, remove, uploaded }) => `
+        <div class="profile-media-row">
+          <span>${escapeHtml(label)}</span>
+          <div class="profile-media-buttons">
+            <button type="button" id="profile-${kind}-upload" class="ghost">${escapeHtml(update)}</button>
+            ${uploaded ? `<button type="button" id="profile-${kind}-remove" class="ghost danger" aria-label="${escapeHtml(remove)}" data-tooltip="${escapeHtml(remove)}">${icon("trash", { size: 15 })}</button>` : ""}
+          </div>
+        </div>
+      `).join("")}
+    </div>
+  `;
+}
+
 export function renderSettingsProfileTab(): string {
   const me = uiContext.state.me;
   if (!me) return "";
   const editing = uiContext.state.profileEdit.field;
-  const pe = uiContext.state.profileEdit;
-  // I.6(b): live-preview — при editing подменяем поле в profile-card-head
-  // на текущий draft. Юзер сразу видит как профиль будет выглядеть
-  // для других, не уходя из настроек.
-  const previewDisplayName =
-    editing === "displayName" && pe.draftDisplayName.trim()
-      ? pe.draftDisplayName.trim()
-      : me.displayName || me.username;
-  const previewBio = editing === "bio" ? pe.draftBio : (me.bio ?? "");
-  const previewBannerColor =
-    editing === "bannerColor" ? pe.draftBannerColor : (me.bannerColor ?? "");
-  // I.6: баннер — либо image (banner_media_id), либо solid-цвет
-  // (banner_color), либо дефолтный gradient. data-banner-media для
-  // lazy-load (тот же mediaBlobCache, что для аватаров). Если редактируем
-  // bannerColor — игнорим banner_media_id и показываем live solid-цвет.
-  const useMedia = me.bannerMediaId && editing !== "bannerColor";
-  const bannerStyle = useMedia
-    ? "" // image приедет через data-banner-media
-    : previewBannerColor
-      ? `background: ${escapeHtml(previewBannerColor)};`
-      : "";
-  const bannerAttrs = useMedia
-    ? ` data-banner-media="${escapeHtml(me.bannerMediaId)}"`
-    : "";
   return `
-    <div class="profile-card-head settings-profile-head">
-      <div class="profile-banner-area" style="${bannerStyle}"${bannerAttrs}>
-        <div class="profile-banner-actions">
-          <button id="profile-banner-upload" class="ghost profile-banner-btn" data-tooltip="${t("pf.banner.upload")}">
-            ${icon("pencil", { size: 14 })}
-          </button>
-          ${
-            me.bannerMediaId
-              ? `<button id="profile-banner-remove" class="ghost profile-banner-btn" data-tooltip="${t("pf.banner.remove")}">${icon("trash", { size: 14 })}</button>`
-              : ""
-          }
+    <div class="profile-editor">
+      <aside class="profile-editor-preview" aria-labelledby="profile-preview-title">
+        <h3 id="profile-preview-title">${t("pf.preview")}</h3>
+        <div id="profile-editor-preview" class="settings-profile-head">
+          ${renderSettingsProfilePreview(me)}
         </div>
-      </div>
-      <input id="profile-banner-input" type="file" accept="image/*" hidden />
-      <div class="profile-card-avatar-wrap">
-        ${renderAvatar({
-          avatarMediaId: me.avatarMediaId,
-          fallbackText: previewDisplayName,
-          sizePx: 96,
-          className: "profile-card-avatar",
-          decoration: uiContext.profileStyleDraft
-            ? uiContext.profileStyleDraft.decoration || undefined
-            : me.avatarDecoration,
-        })}
-        <button id="profile-avatar-upload" class="profile-card-avatar-edit" data-tooltip="${t("pf.avatar.change")}">
-          ${icon("pencil", { size: 14 })}
-        </button>
-        ${
-          me.avatarMediaId
-            ? `<button id="profile-avatar-remove" class="profile-card-avatar-remove" data-tooltip="${t("pf.avatar.remove")}">${icon("trash", { size: 12 })}</button>`
-            : ""
-        }
-      </div>
-      <div class="profile-card-name">
-        <div class="profile-card-display">${escapeHtml(previewDisplayName)}</div>
-        <div class="profile-card-username">@${escapeHtml(me.username)}</div>
-      </div>
-      ${
-        previewBio
-          ? `<div class="profile-card-bio-preview">${renderBody(previewBio)}</div>`
-          : ""
-      }
-    </div>
-    <div class="profile-card-fields">
+      </aside>
+      <div class="profile-editor-main">
+        <section class="profile-editor-section">
+          <h3>${t("pf.section.public")}</h3>
+          ${renderProfileMediaActions(me)}
+          <div class="profile-card-fields">
       ${renderProfileField({
         label: t("pf.displayname"),
         value: me.displayName || "—",
@@ -124,6 +133,13 @@ export function renderSettingsProfileTab(): string {
         editing: editing === "bannerColor",
         body: renderProfileEditBannerColor(),
       })}
+          </div>
+        </section>
+        ${renderProfileStyleSection(me)}
+        ${renderProfileWidgetsSection()}
+        <section class="profile-editor-section">
+          <h3>${t("pf.section.account")}</h3>
+          <div class="profile-card-fields">
       ${renderProfileField({
         label: t("pf.username"),
         value: "@" + me.username,
@@ -149,9 +165,10 @@ export function renderSettingsProfileTab(): string {
         editing: editing === "password",
         body: renderProfileEditPassword(),
       })}
+          </div>
+        </section>
+      </div>
     </div>
-    ${renderProfileStyleSection(me, previewDisplayName)}
-    ${renderProfileWidgetsSection()}
   `;
 }
 
@@ -166,28 +183,33 @@ export function renderProfileWidgetsSection(): string {
               (w, i) => `
           <div class="widget-edit-row">
             <span class="profile-widget-icon">${widgetIcon(w.url)}</span>
-            <input type="text" maxlength="48" placeholder="${t("pw.name.ph")}" value="${escapeHtml(w.label)}" data-widget-label="${i}" class="widget-edit-label" />
-            <input type="text" maxlength="300" placeholder="https://…" value="${escapeHtml(w.url)}" data-widget-url="${i}" class="widget-edit-url" />
-            <button class="ghost" data-widget-up="${i}" data-tooltip="${t("pw.up")}" ${i === 0 ? "disabled" : ""}>↑</button>
-            <button class="ghost" data-widget-down="${i}" data-tooltip="${t("pw.down")}" ${i === (uiContext.widgetsDraft?.length ?? 0) - 1 ? "disabled" : ""}>↓</button>
-            <button class="ghost danger" data-widget-remove="${i}" data-tooltip="${t("common.delete")}">✕</button>
+            <input type="text" maxlength="48" aria-label="${t("pw.name.ph")}" placeholder="${t("pw.name.ph")}" value="${escapeHtml(w.label)}" data-widget-label="${i}" class="widget-edit-label" />
+            <input type="text" maxlength="300" aria-label="${t("pw.url")}" placeholder="https://…" value="${escapeHtml(w.url)}" data-widget-url="${i}" class="widget-edit-url" />
+            <div class="profile-widget-actions">
+              <button type="button" class="ghost" data-widget-up="${i}" aria-label="${t("pw.up")}" data-tooltip="${t("pw.up")}" ${i === 0 ? "disabled" : ""}>↑</button>
+              <button type="button" class="ghost" data-widget-down="${i}" aria-label="${t("pw.down")}" data-tooltip="${t("pw.down")}" ${i === (uiContext.widgetsDraft?.length ?? 0) - 1 ? "disabled" : ""}>↓</button>
+              <button type="button" class="ghost danger" data-widget-remove="${i}" aria-label="${t("common.delete")}" data-tooltip="${t("common.delete")}">✕</button>
+            </div>
           </div>
         `,
             )
             .join("");
   const canAdd = (uiContext.widgetsDraft?.length ?? 0) < 8;
   return `
-    <div class="settings-section profile-widgets-section">
+    <section class="profile-editor-section profile-widgets-section">
       <h3>${t("pw.title")}</h3>
       <small class="settings-hint">
         ${t("pw.hint")}
       </small>
-      ${rows}
-      <div class="admin-actions">
-        ${canAdd && uiContext.widgetsDraft !== null ? `<button id="pw-add" class="ghost">${t("pw.add")}</button>` : ""}
-        ${uiContext.widgetsDraft !== null ? `<button id="pw-save" class="primary" ${uiContext.widgetsSaving ? "disabled" : ""}>${uiContext.widgetsSaving ? t("common.saving") : t("pw.save")}</button>` : ""}
+      <fieldset class="profile-editor-controls" ${uiContext.widgetsSaving ? "disabled" : ""}>
+        ${rows}
+        ${canAdd && uiContext.widgetsDraft !== null ? `<button type="button" id="pw-add" class="ghost">${t("pw.add")}</button>` : ""}
+      </fieldset>
+      <div class="profile-section-footer">
+        ${renderSaveFeedback(widgetsFeedback)}
+        ${uiContext.widgetsDraft !== null ? `<button type="button" id="pw-save" class="profile-widgets-save" ${uiContext.widgetsSaving ? "disabled" : ""}>${uiContext.widgetsSaving ? t("common.saving") : t("pw.save")}</button>` : ""}
       </div>
-    </div>
+    </section>
   `;
 }
 
@@ -208,12 +230,13 @@ export async function loadMyWidgets(): Promise<void> {
 }
 
 export async function saveMyWidgets(): Promise<void> {
-  if (!uiContext.widgetsDraft) return;
+  if (!uiContext.widgetsDraft || uiContext.widgetsSaving) return;
   // Пустые строки молча выкидываем — юзер добавил ряд и передумал.
   const cleaned = uiContext.widgetsDraft.filter(
     (w) => w.label.trim() !== "" || w.url.trim() !== "",
   );
   uiContext.widgetsSaving = true;
+  widgetsFeedback = null;
   render();
   try {
     const data = await uiContext.httpClient.put<{ items: ProfileWidget[] }>(
@@ -227,9 +250,9 @@ export async function saveMyWidgets(): Promise<void> {
       },
     );
     uiContext.widgetsDraft = data.items ?? [];
-    setTransientStatus("Виджеты сохранены");
+    widgetsFeedback = { message: t("pw.saved") };
   } catch (err) {
-    uiContext.state.status = describeError(err);
+    widgetsFeedback = { message: describeError(err), error: true };
   } finally {
     uiContext.widgetsSaving = false;
     render();
@@ -250,6 +273,7 @@ export function styleDraftFromMe(me: Me): ProfileStyleDraft {
     badgeLabel: me.badgeLabel ?? "",
     decoration: me.avatarDecoration ?? "",
     effect: me.profileEffect ?? "",
+    messageCard: normalizeMessageCard(me.messageCard),
   };
 }
 
@@ -262,70 +286,130 @@ export function ensureStyleDraft(): ProfileStyleDraft {
   );
 }
 
-export function renderProfileStyleSection(me: Me, previewName: string): string {
-  const sd = uiContext.profileStyleDraft ?? styleDraftFromMe(me);
-  const gradPreviewStyle = sd.gradOn
-    ? ` style="background:linear-gradient(90deg,${escapeHtml(sd.gradA)},${escapeHtml(sd.gradB)});-webkit-background-clip:text;background-clip:text;color:transparent;font-weight:600;"`
-    : ` style="font-weight:600;"`;
+const stylePresets = [
+  { id: "north", themeA: "#182b46", themeB: "#397d94", gradA: "#78d8ef", gradB: "#bac5ff", decoration: "frost", effect: "aurora" },
+  { id: "sunset", themeA: "#602d53", themeB: "#aa633e", gradA: "#ffbe83", gradB: "#fa87be", decoration: "ember", effect: "sparkles" },
+  { id: "garden", themeA: "#193e39", themeB: "#527458", gradA: "#80ddbf", gradB: "#e1dd92", decoration: "gold", effect: "rain" },
+] as const;
+
+function renderStyleChoices(kind: "effect" | "decoration", label: string, value: string, options: { id: string; name: string }[]): string {
+  return `<fieldset class="style-choices"><legend>${label}</legend><div class="style-options">${options.map(o => {
+    const sample = kind === "effect"
+      ? `<span aria-hidden="true" class="effect-sample"><i class="profile-effect profile-effect-${o.id}"></i></span>`
+      : `<span aria-hidden="true" class="avatar-pic deco-sample ${o.id ? "avatar-deco-" + o.id : ""}">A</span>`;
+    return `<label class="style-choice"><input type="radio" name="ps-${kind}" value="${o.id}" ${o.id === value ? "checked" : ""} />${sample}<span>${escapeHtml(o.name)}</span></label>`;
+  }).join("")}</div></fieldset>`;
+}
+
+function renderProfileGradient(
+  kind: "theme" | "grad",
+  enabled: boolean,
+  colors: [string, string],
+): string {
+  const label = t(`ps.${kind}`);
   return `
-    <div class="settings-section profile-style-section">
-      <h3>${t("ps.title")}</h3>
-      <small class="settings-hint">
-        ${t("ps.hint")}
-      </small>
-      <div class="profile-style-row">
-        <label class="settings-check">
-          <input type="checkbox" id="ps-theme-on" ${sd.themeOn ? "checked" : ""} />
-          <span>${t("ps.theme")}</span>
-        </label>
-        <input type="color" id="ps-theme-a" value="${escapeHtml(sd.themeA)}" ${sd.themeOn ? "" : "disabled"} />
-        <input type="color" id="ps-theme-b" value="${escapeHtml(sd.themeB)}" ${sd.themeOn ? "" : "disabled"} />
-      </div>
-      <div class="profile-style-row">
-        <label class="settings-check">
-          <input type="checkbox" id="ps-grad-on" ${sd.gradOn ? "checked" : ""} />
-          <span>${t("ps.grad")}</span>
-        </label>
-        <input type="color" id="ps-grad-a" value="${escapeHtml(sd.gradA)}" ${sd.gradOn ? "" : "disabled"} />
-        <input type="color" id="ps-grad-b" value="${escapeHtml(sd.gradB)}" ${sd.gradOn ? "" : "disabled"} />
-        <span id="ps-grad-preview" class="profile-style-preview"${gradPreviewStyle}>${escapeHtml(previewName)}</span>
-      </div>
-      <div class="profile-style-row">
-        <span class="profile-style-label">${t("ps.badge")}</span>
-        <input type="text" id="ps-badge-emoji" maxlength="8" placeholder="🦄" value="${escapeHtml(sd.badgeEmoji)}" class="profile-style-emoji" />
-        <input type="text" id="ps-badge-label" maxlength="48" placeholder="${t("ps.badge.label.ph")}" value="${escapeHtml(sd.badgeLabel)}" class="profile-style-badge-label" />
-      </div>
-      <div class="profile-style-row">
-        <span class="profile-style-label">${t("ps.deco")}</span>
-        <select id="ps-decoration" class="perm-select">
-          <option value="">${t("ps.deco.none")}</option>
-          ${uiContext.AVATAR_DECORATIONS.map((d) => `<option value="${d.id}" ${sd.decoration === d.id ? "selected" : ""}>${escapeHtml(t(`deco.${d.id}`))}</option>`).join("")}
-        </select>
-        <span class="profile-style-deco-preview avatar-pic${sd.decoration ? ` avatar-deco-${escapeHtml(sd.decoration)}` : ""}" style="width:28px;height:28px;font-size:13px;"><span class="avatar-letter">${escapeHtml((me.displayName || me.username || "?").charAt(0).toUpperCase())}</span></span>
-      </div>
-      <div class="profile-style-row">
-        <span class="profile-style-label">${t("ps.fx")}</span>
-        <select id="ps-effect" class="perm-select">
-          <option value="">${t("ps.fx.none")}</option>
-          ${uiContext.PROFILE_EFFECTS.map((e) => `<option value="${e.id}" ${sd.effect === e.id ? "selected" : ""}>${escapeHtml(t(`fx.${e.id}`))}</option>`).join("")}
-        </select>
-        <small class="settings-hint" style="margin:0">${t("ps.fx.hint")}</small>
-      </div>
-      <div class="admin-actions">
-        <button id="ps-style-save" class="primary" ${uiContext.profileStyleSaving ? "disabled" : ""}>
-          ${uiContext.profileStyleSaving ? t("common.saving") : t("ps.save")}
-        </button>
+    <div class="profile-gradient-control">
+      <label class="settings-check">
+        <input type="checkbox" id="ps-${kind}-on" ${enabled ? "checked" : ""} />
+        <span>${label}</span>
+      </label>
+      <div class="profile-gradient-stops">
+        ${colors.map((color, i) => `<input type="color" id="ps-${kind}-${i === 0 ? "a" : "b"}" aria-label="${escapeHtml(label)} — ${t(i === 0 ? "ps.color.first" : "ps.color.second")}" value="${escapeHtml(color)}" ${enabled ? "" : "disabled"} />`).join("")}
       </div>
     </div>
   `;
 }
 
+export function renderProfileStyleSection(me: Me): string {
+  const sd = uiContext.profileStyleDraft ?? styleDraftFromMe(me);
+  return `
+    <section class="profile-editor-section profile-style-section">
+      <h3>${t("ps.title")}</h3>
+      <fieldset class="profile-editor-controls" ${uiContext.profileStyleSaving ? "disabled" : ""}>
+      <div class="style-preset-row" role="group" aria-label="${t("ps.presets")}">
+        ${stylePresets.map(p => `<button type="button" class="style-preset" data-style-preset="${p.id}" style="--preset-a:${p.themeA};--preset-b:${p.themeB}"><i></i>${escapeHtml(t(`ps.${p.id}`))}</button>`).join("")}
+      </div>
+      ${renderProfileGradient("theme", sd.themeOn, [sd.themeA, sd.themeB])}
+      ${renderProfileGradient("grad", sd.gradOn, [sd.gradA, sd.gradB])}
+      <fieldset class="profile-badge-editor">
+        <legend>${t("ps.badge")}</legend>
+        <div class="profile-badge-fields">
+          <div class="profile-badge-emoji">
+            <input type="text" id="ps-badge-emoji" maxlength="8" spellcheck="false" aria-label="${t("ps.badge.emoji")}" placeholder="✨" value="${escapeHtml(sd.badgeEmoji)}" />
+            <button type="button" id="ps-badge-picker" class="ghost" aria-haspopup="dialog" aria-label="${t("ps.badge.pick")}" data-tooltip="${t("ps.badge.pick")}">${icon("smile", { size: 18 })}</button>
+          </div>
+          <input type="text" id="ps-badge-label" maxlength="48" aria-label="${t("ps.badge.label.ph")}" placeholder="${t("ps.badge.label.ph")}" value="${escapeHtml(sd.badgeLabel)}" />
+        </div>
+      </fieldset>
+      ${renderStyleChoices("decoration", t("ps.deco"), sd.decoration, [
+        { id: "", name: t("ps.deco.none") },
+        ...uiContext.AVATAR_DECORATIONS.map(d => ({ id: d.id, name: t(`deco.${d.id}`) }))
+      ])}
+      ${renderStyleChoices("effect", t("ps.fx"), sd.effect, [
+        { id: "", name: t("ps.fx.none") },
+        ...uiContext.PROFILE_EFFECTS.map(e => ({ id: e.id, name: t(`fx.${e.id}`) }))
+      ])}
+      ${renderMessageCardSettings(me, sd)}
+      </fieldset>
+      <div class="profile-section-footer">
+        ${renderSaveFeedback(styleFeedback)}
+        <button type="button" id="ps-style-save" class="primary" ${uiContext.profileStyleSaving ? "disabled" : ""}>
+          ${uiContext.profileStyleSaving ? t("common.saving") : t("ps.save")}
+        </button>
+      </div>
+    </section>
+  `;
+}
+
+function renderMessageCardSettings(me: Me, draft: ProfileStyleDraft): string {
+  const options: { id: MessageCardPreset; label: string }[] = [
+    { id: "", label: t("ps.message_card.none") },
+    { id: "outline", label: t("ps.message_card.outline") },
+    { id: "glass", label: t("ps.message_card.glass") },
+  ];
+  return `
+    <fieldset class="style-choices profile-message-card-settings">
+      <legend>${t("ps.message_card")}</legend>
+      <small class="settings-hint">${t("ps.message_card.hint")}</small>
+      <div class="style-options">
+        ${options.map(({ id, label }) => `
+          <label class="style-choice">
+            <input type="radio" name="ps-message-card" value="${id}" ${draft.messageCard === id ? "checked" : ""} />
+            <span class="profile-message-card-swatch${messageCardClass(id)}" aria-hidden="true"></span>
+            <span>${escapeHtml(label)}</span>
+          </label>
+        `).join("")}
+      </div>
+      <div class="profile-message-card-preview">
+        ${renderMessageCardExample(me, draft)}
+      </div>
+    </fieldset>
+  `;
+}
+
+function renderMessageCardExample(me: Me, draft: ProfileStyleDraft): string {
+  const edit = uiContext.state.profileEdit;
+  const displayName = edit.field === "displayName" ? edit.draftDisplayName.trim() : me.displayName;
+  const gradient = draft.gradOn ? `${draft.gradA},${draft.gradB}` : "";
+  return `
+    <div class="message-content${messageCardClass(draft.messageCard)}">
+      <div class="message-meta">
+        <span${nameGradientStyle(gradient)}>${escapeHtml(displayName || me.username)}</span>
+        ${badgeHtml(draft.badgeEmoji.trim(), draft.badgeLabel.trim())}
+      </div>
+      <div class="message-body">${t("ps.message_card.preview")}</div>
+    </div>`;
+}
+
 export async function saveProfileStyle(): Promise<void> {
+  if (uiContext.profileStyleSaving) return;
   const sd =
     uiContext.profileStyleDraft ??
     (uiContext.state.me ? styleDraftFromMe(uiContext.state.me) : null);
-  if (!sd || !uiContext.state.me) return;
+  const userId = uiContext.state.me?.id;
+  if (!sd || !userId) return;
   uiContext.profileStyleSaving = true;
+  styleFeedback = null;
   render();
   try {
     const updated = await uiContext.httpClient.put<Me>("/api/v1/users/me", {
@@ -335,35 +419,23 @@ export async function saveProfileStyle(): Promise<void> {
       badgeLabel: sd.badgeLabel.trim(),
       avatarDecoration: sd.decoration,
       profileEffect: sd.effect,
+      messageCard: sd.messageCard,
     });
-    uiContext.state.me = {
-      ...uiContext.state.me,
-      profileTheme: updated.profileTheme,
-      nameGradient: updated.nameGradient,
-      badgeEmoji: updated.badgeEmoji,
-      badgeLabel: updated.badgeLabel,
-      avatarDecoration: updated.avatarDecoration,
-      profileEffect: updated.profileEffect,
-    };
-    // Своё имя в чате/сайдбаре рисуется из state.members — обновим локально,
-    // не дожидаясь user.updated/refetch'а.
-    uiContext.state.members = uiContext.state.members.map((m) =>
-      m.userId === uiContext.state.me?.id
-        ? {
-            ...m,
-            profileTheme: updated.profileTheme,
-            nameGradient: updated.nameGradient,
-            badgeEmoji: updated.badgeEmoji,
-            badgeLabel: updated.badgeLabel,
-            avatarDecoration: updated.avatarDecoration,
-            profileEffect: updated.profileEffect,
-          }
-        : m,
-    );
+    if (uiContext.state.me?.id !== userId) return;
+    applyUserAppearanceUpdate(userId, {
+      profileTheme: updated.profileTheme ?? "",
+      nameGradient: updated.nameGradient ?? "",
+      badgeEmoji: updated.badgeEmoji ?? "",
+      badgeLabel: updated.badgeLabel ?? "",
+      avatarDecoration: updated.avatarDecoration ?? "",
+      profileEffect: updated.profileEffect ?? "",
+      messageCard: updated.messageCard ?? "",
+      updatedAt: updated.updatedAt,
+    });
     uiContext.profileStyleDraft = null;
-    setTransientStatus("Стиль профиля сохранён");
+    styleFeedback = { message: t("ps.saved") };
   } catch (err) {
-    uiContext.state.status = describeError(err);
+    styleFeedback = { message: describeError(err), error: true };
   } finally {
     uiContext.profileStyleSaving = false;
     render();
@@ -398,9 +470,9 @@ export function renderProfileEditBannerColor(): string {
   const colorValue = pe.draftBannerColor || "#5865f2";
   return `
     <div class="settings-slider-wrap" style="gap:12px; align-items:center;">
-      <input id="profile-banner-color-input" type="color" value="${escapeHtml(colorValue)}" />
-      <span id="profile-banner-color-val" class="settings-slider-val" style="min-width:120px;">${escapeHtml(pe.draftBannerColor || t("ap.accent.default"))}</span>
-      <button id="profile-banner-color-clear" class="ghost" data-tooltip="${t("pf.clear")}">${icon("x", { size: 14 })}</button>
+      <input id="profile-banner-color-input" type="color" aria-label="${t("pf.bannercolor")}" value="${escapeHtml(colorValue)}" />
+      <span id="profile-banner-color-val" class="settings-hint">${pe.draftBannerColor ? "" : t("ap.accent.default")}</span>
+      <button id="profile-banner-color-clear" class="ghost" aria-label="${t("pf.clear")}" data-tooltip="${t("pf.clear")}">${icon("x", { size: 14 })}</button>
     </div>
     <small class="profile-field-hint">${t("pf.bannercolor.hint")}</small>
     ${errBlock}
@@ -425,6 +497,8 @@ export function attachSettingsHandlers(): void {
     uiContext._sessionsError = null;
     uiContext.profileStyleDraft = null;
     uiContext.widgetsDraft = null;
+    widgetsFeedback = null;
+    styleFeedback = null;
     return;
   }
   // Wave 7 (I.13): редактор виджетов. Ленивая загрузка своих виджетов при
@@ -442,8 +516,11 @@ export function attachSettingsHandlers(): void {
     "input",
     (_event, inp) => {
       const i = Number(inp.dataset.widgetLabel);
-      if (uiContext.widgetsDraft?.[i])
+      if (uiContext.widgetsDraft?.[i]) {
         uiContext.widgetsDraft[i].label = inp.value;
+        widgetsFeedback = null;
+        clearSaveFeedback(".profile-widgets-section");
+      }
     },
     "delegate-403966",
   );
@@ -453,8 +530,11 @@ export function attachSettingsHandlers(): void {
     "input",
     (_event, inp) => {
       const i = Number(inp.dataset.widgetUrl);
-      if (uiContext.widgetsDraft?.[i])
+      if (uiContext.widgetsDraft?.[i]) {
         uiContext.widgetsDraft[i].url = inp.value;
+        widgetsFeedback = null;
+        clearSaveFeedback(".profile-widgets-section");
+      }
     },
     "delegate-404221",
   );
@@ -469,6 +549,7 @@ export function attachSettingsHandlers(): void {
         uiContext.widgetsDraft[i],
         uiContext.widgetsDraft[i - 1],
       ];
+      widgetsFeedback = null;
       render();
     },
     "delegate-404470",
@@ -485,6 +566,7 @@ export function attachSettingsHandlers(): void {
         uiContext.widgetsDraft[i + 1],
         uiContext.widgetsDraft[i],
       ];
+      widgetsFeedback = null;
       render();
     },
     "delegate-404802",
@@ -497,6 +579,7 @@ export function attachSettingsHandlers(): void {
       const i = Number(btn.dataset.widgetRemove);
       if (!uiContext.widgetsDraft) return;
       uiContext.widgetsDraft.splice(i, 1);
+      widgetsFeedback = null;
       render();
     },
     "delegate-405160",
@@ -509,6 +592,7 @@ export function attachSettingsHandlers(): void {
           if (!uiContext.widgetsDraft || uiContext.widgetsDraft.length >= 8)
             return;
           uiContext.widgetsDraft.push({ kind: "link", label: "", url: "" });
+          widgetsFeedback = null;
           render();
         },
         "bind-405080",
@@ -524,148 +608,68 @@ export function attachSettingsHandlers(): void {
         "bind-405308",
       )
     : undefined;
-  // Wave 7: «Стиль профиля». Чекбоксы триггерят render() (надо включить/
-  // выключить color-input'ы), цвета/текст пишут в draft без render(),
-  // превью градиента обновляется прямым DOM-стилем.
-  uiContext.rootEl.querySelector<HTMLInputElement>("#ps-theme-on")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>("#ps-theme-on"),
-        "change",
-        (e) => {
-          ensureStyleDraft().themeOn = (
-            e.currentTarget as HTMLInputElement
-          ).checked;
-          render();
-        },
-        "bind-405627",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLInputElement>("#ps-grad-on")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>("#ps-grad-on"),
-        "change",
-        (e) => {
-          ensureStyleDraft().gradOn = (
-            e.currentTarget as HTMLInputElement
-          ).checked;
-          render();
-        },
-        "bind-405821",
-      )
-    : undefined;
-  const updateGradPreview = (): void => {
-    const sd = ensureStyleDraft();
-    const prev =
-      uiContext.rootEl.querySelector<HTMLSpanElement>("#ps-grad-preview");
-    if (!prev) return;
-    if (sd.gradOn) {
-      prev.style.background = `linear-gradient(90deg,${sd.gradA},${sd.gradB})`;
-      prev.style.webkitBackgroundClip = "text";
-      prev.style.backgroundClip = "text";
-      prev.style.color = "transparent";
-    }
-  };
-  uiContext.rootEl.querySelector<HTMLInputElement>("#ps-theme-a")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>("#ps-theme-a"),
-        "input",
-        (e) => {
-          ensureStyleDraft().themeA = (
-            e.currentTarget as HTMLInputElement
-          ).value;
-        },
-        "bind-406431",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLInputElement>("#ps-theme-b")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>("#ps-theme-b"),
-        "input",
-        (e) => {
-          ensureStyleDraft().themeB = (
-            e.currentTarget as HTMLInputElement
-          ).value;
-        },
-        "bind-406606",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLInputElement>("#ps-grad-a")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>("#ps-grad-a"),
-        "input",
-        (e) => {
-          ensureStyleDraft().gradA = (
-            e.currentTarget as HTMLInputElement
-          ).value;
-          updateGradPreview();
-        },
-        "bind-406781",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLInputElement>("#ps-grad-b")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>("#ps-grad-b"),
-        "input",
-        (e) => {
-          ensureStyleDraft().gradB = (
-            e.currentTarget as HTMLInputElement
-          ).value;
-          updateGradPreview();
-        },
-        "bind-406979",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLInputElement>("#ps-badge-emoji")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>("#ps-badge-emoji"),
-        "input",
-        (e) => {
-          ensureStyleDraft().badgeEmoji = (
-            e.currentTarget as HTMLInputElement
-          ).value;
-        },
-        "bind-407177",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLInputElement>("#ps-badge-label")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>("#ps-badge-label"),
-        "input",
-        (e) => {
-          ensureStyleDraft().badgeLabel = (
-            e.currentTarget as HTMLInputElement
-          ).value;
-        },
-        "bind-407360",
-      )
-    : undefined;
-  // I.15–I.16: селекты рамки/эффекта. render() — чтобы обновить превью
-  // рамки рядом с селектом и на большом аватаре сверху.
-  uiContext.rootEl.querySelector<HTMLSelectElement>("#ps-decoration")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLSelectElement>("#ps-decoration"),
-        "change",
-        (e) => {
-          ensureStyleDraft().decoration = (
-            e.currentTarget as HTMLSelectElement
-          ).value;
-          render();
-        },
-        "bind-407672",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLSelectElement>("#ps-effect")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLSelectElement>("#ps-effect"),
-        "change",
-        (e) => {
-          ensureStyleDraft().effect = (
-            e.currentTarget as HTMLSelectElement
-          ).value;
-        },
-        "bind-407871",
-      )
-    : undefined;
+  const styleChecks = {
+    "ps-theme-on": "themeOn",
+    "ps-grad-on": "gradOn",
+  } as const;
+  for (const [id, field] of Object.entries(styleChecks)) {
+    const input = uiContext.rootEl.querySelector<HTMLInputElement>(`#${id}`);
+    bindEvent(input, "change", () => {
+      if (!input) return;
+      ensureStyleDraft()[field] = input.checked;
+      styleFeedback = null;
+      render();
+    }, id);
+  }
+
+  const styleFields = {
+    "ps-theme-a": "themeA",
+    "ps-theme-b": "themeB",
+    "ps-grad-a": "gradA",
+    "ps-grad-b": "gradB",
+    "ps-badge-emoji": "badgeEmoji",
+    "ps-badge-label": "badgeLabel",
+  } as const;
+  for (const [id, field] of Object.entries(styleFields)) {
+    const input = uiContext.rootEl.querySelector<HTMLInputElement>(`#${id}`);
+    bindEvent(input, "input", () => {
+      if (!input) return;
+      ensureStyleDraft()[field] = input.value;
+      styleFeedback = null;
+      clearSaveFeedback(".profile-style-section");
+      updateSettingsProfilePreview();
+    }, id);
+  }
+  const badgePicker = uiContext.rootEl.querySelector<HTMLButtonElement>("#ps-badge-picker");
+  bindEvent(badgePicker, "click", () => {
+    const emoji = uiContext.rootEl.querySelector<HTMLInputElement>("#ps-badge-emoji");
+    if (!badgePicker || !emoji) return;
+    openEmojiPicker({
+      anchor: badgePicker,
+      returnFocusOnEscape: true,
+      onPick(value) {
+        emoji.value = value;
+        emoji.dispatchEvent(new Event("input", { bubbles: true }));
+        badgePicker.focus();
+      },
+    });
+  }, "profile-badge-picker");
+  delegate<HTMLElement, "click">(uiContext.rootEl, "[data-style-preset]", "click", (_, el) => {
+    const preset = stylePresets.find(p => p.id === el.dataset.stylePreset);
+    if (!preset) return;
+    const { themeA, themeB, gradA, gradB, decoration, effect } = preset;
+    Object.assign(ensureStyleDraft(), { themeA, themeB, gradA, gradB, decoration, effect, themeOn: true, gradOn: true });
+    styleFeedback = null;
+    render();
+  }, "profile-style-preset");
+  delegate<HTMLInputElement, "change">(uiContext.rootEl, '.style-choice input', "change", (_, input) => {
+    const draft = ensureStyleDraft();
+    if (input.name === "ps-decoration") draft.decoration = input.value;
+    else if (input.name === "ps-effect") draft.effect = input.value;
+    else if (input.name === "ps-message-card") draft.messageCard = normalizeMessageCard(input.value);
+    styleFeedback = null;
+    render();
+  }, "profile-style-choice");
   uiContext.rootEl.querySelector<HTMLButtonElement>("#ps-style-save")
     ? bindEvent(
         uiContext.rootEl.querySelector<HTMLButtonElement>("#ps-style-save"),

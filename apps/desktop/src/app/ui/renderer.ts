@@ -1,4 +1,9 @@
-import { patchChildren, patchElement } from "../dom";
+import { setFrameTitle } from "../tauriFrame";
+import { syncIncomingRingtone } from "../notificationSettings";
+import { syncAssistant } from "./assistantProfile";
+import { refreshWallpaper } from "../wallpaper";
+import { getAppearance, updateAppearance } from "../appearance";
+import { bindEvent, patchChildren, patchElement } from "../dom";
 import { canWorkspace } from "./capabilities";
 import { t } from "../i18n";
 import { icon } from "../icons";
@@ -48,9 +53,7 @@ import { rememberRenderedRows, updateMessageList } from "./messageList";
 import { renderModal } from "./modals";
 import {
   polishNativeControls,
-  presenceDotClass,
-  presenceLabel,
-  renderAvatar,
+  renderAccountIdentity,
   renderCategoryMenu,
   renderChannelMenu,
   renderMemberMenu,
@@ -66,14 +69,14 @@ import {
   updateVoicePresence,
   renderActiveVoiceAudioControls,
 } from "./voiceView";
+import { renderVoiceOverlays, syncVoiceStageContext } from "./voiceStageMedia";
 
 export function renderUserStrip(): string {
   const me = uiContext.state.me;
   const audio = renderActiveVoiceAudioControls() || renderActiveCallAudioControls();
   return `<footer class="user-strip${audio ? " with-audio" : ""}">
     <button id="open-self-profile" class="user user-btn" data-tooltip="Открыть профиль" aria-label="Открыть мой профиль" aria-haspopup="dialog" aria-expanded="${uiContext.state.modal === "userProfile" && uiContext.state.userProfileTarget === me?.id}">
-      <span class="user-strip-avatar-wrap">${renderAvatar({ avatarMediaId: me?.avatarMediaId, fallbackText: me?.displayName || me?.username || "?", sizePx: 32 })}<span class="presence-dot ${presenceDotClass(me?.presenceMode)}"></span></span>
-      <div class="user-strip-name"><div class="user-name">${escapeHtml(me?.displayName || me?.username || "—")}</div><div class="user-sub">${me?.customStatus ? escapeHtml(me.customStatus) : presenceLabel(me?.presenceMode)}</div></div>
+      ${renderAccountIdentity(me?.id ?? "", "strip")}
     </button>
     <div class="user-strip-actions">${audio || renderBellButton()}
       ${!audio && me?.isRoot ? `<button id="open-admin" class="ghost" data-tooltip="Админ-панель" aria-label="Админ-панель">${icon("shield")}</button>` : ""}
@@ -118,10 +121,18 @@ export function render(
   ) {
     uiContext._adminCreate = newAdminCreate();
   }
+  const { workspaces, selectedWorkspaceId, dmMode, me, callSnapshot, voiceSnapshot } = uiContext.state;
+  syncVoiceStageContext();
+  setFrameTitle(me ? (dmMode ? "Личные сообщения" : workspaces.find(w => w.id === selectedWorkspaceId)?.name || "Cirvo") : "Cirvo");
+  refreshWallpaper(!!(voiceSnapshot?.screenSharing || callSnapshot?.screenSharing));
   armStatusAutoClear();
   // Пере-рендер уносит hover-элемент из DOM — открытый тултип залипал бы.
   hideTooltip();
+  const incoming = uiContext.state.callSnapshot;
+  syncIncomingRingtone(incoming?.state === "incoming" ? incoming.callId : null,
+    !!uiContext.state.me && uiContext.state.me.presenceMode !== "dnd" && !!uiContext.httpClient.getTokens());
   if (!uiContext.httpClient.getTokens()) {
+    syncAssistant();
     renderAuth();
     return;
   }
@@ -135,6 +146,7 @@ export function render(
   }
   if (!regions.has("all") && uiContext.rootEl.querySelector(".shell")) {
     renderRegions(regions);
+    syncAssistant();
     return;
   }
   // C.4: фиксируем bottom-offset ДО уничтожения старого message-list,
@@ -153,6 +165,7 @@ export function render(
   }
 
   renderShell();
+  syncAssistant();
 
   // Wave 2: #typing-line пересоздан пустым — восстанавливаем из map.
   updateTypingLine();
@@ -218,8 +231,9 @@ export function renderShell(): void {
           })
           .join("")}
         <div class="ws-rail-spacer"></div>
-        <button id="ws-rail-create" class="ws-rail-icon ws-rail-add" data-tooltip="Создать воркспейс" aria-label="Создать воркспейс">+</button>
-        <button id="ws-rail-invite" class="ws-rail-icon ws-rail-add" data-tooltip="Принять инвайт" aria-label="Принять инвайт">↵</button>
+        <button id="rail-channels" class="ws-rail-icon rail-tool" aria-expanded="${!getAppearance().channelsCollapsed}" data-tooltip="${t("rail.channels")}" aria-label="${t("rail.channels")}">${icon("panel", {size:19})}</button>
+        <button id="ws-rail-create" class="ws-rail-icon rail-tool" data-tooltip="${t("rail.create")}" aria-label="${t("rail.create")}">${icon("plus", {size:19})}</button>
+        <button id="ws-rail-invite" class="ws-rail-icon rail-tool" data-tooltip="${t("rail.accept")}" aria-label="${t("rail.accept")}">${icon("join", {size:19})}</button>
       </aside>
       <aside class="ch-panel">
         <header class="ch-panel-header">
@@ -228,7 +242,7 @@ export function renderShell(): void {
               ? `<span class="ch-panel-title">${dmMode ? "Личные сообщения" : "Нет воркспейса"}</span>`
               : `<button id="open-ws-menu" class="ch-panel-title ch-panel-menu-btn" aria-haspopup="menu" aria-expanded="${uiContext.state.workspaceMenuOpen ? "true" : "false"}">
                  <span>${escapeHtml(selectedWorkspace.name)}</span>
-                 <span class="ch-panel-menu-glyph">${uiContext.state.workspaceMenuOpen ? "▴" : "▾"}</span>
+                 <span class="ch-panel-menu-glyph">${icon("chevron-down", { size: 16 })}</span>
                </button>`
           }
           ${uiContext.state.workspaceMenuOpen && !dmMode && selectedWorkspace ? renderWorkspaceHeaderMenu(selectedWorkspace, canModerate) : ""}
@@ -262,6 +276,7 @@ export function renderShell(): void {
       <div id="region-status">${uiContext.state.status ? `<div class="status-bar">${escapeHtml(uiContext.state.status)}</div>` : ""}</div>
       <div id="region-modal">${renderModal()}</div>
       <div id="region-call">${renderCallOverlay()}</div>
+      <div id="region-voice-overlays">${renderVoiceOverlays()}</div>
       ${renderChannelMenu()}
       ${renderWorkspaceMenu()}
       ${renderMemberMenu()}
@@ -271,6 +286,12 @@ export function renderShell(): void {
     </div>
   `,
   );
+  const panelToggle = uiContext.rootEl.querySelector<HTMLButtonElement>("#rail-channels");
+  if (panelToggle) bindEvent(panelToggle, "click", () => {
+    const collapsed = !getAppearance().channelsCollapsed;
+    updateAppearance({ channelsCollapsed: collapsed });
+    panelToggle.setAttribute("aria-expanded", String(!collapsed));
+  }, "toggle-channel-panel");
   rememberRenderedRows();
   attachShellHandlers();
   attachVoiceVideoStreams();
@@ -334,6 +355,7 @@ export function renderRegions(regions: ReadonlySet<RenderRegion>): void {
     );
   if (regions.has("voice")) {
     patch("#region-voice", renderVoiceStrip());
+    patch("#region-voice-overlays", renderVoiceOverlays());
     const channel = uiContext.state.channels.find(
       (c) => c.id === uiContext.state.selectedChannelId,
     );

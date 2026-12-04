@@ -1,110 +1,168 @@
 import { bindEvent, delegate } from "../dom";
+import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import type { PresenceMode } from "../types";
-import { saveStatus } from "./loaders";
+import type { AppState, PresenceMode } from "../types";
+import { saveCustomStatus, saveStatus } from "./loaders";
+
+type StatusMenu = NonNullable<AppState["statusMenu"]>;
+const saveDelayMs = 550;
+const statusBytes = 64;
+const encoder = new TextEncoder();
+let customTimer: ReturnType<typeof setTimeout> | null = null;
+let modeWrite = 0;
+let customWrite = 0;
 
 export function polishStatusMenu(): void {
-  const menu = uiContext.rootEl.querySelector<HTMLElement>(".status-menu");
-  if (menu) {
-    menu.style.maxHeight = `${Math.max(0, innerHeight - 16)}px`;
-    menu.style.maxWidth = `${Math.max(0, innerWidth - 16)}px`;
-    menu.style.overflowY = "auto";
-    const rect = menu.getBoundingClientRect();
-    const dx = rect.left < 8 ? 8 - rect.left : rect.right > innerWidth - 8 ? innerWidth - 8 - rect.right : 0;
-    const dy = rect.top < 8 ? 8 - rect.top : rect.bottom > innerHeight - 8 ? innerHeight - 8 - rect.bottom : 0;
-    if (dx) menu.style.left = `${parseFloat(menu.style.left) + dx}px`;
-    if (dy) menu.style.top = `${parseFloat(menu.style.top) + dy}px`;
-  }
   bindEvent(window, "resize", polishStatusMenu, "presence-menu-resize");
+  const menu = uiContext.rootEl.querySelector<HTMLElement>(".status-menu");
+  const anchor = uiContext.rootEl.querySelector<HTMLElement>("#open-status");
+  if (!menu || !anchor) return;
+  const margin = 8;
+  const rect = anchor.getBoundingClientRect();
+  const profile = anchor.closest(".user-profile-popup")?.getBoundingClientRect() ?? rect;
+  const { width, height } = menu.getBoundingClientRect();
+  const fitsBeside = profile.right + margin + width <= innerWidth - margin;
+  const x = fitsBeside ? profile.right + margin : rect.left;
+  const y = fitsBeside ? rect.top : rect.bottom + margin + height <= innerHeight - margin
+    ? rect.bottom + margin
+    : rect.top - margin - height;
+  menu.style.left = `${Math.max(margin, Math.min(x, innerWidth - margin - width))}px`;
+  menu.style.top = `${Math.max(margin, Math.min(y, innerHeight - margin - height))}px`;
+  menu.style.visibility = "visible";
+}
+
+function updateFeedback(menu: StatusMenu): void {
+  const feedback = uiContext.rootEl.querySelector("[data-status-feedback]");
+  if (!feedback) return;
+  feedback.textContent = t(`presence.menu.${menu.customState}`);
+  feedback.classList.toggle("is-error", menu.customState === "error");
+}
+
+function flushCustomStatus(menu: StatusMenu): void {
+  if (customTimer) clearTimeout(customTimer);
+  customTimer = null;
+  if (!menu.customDirty || uiContext.state.statusMenu !== menu) return;
+  const version = ++customWrite;
+  menu.customDirty = false;
+  menu.customState = "saving";
+  updateFeedback(menu);
+  void saveCustomStatus(menu.draftCustom.trim()).then((saved) => {
+    if (uiContext.state.statusMenu !== menu || version !== customWrite || menu.customDirty) return;
+    menu.customState = saved ? "saved" : "error";
+    menu.customDirty = !saved;
+    updateFeedback(menu);
+  });
+}
+
+function closeStatusMenu(): void {
+  const menu = uiContext.state.statusMenu;
+  if (!menu) return;
+  flushCustomStatus(menu);
+  uiContext.state.statusMenu = null;
+  render(new Set(["presence"]));
+  uiContext.rootEl.querySelector<HTMLElement>("#open-status")?.focus({ preventScroll: true });
+}
+
+function fitStatusText(text: string): string {
+  let bytes = 0;
+  let length = 0;
+  for (const char of text) {
+    bytes += encoder.encode(char).length;
+    if (bytes > statusBytes) break;
+    length += char.length;
+  }
+  return text.slice(0, length);
 }
 
 export function attachPresenceRegion(): void {
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#open-status")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>("#open-status"),
-        "click",
-        (ev) => {
-          const target = ev.currentTarget as HTMLElement;
-          const rect = target.getBoundingClientRect();
-          // Открываем popup НАД user-strip'ом (Discord-like): фиксируем нижний
-          // край popup'а к верху кнопки. Слева — у кнопки.
-          uiContext.state.statusMenu = {
-            x: Math.max(8, rect.left),
-            y: Math.max(8, rect.top - 8),
-            draftMode:
-              (uiContext.state.me?.presenceMode as PresenceMode) ?? "online",
-            draftCustom: uiContext.state.me?.customStatus ?? "",
-          };
-          render(new Set(["presence"]));
-        },
-        "bind-430228",
-      )
-    : undefined;
+  const root = uiContext.rootEl;
+  delegate(root, "#open-status", "click", () => {
+    if (!uiContext.state.me) return;
+    if (uiContext.state.statusMenu) {
+      closeStatusMenu();
+      return;
+    }
+    uiContext.state.statusMenu = {
+      pendingMode: null,
+      draftCustom: uiContext.state.me.customStatus ?? "",
+      customDirty: false,
+      customState: "idle",
+    };
+    render(new Set(["presence"]));
+    root.querySelector<HTMLElement>('.status-menu-option[aria-checked="true"]')?.focus({ preventScroll: true });
+  }, "presence-status-open");
 
-  uiContext.rootEl.querySelector<HTMLElement>("[data-status-menu-close]")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLElement>("[data-status-menu-close]"),
-        "click",
-        () => {
-          uiContext.state.statusMenu = null;
-          render(new Set(["presence"]));
-        },
-        "bind-430793",
-      )
-    : undefined;
+  delegate(root, "[data-status-menu-close]", "click", closeStatusMenu, "presence-status-close");
+  bindEvent(window, "keydown", (event) => {
+    if (event.key === "Escape" && uiContext.state.statusMenu) {
+      event.preventDefault();
+      event.stopPropagation();
+      closeStatusMenu();
+    }
+  }, "presence-menu-escape", true);
 
-  delegate<HTMLButtonElement, "click">(
-    uiContext.rootEl,
-    "[data-status-mode]",
-    "click",
-    (_event, btn) => {
-      if (!uiContext.state.statusMenu) return;
-      uiContext.state.statusMenu.draftMode = btn.dataset
-        .statusMode as PresenceMode;
-      render(new Set(["presence"]));
-    },
-    "delegate-431331",
-  );
+  delegate<HTMLButtonElement, "click">(root, "[data-status-mode]", "click", (_event, button) => {
+    const menu = uiContext.state.statusMenu;
+    const mode = button.dataset.statusMode as PresenceMode | undefined;
+    if (!menu || !mode) return;
+    const version = ++modeWrite;
+    menu.pendingMode = mode;
+    const request = saveStatus(mode);
+    render(new Set(["presence"]));
+    void request.then(() => {
+      if (uiContext.state.statusMenu === menu && modeWrite === version) {
+        menu.pendingMode = null;
+        render(new Set(["presence"]));
+      }
+    });
+  }, "presence-status-mode");
 
-  const statusCustomInput = uiContext.rootEl.querySelector<HTMLInputElement>(
-    "#status-custom-input",
-  );
-  if (statusCustomInput) {
-    bindEvent(
-      statusCustomInput,
-      "input",
-      () => {
-        if (uiContext.state.statusMenu)
-          uiContext.state.statusMenu.draftCustom = statusCustomInput.value;
-      },
-      "bind-431316",
-    );
-  }
+  delegate<HTMLButtonElement, "keydown">(root, "[data-status-mode]", "keydown", (event, button) => {
+    const buttons = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-status-mode]"));
+    const index = buttons.indexOf(button);
+    const direction = event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 :
+      event.key === "ArrowUp" || event.key === "ArrowLeft" ? -1 : 0;
+    if (!direction) return;
+    event.preventDefault();
+    const next = buttons[(index + direction + buttons.length) % buttons.length];
+    next?.click();
+    next?.focus();
+  }, "presence-status-mode-keys");
 
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#status-clear")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>("#status-clear"),
-        "click",
-        () => {
-          if (!uiContext.state.statusMenu) return;
-          uiContext.state.statusMenu.draftCustom = "";
-          void saveStatus(uiContext.state.statusMenu.draftMode, "");
-        },
-        "bind-431467",
-      )
-    : undefined;
-
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#status-save")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>("#status-save"),
-        "click",
-        () => {
-          if (!uiContext.state.statusMenu) return;
-          const { draftMode, draftCustom } = uiContext.state.statusMenu;
-          void saveStatus(draftMode, draftCustom);
-        },
-        "bind-431677",
-      )
-    : undefined;
+  const custom = root.querySelector<HTMLInputElement>("#status-custom-input");
+  const clear = root.querySelector<HTMLButtonElement>("#status-clear");
+  const onCustomInput = () => {
+    const menu = uiContext.state.statusMenu;
+    if (!menu || !custom) return;
+    menu.draftCustom = fitStatusText(custom.value);
+    if (menu.draftCustom !== custom.value) custom.value = menu.draftCustom;
+    if (clear) clear.disabled = !menu.draftCustom;
+    menu.customDirty = true;
+    menu.customState = "idle";
+    updateFeedback(menu);
+    if (customTimer) clearTimeout(customTimer);
+    customTimer = setTimeout(() => flushCustomStatus(menu), saveDelayMs);
+  };
+  bindEvent(custom, "input", (event) => {
+    if (!(event instanceof InputEvent && event.isComposing)) onCustomInput();
+  }, "presence-custom-input");
+  bindEvent(custom, "compositionend", onCustomInput, "presence-custom-composition");
+  bindEvent(custom, "blur", () => {
+    if (uiContext.state.statusMenu) flushCustomStatus(uiContext.state.statusMenu);
+  }, "presence-custom-blur");
+  bindEvent(root.querySelector(".status-menu-custom"), "submit", (event) => {
+    event.preventDefault();
+    if (uiContext.state.statusMenu) flushCustomStatus(uiContext.state.statusMenu);
+  }, "presence-custom-enter");
+  bindEvent(clear, "click", () => {
+    const menu = uiContext.state.statusMenu;
+    if (!menu || !custom) return;
+    menu.draftCustom = "";
+    menu.customDirty = true;
+    custom.value = "";
+    if (clear) clear.disabled = true;
+    flushCustomStatus(menu);
+    custom.focus();
+  }, "presence-custom-clear");
 }

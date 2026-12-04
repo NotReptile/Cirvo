@@ -73,7 +73,7 @@ function transportError(code: "network" | "timeout", message: string): ApiError 
 
 async function sendRequest(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
   try {
-    return await fetchWithTimeout(url, init, timeoutMs);
+    return await fetchWithTimeout(url, { ...init, redirect: "error" }, timeoutMs);
   } catch (err) {
     if (err instanceof FetchTimeoutError) {
       throw transportError("timeout", `Сервер не отвечает (таймаут ${Math.round(timeoutMs / 1000)} с)`);
@@ -157,7 +157,16 @@ export class HttpClient {
   private async doUpload(path: string, form: FormData): Promise<Response> {
     const headers: Record<string, string> = { Accept: "application/json" };
     if (this.tokens) headers["Authorization"] = `Bearer ${this.tokens.accessToken}`;
-    return sendRequest(`${this.baseUrl}${path}`, { method: "POST", headers, body: form }, UPLOAD_TIMEOUT_MS);
+    return sendRequest(this.requestUrl(path), { method: "POST", headers, body: form }, UPLOAD_TIMEOUT_MS);
+  }
+
+  private requestUrl(path: string): string {
+    // Пути вложений приходят от сервера. Авторизованные запросы используют
+    // только корневой путь выбранного API, включая режим локального Vite proxy.
+    if (!path.startsWith("/") || path.startsWith("//") || /[\\\u0000-\u001f]/.test(path)) {
+      throw new Error("Сервер вернул недопустимый путь API");
+    }
+    return `${this.baseUrl}${path}`;
   }
 
   // Идемпотентный GET при недоступности сервера (нет связи, таймаут, 502-504)
@@ -326,7 +335,7 @@ export class HttpClient {
     if (body !== undefined) headers["Content-Type"] = "application/json";
     if (withAuth && this.tokens) headers["Authorization"] = `Bearer ${this.tokens.accessToken}`;
     return sendRequest(
-      `${this.baseUrl}${path}`,
+      this.requestUrl(path),
       {
         method,
         headers,

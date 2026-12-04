@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { join } from "node:path";
 
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/**", route => route.fulfill({ json: { items: [], actions: [] } }));
@@ -33,10 +34,14 @@ test.beforeEach(async ({ page }) => {
       isActive: () => s.voiceSnapshot?.state === "active",
       getLocalStream: () => null,
       getRemoteStream: () => remote,
+      getLocalVideoStream: () => null,
+      getRemoteVideoStream: () => remote,
       getRemoteAudioTracks: () => ({ voice: remote.getAudioTracks()[0] ?? null, screen: null }),
       toggleMute: () => update({ muted: !s.voiceSnapshot.muted }),
       setMute: (muted: boolean) => update({ muted }),
+      setDeafened: () => {},
       setPttGate: () => {},
+      moveParticipant: async (...args: string[]) => { ((window as any).__moves ??= []).push(args); },
       toggleCamera: async () => update({ cameraOn: !s.voiceSnapshot.cameraOn }),
       toggleScreenShare: async () => update({ screenSharing: !s.voiceSnapshot.screenSharing }),
       leave: async () => { s.voiceSnapshot = null; qa.render(); },
@@ -71,6 +76,252 @@ test("voice stage fills available space and keeps controls at its bottom at ever
   }
 });
 
+test("sidebar moves voice members only with the role right and opens per-member volume", async ({ page }) => {
+  await page.evaluate(async () => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.capabilities.workspaceCapabilities.set("qa-ws", { mode: "known", actions: ["voice.move_members"] });
+    const s = qa.state();
+    const original = s.channels.find((ch: any) => ch.id === "qa-voice");
+    s.channels.push({ ...original, id: "qa-voice-next", name: "Вторая комната", position: 500 });
+    (window as any).__moves = [];
+    qa.render();
+  });
+
+  const person = page.locator('[data-voice-inline-session="peer-0"]');
+  await expect(person).toHaveAttribute("draggable", "true");
+  await person.click({ button: "right" });
+  await expect(page.getByRole("slider", { name: "Голос" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  const target = page.locator('[data-ch="qa-voice-next"]');
+  await person.dragTo(target);
+  await expect.poll(() => page.evaluate(() => (window as any).__moves)).toEqual([
+    ["qa-voice", "qa-voice-next", "peer-0"],
+  ]);
+
+  await target.click();
+  await expect(page.getByRole("button", { name: "Перейти в канал" })).toBeEnabled();
+  await page.evaluate(async () => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.capabilities.workspaceCapabilities.set("qa-ws", { mode: "known", actions: [] });
+    qa.render();
+  });
+  await expect(person).not.toHaveAttribute("draggable", "true");
+});
+
+test("participant menu distinguishes personal, self and server voice controls", async ({ page }) => {
+  const operations: { method: string; path: string; body: any }[] = [];
+  let useSfu = true;
+  await page.route("**/api/v1/media/config", route => route.fulfill({ json: {
+    iceServers: [], sfuUrl: useSfu ? "/sfu" : "",
+  } }));
+  await page.route(/\/api\/v1\/workspaces\/qa-ws\/members\/[^/]+\/voice$/, route => {
+    const request = route.request();
+    const userId = new URL(request.url()).pathname.split("/").at(-2);
+    const method = request.method();
+    const body = method === "PATCH" ? request.postDataJSON() : undefined;
+    operations.push({ path: userId!, method, body });
+    return route.fulfill({ json: { workspaceId: "qa-ws", userId, revision: 1,
+      serverMuted: false, serverDeafened: false, ...body } });
+  });
+  await page.route("**/api/v1/channels/qa-voice/voice/disconnect", route => {
+    const request = route.request();
+    operations.push({ path: "disconnect", method: request.method(), body: request.postDataJSON() });
+    return route.fulfill({ status: 204 });
+  });
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    const state = qa.state();
+    qa.capabilities.workspaceCapabilities.set("qa-ws", { mode: "known", actions: [
+      "channel.view", "voice.move_members", "voice.mute_members", "voice.deafen_members",
+      "voice.disconnect_members", "member.manage_role",
+    ] });
+    for (const participant of state.voiceSnapshot.participants) {
+      participant.membershipId = `membership-${participant.sessionId}`;
+      participant.serverMuted = false;
+      participant.serverDeafened = false;
+      participant.revision = 0;
+    }
+    state.voiceSnapshot.participants.push({
+      userId: "music", sessionId: "music-session", membershipId: "music-membership",
+      bot: "music", displayName: "Музыкальный бот", username: "music", joinedAt: "2026-10-10",
+    });
+    state.workspaces[0].ownerId = "qa-user-1";
+    state.wsRoles = [{ id: "qa-helper", code: "helper", name: "Помощник", assignable: true, position: 4, memberUserIds: [] }];
+    qa.render();
+  });
+
+  const self = page.locator("#open-self-profile");
+  await self.focus();
+  await page.keyboard.press("Shift+F10");
+  const menu = page.locator(".member-context-menu");
+  await expect(menu.locator('[data-member-action="self-mute"]')).toBeVisible();
+  await expect(menu.locator('[data-member-action="server-mute"]')).toBeVisible();
+  await expect(menu.locator('[data-member-submenu="roles"]')).toHaveCount(0);
+  await menu.locator('[data-member-action="self-mute"]').click();
+  await expect(menu.locator('[data-member-action="self-mute"]')).toHaveAttribute("aria-checked", "true");
+  await menu.locator('[data-member-action="server-deafen"]').click();
+  await expect.poll(() => operations).toContainEqual({ path: "qa-me", method: "PATCH", body: { serverDeafened: true } });
+  await expect(page.locator(".dlg-card")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(self).toBeFocused();
+
+  await page.locator('[data-voice-tile="peer-0"]').click({ button: "right" });
+  await menu.locator('[data-member-action="local-mute"]').click();
+  await expect(menu.locator('[data-member-action="local-mute"]')).toHaveAttribute("aria-checked", "true");
+  const personal = await page.evaluate(() => JSON.parse(localStorage.getItem("rucord.participantVolumes.v1") ?? "{}"));
+  expect(personal["qa-user-0"]?.muted).toBe(true);
+  const roles = menu.locator('[data-member-submenu="roles"]');
+  await roles.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.locator('#member-context-flyout [data-role-id="qa-helper"]')).toBeVisible();
+  await page.keyboard.press("ArrowLeft");
+  await expect(roles).toBeFocused();
+  useSfu = false;
+  await menu.locator('[data-member-action="server-mute"]').click();
+  await expect(page.locator(".dlg-body")).toContainText("отключает");
+  await page.locator(".dlg-cancel").click();
+  expect(operations.filter(operation => operation.path === "qa-user-0")).toHaveLength(0);
+  await expect(menu.locator('[data-member-action="server-mute"]')).toBeEnabled();
+  await menu.locator('[data-member-action="server-mute"]').click();
+  await page.locator(".dlg-confirm").click();
+  await expect.poll(() => operations).toContainEqual({ path: "qa-user-0", method: "PATCH", body: { serverMuted: true } });
+  await page.keyboard.press("Escape");
+
+  await page.locator('[data-voice-tile="peer-1"]').click({ button: "right" });
+  await expect(menu.locator('[data-member-action^="server-"], [data-member-action="disconnect"], [data-member-submenu]')).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await page.locator('[data-voice-inline-session="music-session"]').click({ button: "right" });
+  await expect(menu.getByRole("slider", { name: "Голос" })).toBeVisible();
+  await expect(menu.locator('[data-member-action^="server-"], [data-member-submenu="roles"]')).toHaveCount(0);
+  await menu.locator('[data-member-action="disconnect"]').click();
+  await expect.poll(() => operations).toContainEqual({ path: "disconnect", method: "POST",
+    body: { userId: "music", sessionId: "music-session", membershipId: "music-membership" } });
+  expect(operations.filter(operation => operation.path === "qa-user-0")).toHaveLength(1);
+});
+
+test("the move submenu opens on hover and mention edits the text draft without sending", async ({ page }) => {
+  let sends = 0;
+  await page.route("**/api/v1/channels/*/messages", route => {
+    if (route.request().method() === "POST") sends++;
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    const state = qa.state();
+    const ch = state.channels.find((item: any) => item.id === "qa-voice");
+    state.channels.push({ ...ch, id: "qa-voice-next", name: "Переговорная" });
+    qa.capabilities.workspaceCapabilities.set("qa-ws", { mode: "known", actions: ["voice.move_members"] });
+    qa.render();
+  });
+  await page.locator('[data-voice-tile="peer-0"]').click({ button: "right" });
+  await expect(page.locator('[data-member-action="mention"]')).toHaveCount(0);
+  await page.locator('[data-member-submenu="move"]').hover();
+  await expect(page.getByRole("menuitem", { name: "Переговорная" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  const draft = page.locator('#send-form textarea[name="body"]');
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().selectedChannelId = "qa-chat";
+    qa.capabilities.channelCapabilities.set("qa-chat", { mode: "known", actions: ["channel.view", "message.write", "message.mention"] });
+    qa.render();
+  });
+  await draft.fill("Проверить");
+  await page.locator('[data-member-user="qa-user-0"]').click({ button: "right" });
+  await page.locator('[data-member-action="mention"]').click();
+  await expect(draft).toHaveValue("Проверить @qa_user_0 ");
+  await expect(draft).toBeFocused();
+  expect(sends).toBe(0);
+  const saved = await page.evaluate(() => Object.keys(localStorage).some(key => localStorage.getItem(key) === "Проверить @qa_user_0 "));
+  expect(saved).toBe(true);
+});
+
+test("participant submenus cascade beside their trigger and keep pointer and keyboard navigation", async ({ page }) => {
+  await page.route("**/api/v1/workspaces/qa-ws/roles/qa-organizer/members/qa-user-0", route =>
+    route.fulfill({ status: 204 }));
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    const state = qa.state();
+    const channel = state.channels.find((item: any) => item.id === "qa-voice");
+    state.channels.push(
+      { ...channel, id: "qa-voice-next", name: "Переговорная" },
+      { ...channel, id: "qa-voice-project", name: "Рабочая комната" },
+    );
+    state.wsRoles = [
+      { id: "qa-organizer", code: "organizer", name: "Организаторы", assignable: true, position: 4, memberUserIds: [] },
+      { id: "qa-helper", code: "helper", name: "Помощники", assignable: true, position: 3, memberUserIds: [] },
+    ];
+    qa.capabilities.workspaceCapabilities.set("qa-ws", { mode: "known", actions: ["voice.move_members", "member.manage_role"] });
+    qa.render();
+  });
+
+  const member = page.locator('[data-voice-inline-session="peer-0"]');
+  const parent = page.locator("#member-context-main");
+  const flyout = page.locator("#member-context-flyout");
+  const roles = parent.locator('[data-member-submenu="roles"]');
+  const move = parent.locator('[data-member-submenu="move"]');
+  const save = async (label: string) => {
+    const directory = process.env.RUCORD_CASCADE_SCREEN_DIR;
+    if (directory) await page.screenshot({ path: join(directory, `${label}.png`) });
+  };
+  await member.click({ button: "right" });
+  await roles.hover();
+  await expect(roles).toHaveAttribute("aria-expanded", "true");
+  await expect(parent.getByRole("menuitem", { name: "Профиль" })).toBeVisible();
+  await expect(flyout).toHaveAttribute("data-side", "right");
+  const triggerBox = (await roles.boundingBox())!;
+  const parentBox = (await parent.boundingBox())!;
+  const flyoutBox = (await flyout.boundingBox())!;
+  expect(flyoutBox.x).toBeGreaterThanOrEqual(parentBox.x + parentBox.width);
+  expect(Math.abs(flyoutBox.y - triggerBox.y)).toBeLessThan(2);
+  await page.mouse.move(flyoutBox.x + 40, flyoutBox.y + 16, { steps: 12 });
+  await page.waitForTimeout(300);
+  await expect(flyout).toBeVisible();
+  await save("roles-right");
+  const organizer = flyout.getByRole("menuitemcheckbox", { name: "Организаторы" });
+  await organizer.click();
+  await expect(organizer).toHaveAttribute("aria-checked", "true");
+  await expect(organizer).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(flyout).toHaveCount(0);
+  await expect(roles).toBeFocused();
+
+  await move.hover();
+  await expect(flyout.getByRole("menuitem", { name: "Переговорная" })).toBeVisible();
+  await save("move-right");
+  await page.mouse.move(8, 8);
+  await expect(flyout).toHaveCount(0);
+  await move.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(flyout.getByRole("menuitem", { name: "Переговорная" })).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(flyout.getByRole("menuitem", { name: "Рабочая комната" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(move).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(parent).toHaveCount(0);
+  await expect(member.locator(".voice-inline-profile")).toBeFocused();
+
+  for (const viewport of [{ width: 800, height: 600 }, { width: 430, height: 460 }]) {
+    await page.setViewportSize(viewport);
+    await member.evaluate((element, size) => element.dispatchEvent(new MouseEvent("contextmenu", {
+      bubbles: true, cancelable: true, button: 2, clientX: size.width - 12, clientY: size.height - 12,
+    })), viewport);
+    await move.hover();
+    await expect(flyout).toHaveAttribute("data-side", "left");
+    const mainBox = (await parent.boundingBox())!;
+    const childBox = (await flyout.boundingBox())!;
+    expect(childBox.x).toBeGreaterThanOrEqual(7);
+    expect(childBox.x + childBox.width).toBeLessThanOrEqual(mainBox.x);
+    expect(childBox.y + childBox.height).toBeLessThanOrEqual(viewport.height - 7);
+    await save(`move-left-${viewport.width}`);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+  }
+});
+
 test("screen sharing gets available stage space and rearranges tiles without replacing videos", async ({ page }) => {
   const result = await page.evaluate(() => {
     const qa = (window as any).__CIRVO_QA__;
@@ -95,7 +346,7 @@ test("screen sharing gets available stage space and rearranges tiles without rep
     expect(primary.height).toBeGreaterThan(body.height * 0.55);
     expect(primary.width).toBeGreaterThan(body.width * 0.95);
     await expect(page.locator('.voice-room-actions [data-voice-action="screen"]')).toHaveAttribute("aria-pressed", "true");
-    await expect(page.locator('.voice-room-actions [data-voice-action="camera"]')).toBeDisabled();
+    await expect(page.locator('.voice-room-actions [data-voice-action="camera"]')).toBeEnabled();
   }
 });
 
@@ -121,6 +372,11 @@ test("stage and self-strip audio controls stay synchronized and preserve remote 
   expect(await videoMuted()).toBe(true);
   await page.locator('.voice-room-actions [data-voice-action="deafen"]').click();
   await expect(page.locator('[data-voice-action="deafen"][aria-pressed="false"]')).toHaveCount(2);
+  await expect(page.locator('[data-voice-action="mute"][aria-pressed="false"]')).toHaveCount(2);
+  await page.locator('.user-strip [data-voice-action="mute"]').click();
+  await page.locator('.user-strip [data-voice-action="deafen"]').click();
+  await page.locator('.user-strip [data-voice-action="deafen"]').click();
+  await expect(page.locator('[data-voice-action="mute"][aria-pressed="true"]')).toHaveCount(2);
   expect(await routerDeafened()).toBe(false);
   expect(await videoMuted()).toBe(true);
   await page.evaluate(() => {
@@ -175,26 +431,57 @@ test("switching text channels leaves a compact connection panel and functioning 
 });
 
 test("direct-call audio controls share one state between call bar and self strip", async ({ page }) => {
-  await page.evaluate(async () => {
-    const moduleUrl = "/src/app/state.ts";
-    const { uiContext } = await import(moduleUrl);
+  await page.evaluate(() => {
     const qa = (window as any).__CIRVO_QA__, s = qa.state();
     s.voiceSnapshot = null;
     s.selectedChannelId = "qa-chat";
     s.callSnapshot = { state: "active", peerUserId: "qa-user-0", muted: false, cameraOn: false, screenSharing: false,
       startedAt: Date.now(), via: "direct" };
-    const remote = new MediaStream();
+    const audio = new AudioContext();
+    const remote = audio.createMediaStreamDestination().stream;
+    const canvas = document.createElement("canvas");
+    canvas.width = 160;
+    canvas.height = 90;
+    const context = canvas.getContext("2d")!;
+    const local = canvas.captureStream(12);
+    const timer = window.setInterval(() => {
+      context.fillStyle = "#338877";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+    }, 80);
     const update = (patch: object) => { s.callSnapshot = { ...s.callSnapshot, ...patch }; qa.render(); };
-    uiContext.callMgr = {
+    qa.replaceCallManager({
       getSnapshot: () => s.callSnapshot, isActive: () => s.callSnapshot?.state === "active",
-      getLocalStream: () => null, getRemoteStream: () => remote,
+      getLocalStream: () => local, getRemoteStream: () => remote,
       toggleMute: () => update({ muted: !s.callSnapshot.muted }), setMute: (muted: boolean) => update({ muted }),
-      setPttGate: () => {}, hangup: () => { s.callSnapshot = null; qa.render(); },
-    };
+      setDeafened: () => {},
+      setPttGate: () => {},
+      hangup: () => {
+        window.clearInterval(timer);
+        for (const track of [...local.getTracks(), ...remote.getTracks()]) track.stop();
+        void audio.close();
+        s.callSnapshot = null;
+        qa.render();
+      },
+    });
     qa.render();
   });
   await expect(page.locator('[data-call-action="mute"]')).toHaveCount(2);
   await expect(page.locator('[data-call-action="deafen"]')).toHaveCount(2);
+  await expect(page.locator(".call-video-tile.self")).toBeVisible();
+  await expect.poll(() => page.locator("video[data-call-self]").evaluate((video: HTMLVideoElement) => {
+    if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.videoWidth !== 160) return false;
+    const pixel = document.createElement("canvas").getContext("2d")!;
+    pixel.drawImage(video, 0, 0, 1, 1);
+    const [red, green] = pixel.getImageData(0, 0, 1, 1).data;
+    return green > red + 50;
+  })).toBe(true);
+  await expect(page.locator(".call-video-tile.remote")).toBeHidden();
+  const slots = await page.evaluate(() => (window as any).__CIRVO_QA__.media.audioSlotIds() as string[]);
+  expect(slots.filter(id => id.startsWith("call:"))).toHaveLength(1);
+  await page.locator(".call-bar-info").click({ button: "right" });
+  await expect(page.locator('input[data-volume-kind="call"]')).toBeVisible();
+  await page.locator("[data-voice-volume-reset]").click();
+  await expect(page.locator('input[data-volume-kind="call"]')).toHaveCount(0);
   await page.locator('.user-strip [data-call-action="mute"]').click();
   await expect(page.locator('[data-call-action="mute"][aria-pressed="true"]')).toHaveCount(2);
   await page.locator('.call-bar [data-call-action="mute"]').click();
@@ -204,6 +491,36 @@ test("direct-call audio controls share one state between call bar and self strip
   expect(await page.locator("video[data-call-remote]").evaluate((el: HTMLVideoElement) => el.muted)).toBe(true);
   await page.locator('.user-strip [data-call-action="deafen"]').click();
   await expect(page.locator('[data-call-action="deafen"][aria-pressed="false"]')).toHaveCount(2);
+  await expect(page.locator('[data-call-action="mute"][aria-pressed="false"]')).toHaveCount(2);
+  expect(await page.locator("video[data-call-remote]").evaluate((el: HTMLVideoElement) => el.muted)).toBe(true);
   await page.locator("#call-hangup").click();
   await expect(page.locator('[data-call-action="mute"]')).toHaveCount(0);
+});
+
+test("stream tiles can be pinned, unpinned and expanded after switching layouts", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    for (const peer of qa.state().voiceSnapshot.participants.slice(1)) peer.screenSharing = true;
+    const source = document.createElement("canvas");
+    (window as any).__voiceRemote.addTrack(source.captureStream(12).getVideoTracks()[0]);
+    qa.render();
+  });
+  await expect(page.locator(".voice-stream-grid .sharing")).toHaveCount(2);
+  const pin = page.locator('[data-voice-pin="peer-1"]');
+  await pin.click();
+  await expect(pin).toHaveAttribute("aria-pressed", "true");
+  await pin.click();
+  await expect(page.locator(".voice-stream-grid .sharing")).toHaveCount(2);
+  await page.locator('[data-voice-stream="peer-1"] [data-voice-fs]').click();
+  await expect(page.locator('[data-voice-fullscreen="screen:peer-1"]')).toBeVisible();
+  await page.locator("[data-voice-fs-exit]").click();
+  await expect(page.locator("[data-voice-fullscreen]")).toHaveCount(0);
+  const quality = page.locator('.voice-room-actions [role="combobox"]');
+  const presets = await page.locator(".screen-quality-select option").allTextContents();
+  for (const preset of presets) {
+    await quality.click();
+    await page.getByRole("option", { name: preset, exact: true }).click();
+    await expect(quality).toContainText(preset);
+  }
 });

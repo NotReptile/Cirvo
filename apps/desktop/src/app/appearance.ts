@@ -3,7 +3,12 @@
 // модуль самодостаточный, чтобы его мог дёрнуть bootstrap до того,
 // как ui-state инициализирован.
 
-export type ThemeMode = "dark" | "light" | "auto";
+import { refreshWallpaper } from "./wallpaper";
+
+export type ThemeMode = "dark" | "light" | "auto" | "ocean" | "forest" | "plum" | "prism" | "aurora" | "blueprint" | "contour" | "eclipse" | "nightfall";
+export function hasThemeBackdrop(theme: ThemeMode): boolean {
+  return ["prism","aurora","blueprint","contour","eclipse","nightfall"].includes(theme);
+}
 export type Density = "cozy" | "compact";
 // Wave 7 (I.14): анимация GIF/APNG-аватаров. hover = статичный первый
 // кадр, анимация при наведении; never = всегда статичный кадр.
@@ -16,16 +21,24 @@ export interface AppearanceSettings {
   groupMessages: boolean; // склеивать подряд идущие от одного автора
   roleColors: boolean; // подсвечивать имя автора цветом роли
   gifAvatars: GifAvatarsMode;
+  reduceMotion: boolean;
+  panelOpacity: number;
+  glassBlur: number;
+  channelsCollapsed: boolean;
 }
 
 const LS_KEY = "cirvo:appearance";
 
 const DEFAULTS: AppearanceSettings = {
-  theme: "dark",
+  theme: "eclipse",
+  panelOpacity: 68,
+  glassBlur: 10,
+  channelsCollapsed: false,
   accent: "",
   density: "cozy",
   groupMessages: true,
   roleColors: true,
+  reduceMotion: false,
   gifAvatars: "always"
 };
 
@@ -70,7 +83,7 @@ export function updateAppearance(patch: Partial<AppearanceSettings>): Appearance
 // resolveTheme — для "auto" смотрит prefers-color-scheme. Вызывается
 // каждый раз при applyAppearance, чтобы при смене системной темы UI
 // подхватывал (плюс есть listener'а на matchMedia ниже).
-function resolveTheme(mode: ThemeMode): "dark" | "light" {
+function resolveTheme(mode: ThemeMode): Exclude<ThemeMode, "auto"> {
   if (mode === "auto") {
     const mq = typeof window !== "undefined" && window.matchMedia
       ? window.matchMedia("(prefers-color-scheme: light)")
@@ -84,16 +97,24 @@ export function applyAppearance(): void {
   if (typeof document === "undefined") return;
   const s = read();
   const root = document.documentElement;
+  root.toggleAttribute("data-reduce-motion", s.reduceMotion);
   root.dataset.theme = resolveTheme(s.theme);
+  root.toggleAttribute("data-layered-theme", hasThemeBackdrop(s.theme));
+  root.style.setProperty("--panel-opacity", String(Math.max(0.25, Math.min(1, s.panelOpacity / 100))));
+  root.style.setProperty("--panel-blur", Math.max(0, Math.min(24, s.glassBlur)) + "px");
+  root.toggleAttribute("data-channels-collapsed", s.channelsCollapsed);
+  refreshWallpaper();
   if (s.density === "compact") root.dataset.density = "compact";
   else delete root.dataset.density;
   if (s.accent) {
     root.style.setProperty("--accent", s.accent);
+    root.style.setProperty("--user-accent", s.accent);
     // Hover: чуть темнее основного. color-mix даёт ровный результат без
     // ручного rgb-arithmetic.
     root.style.setProperty("--accent-hover", `color-mix(in srgb, ${s.accent} 80%, black)`);
   } else {
     root.style.removeProperty("--accent");
+    root.style.removeProperty("--user-accent");
     root.style.removeProperty("--accent-hover");
   }
   if (!s.groupMessages) root.dataset.groupMessages = "off";

@@ -1,3 +1,5 @@
+import { VOICE_MESH_RESTRICTED } from "../call/voiceModeration";
+
 // Текст ошибки для пользователя. Вынесено из ui.ts, чтобы покрыть тестами.
 
 function describeDeviceError(err: DOMException): string {
@@ -27,6 +29,7 @@ export function describeError(err: unknown): string {
   if (typeof err === "object" && err !== null) {
     const e = err as { status?: unknown; code?: unknown; message?: unknown };
     if (typeof e.code === "string" && typeof e.message === "string") {
+      if (e.code === "voice_mesh_restricted") return VOICE_MESH_RESTRICTED;
       // Хранилище файлов: понятный текст вместо сырого ответа сервера
       // (старые серверы отвечают "object storage is not configured").
       if (e.code === "service_unavailable") return STORAGE_UNAVAILABLE;

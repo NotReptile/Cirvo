@@ -9,6 +9,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/NotReptile/Cirvo/services/core-api/internal/assistant"
 )
 
 type Querier interface {
@@ -20,17 +22,18 @@ const (
 	CodeAdmin     = "admin"
 	CodeModerator = "moderator"
 	CodeMember    = "member"
+	CodeAssistant = "bot.assistant"
 )
 
-// SeedDefaults вставляет 4 system-роли (owner/admin/moderator/member) для
+// SeedDefaults вставляет системные роли для
 // нового воркспейса. Идемпотентна через unique (workspace_id, code).
 func SeedDefaults(ctx context.Context, q Querier, workspaceID uuid.UUID) error {
 	for _, r := range defaultRoles {
 		if _, err := q.Exec(ctx,
-			`insert into workspace_roles (id, workspace_id, code, name, color, position, hoisted, base_action_mask, system)
-			 values ($1, $2, $3, $4, $5, $6, $7, $8, true)
+			`insert into workspace_roles (id, workspace_id, code, name, color, position, hoisted, base_action_mask, system, bot_key)
+			 values ($1, $2, $3, $4, $5, $6, $7, $8, true, $9)
 			 on conflict (workspace_id, code) do nothing`,
-			uuid.New(), workspaceID, r.Code, r.Name, r.Color, r.Position, r.Hoisted, r.Actions,
+			uuid.New(), workspaceID, r.Code, r.Name, r.Color, r.Position, r.Hoisted, r.Actions, r.BotKey,
 		); err != nil {
 			return err
 		}
@@ -45,7 +48,7 @@ func AssignSystemRole(ctx context.Context, q Querier, workspaceID, userID uuid.U
 	_, err := q.Exec(ctx,
 		`insert into workspace_role_members (workspace_id, role_id, user_id)
 		 select $1, wr.id, $2 from workspace_roles wr
-		 where wr.workspace_id = $1 and wr.code = $3
+		 where wr.workspace_id = $1 and wr.code = $3 and wr.bot_key is null
 		 on conflict (role_id, user_id) do nothing`,
 		workspaceID, userID, code,
 	)
@@ -87,6 +90,7 @@ type defaultRole struct {
 	Position int
 	Hoisted  bool
 	Actions  []string
+	BotKey   *string
 }
 
 func strp(s string) *string { return &s }
@@ -103,6 +107,7 @@ var defaultRoles = []defaultRole{
 			"message.moderate", "invite.manage", "audit.read", "member.manage_role", "member.kick",
 			"message.write", "message.react", "message.attach", "message.mention", "message.mention_everyone",
 			"workspace.update", "workspace.delete",
+			"voice.move_members", "voice.mute_members", "voice.deafen_members", "voice.disconnect_members",
 			"channel.view",
 		},
 	},
@@ -117,6 +122,7 @@ var defaultRoles = []defaultRole{
 			"message.moderate", "invite.manage", "audit.read", "member.manage_role", "member.kick",
 			"message.write", "message.react", "message.attach", "message.mention", "message.mention_everyone",
 			"workspace.update",
+			"voice.move_members", "voice.mute_members", "voice.deafen_members", "voice.disconnect_members",
 			"channel.view",
 		},
 	},
@@ -129,9 +135,19 @@ var defaultRoles = []defaultRole{
 		Actions: []string{
 			"channel.create", "channel.update", "channel.delete", "channel.manage_members",
 			"message.moderate", "invite.manage", "audit.read", "member.kick",
+			"voice.move_members", "voice.mute_members", "voice.deafen_members", "voice.disconnect_members",
 			"message.write", "message.react", "message.attach", "message.mention", "message.mention_everyone",
 			"channel.view",
 		},
+	},
+	{
+		Code:     CodeAssistant,
+		Name:     "Ассистент",
+		Color:    strp("#5865f2"),
+		Position: 30,
+		Hoisted:  true,
+		Actions:  []string{},
+		BotKey:   strp(assistant.Identity),
 	},
 	{
 		Code:     CodeMember,

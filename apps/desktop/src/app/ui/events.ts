@@ -2,10 +2,14 @@ import type { RealtimeEvent } from "../../realtime/realtimeClient";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import { removeHistoryMessage } from "./history";
+import { removeHistoryMessage, updateHistoryMessage } from "./history";
 import { invalidatePermissions } from "./capabilities";
 import { applyPresenceEvent } from "../presence";
 import { applySelfPresenceUpdate } from "./loaders";
+import { noteAssistantActivity } from "./assistantActivity";
+import { applyUserAppearanceUpdate } from "./profileAppearance";
+import { applyVoiceModerationToPeek, applyVoicePeekEvent } from "./voicePeeks";
+import { readVoiceModeration } from "../../call/voiceModeration";
 import type {
   Channel,
   ChannelCategory,
@@ -14,7 +18,6 @@ import type {
   NotificationItem,
   NotificationPayload,
   PresenceMode,
-  VoicePeekParticipant,
   Workspace,
 } from "../types";
 import {
@@ -27,6 +30,7 @@ import {
   markChannelRead,
   noteTyping,
   resyncAfterReconnect,
+  updateTypingLine,
 } from "./loaders";
 
 export function handleRealtimeEvent(event: RealtimeEvent): void {
@@ -83,6 +87,10 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
   if (event.event === "typing.start") {
     const p = event.payload as { channelId: string; userId: string };
     if (p?.channelId && p?.userId) noteTyping(p.channelId, p.userId);
+    return;
+  }
+  if (event.event === "assistant.activity") {
+    noteAssistantActivity(event, updateTypingLine);
     return;
   }
   // Wave 3: изменения дружбы — перетягиваем список (события редкие,
@@ -152,88 +160,21 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
     render();
     return;
   }
-  // User avatar / displayName changed. Обновляем state.members[*] и
-  // state.dms[*].peer + state.me если это мы.
   if (event.event === "user.updated") {
-    const p = event.payload as {
-      userId: string;
-      avatarMediaId?: string;
-      displayName?: string;
-    };
-    if (uiContext.state.me && uiContext.state.me.id === p.userId) {
-      uiContext.state.me = {
-        ...uiContext.state.me,
-        avatarMediaId: p.avatarMediaId || undefined,
-        displayName: p.displayName || uiContext.state.me.displayName,
-      };
+    const patch = event.payload as Record<string, unknown> | null;
+    if (typeof patch?.userId === "string") {
+      applyUserAppearanceUpdate(patch.userId, patch);
+      render();
     }
-    uiContext.state.members = uiContext.state.members.map((m) =>
-      m.userId === p.userId
-        ? {
-            ...m,
-            avatarMediaId: p.avatarMediaId || undefined,
-            displayName: p.displayName || m.displayName,
-          }
-        : m,
-    );
-    uiContext.state.dms = uiContext.state.dms.map((d) =>
-      d.peer.userId === p.userId
-        ? {
-            ...d,
-            peer: {
-              ...d.peer,
-              avatarMediaId: p.avatarMediaId || undefined,
-              displayName: p.displayName || d.peer.displayName,
-            },
-          }
-        : d,
-    );
-    render();
     return;
   }
-  // voice.joined/voice.left — обновляем глобальный voicePeekAll для
-  // ВСЕХ voice-каналов воркспейса, не только выбранного. Это и есть
-  // данные для inline-списка участников под voice-каналом в sidebar.
-  if (event.event === "voice.joined") {
-    const p = event.payload as VoicePeekParticipant & { channelId: string };
-    const list = uiContext.state.voicePeekAll[p.channelId] ?? [];
-    if (!list.some((x) => x.sessionId === p.sessionId)) {
-      uiContext.state.voicePeekAll = {
-        ...uiContext.state.voicePeekAll,
-        [p.channelId]: [...list, p],
-      };
-    }
-    if (
-      uiContext.state.voicePeek?.channelId === p.channelId &&
-      !uiContext.state.voicePeek.participants.some(
-        (x) => x.sessionId === p.sessionId,
-      )
-    ) {
-      uiContext.state.voicePeek = {
-        ...uiContext.state.voicePeek,
-        participants: [...uiContext.state.voicePeek.participants, p],
-      };
-    }
-    render();
+  if (event.event === "voice.joined" || event.event === "voice.left") {
+    applyVoicePeekEvent(event);
     return;
   }
-  if (event.event === "voice.left") {
-    const p = event.payload as { channelId: string; sessionId: string };
-    const list = uiContext.state.voicePeekAll[p.channelId] ?? [];
-    const next = list.filter((x) => x.sessionId !== p.sessionId);
-    const allCopy = { ...uiContext.state.voicePeekAll };
-    if (next.length === 0) delete allCopy[p.channelId];
-    else allCopy[p.channelId] = next;
-    uiContext.state.voicePeekAll = allCopy;
-    if (uiContext.state.voicePeek?.channelId === p.channelId) {
-      uiContext.state.voicePeek = {
-        ...uiContext.state.voicePeek,
-        participants: uiContext.state.voicePeek.participants.filter(
-          (x) => x.sessionId !== p.sessionId,
-        ),
-      };
-    }
-    render();
+  if (event.event === "voice.moderation_updated") {
+    const moderation = readVoiceModeration(event.payload);
+    if (moderation) applyVoiceModerationToPeek(moderation, event.channelId);
     return;
   }
   if (event.event === "channel.created") {
@@ -338,6 +279,16 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
       void loadDMs();
     }
     return;
+  }
+  if (event.event === "message.created" && event.channelId) {
+    const msg = event.payload as Message;
+    if (msg.kind === "bot_assistant" && msg.replyTo && event.workspaceId) {
+      noteAssistantActivity({
+        ...event, payload: { requestId: msg.replyTo.messageId, phase: "done" },
+      }, updateTypingLine);
+    } else if (msg.kind === "user" || !msg.kind) {
+      clearTyping(event.channelId, msg.authorId);
+    }
   }
   // C.5: события для не-активных каналов обрабатываем отдельно (unread).
   if (
@@ -449,8 +400,6 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
   switch (event.event) {
     case "message.created": {
       const msg = event.payload as Message;
-      // Сообщение пришло — его автор очевидно допечатал.
-      clearTyping(event.channelId!, msg.authorId);
       if (uiContext.state.messages.some((m) => m.id === msg.id)) return;
       uiContext.state.messages = [
         ...uiContext.state.messages,
@@ -472,11 +421,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
     }
     case "message.updated": {
       const msg = event.payload as Message;
-      uiContext.state.messages = uiContext.state.messages.map((m) =>
-        m.id === msg.id
-          ? { ...msg, reactions: msg.reactions ?? m.reactions ?? {} }
-          : m,
-      );
+      updateHistoryMessage(msg.id, m => ({ ...msg, reactions: msg.reactions ?? m.reactions ?? {} }));
       render(new Set(["messages"]));
       break;
     }
@@ -486,9 +431,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
         messageId: string;
         linkPreviews?: LinkPreview[];
       };
-      uiContext.state.messages = uiContext.state.messages.map((m) =>
-        m.id === p.messageId ? { ...m, linkPreviews: p.linkPreviews ?? [] } : m,
-      );
+      updateHistoryMessage(p.messageId, m => ({ ...m, linkPreviews: p.linkPreviews ?? [] }));
       render(new Set(["messages"]));
       break;
     }
@@ -512,9 +455,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
     }
     case "message.pinned": {
       const msg = event.payload as Message;
-      uiContext.state.messages = uiContext.state.messages.map((m) =>
-        m.id === msg.id ? { ...m, isPinned: true, pinnedAt: msg.pinnedAt } : m,
-      );
+      updateHistoryMessage(msg.id, m => ({ ...m, isPinned: true, pinnedAt: msg.pinnedAt }));
       if (uiContext.state.channelPinsChannelId === msg.channelId) {
         // Кладём в начало (свежеприкреплённое выше). Если уже есть — replace.
         const without = uiContext.state.channelPins.filter(
@@ -527,9 +468,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
     }
     case "message.unpinned": {
       const p = event.payload as { id: string; channelId: string };
-      uiContext.state.messages = uiContext.state.messages.map((m) =>
-        m.id === p.id ? { ...m, isPinned: false, pinnedAt: undefined } : m,
-      );
+      updateHistoryMessage(p.id, m => ({ ...m, isPinned: false, pinnedAt: undefined }));
       if (uiContext.state.channelPinsChannelId === p.channelId) {
         uiContext.state.channelPins = uiContext.state.channelPins.filter(
           (x) => x.id !== p.id,

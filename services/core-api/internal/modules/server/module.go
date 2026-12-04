@@ -6,28 +6,37 @@
 package server
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
+	"os"
+	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
+	"github.com/NotReptile/Cirvo/libs/shared-go/musicbot"
 	"github.com/NotReptile/Cirvo/libs/shared-go/objectstore"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
+	"github.com/NotReptile/Cirvo/services/core-api/internal/assistant"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/auditlog"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/authctx"
+	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/ice"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/routing"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/serversettings"
 )
 
 type Module struct {
-	db       *postgres.Pool
-	settings *serversettings.Provider
-	store    *objectstore.Lazy
-	logger   *slog.Logger
+	db        *postgres.Pool
+	settings  *serversettings.Provider
+	store     *objectstore.Lazy
+	logger    *slog.Logger
+	assistant *assistant.Runtime
 }
 
-func NewModule(db *postgres.Pool, settings *serversettings.Provider, store *objectstore.Lazy, logger *slog.Logger) *Module {
-	return &Module{db: db, settings: settings, store: store, logger: logger}
+func NewModule(db *postgres.Pool, settings *serversettings.Provider, store *objectstore.Lazy, runtime *assistant.Runtime, logger *slog.Logger) *Module {
+	return &Module{db: db, settings: settings, store: store, logger: logger, assistant: runtime}
 }
 
 func (m *Module) RegisterRoutes(router routing.Router) {
@@ -37,6 +46,13 @@ func (m *Module) RegisterRoutes(router routing.Router) {
 	router.Protected("POST /api/v1/server/users", m.handleCreateUser)
 	router.Protected("GET /api/v1/server/settings", m.handleGet)
 	router.Protected("PUT /api/v1/server/settings", m.handleUpdate)
+	router.Protected("GET /api/v1/server/bots", m.handleGetBots)
+	router.Protected("PUT /api/v1/server/bots", m.handleUpdateBots)
+	router.Protected("GET /api/v1/server/bots/library-folders", m.handleMusicFolders)
+	router.Protected("GET /api/v1/server/assistant/status", m.handleAssistantStatus)
+	router.Protected("GET /api/v1/server/assistant/models", m.handleAssistantModels)
+	router.Protected("POST /api/v1/server/assistant/load", m.handleAssistantLoad)
+	router.Protected("POST /api/v1/server/assistant/unload", m.handleAssistantUnload)
 	router.Protected("GET /api/v1/server/users", m.handleListUsers)
 	router.Protected("POST /api/v1/server/users/{userId}/ban", m.handleBanUser)
 	router.Protected("POST /api/v1/server/users/{userId}/unban", m.handleUnbanUser)
@@ -54,6 +70,7 @@ type settingsView struct {
 	StorageQuotaBytes       int64     `json:"storageQuotaBytes"`
 	MessageRetentionDays    int       `json:"messageRetentionDays"`
 	RegistrationOpen        bool      `json:"registrationOpen"`
+	CanManageBots           bool      `json:"canManageBots"`
 	UpdatedAt               time.Time `json:"updatedAt"`
 	UpdatedByUserID         string    `json:"updatedByUserId,omitempty"`
 }
@@ -99,7 +116,9 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := m.settings.Get(r.Context())
-	sharedhttp.WriteJSON(w, http.StatusOK, viewFromSnapshot(snap))
+	view := viewFromSnapshot(snap)
+	view.CanManageBots = serversettings.IsInstanceOwner(r.Context(), m.db, userID)
+	sharedhttp.WriteJSON(w, http.StatusOK, view)
 }
 
 func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
@@ -183,9 +202,115 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		TargetID:   "singleton",
 	})
 	snap := m.settings.Get(r.Context())
-	sharedhttp.WriteJSON(w, http.StatusOK, viewFromSnapshot(snap))
+	view := viewFromSnapshot(snap)
+	view.CanManageBots = serversettings.IsInstanceOwner(r.Context(), m.db, userID)
+	sharedhttp.WriteJSON(w, http.StatusOK, view)
 }
 
 func invalid(w http.ResponseWriter, r *http.Request, msg string) {
 	sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, msg)
+}
+
+func (m *Module) requireBotOwner(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
+	userID := authctx.MustUserID(r.Context())
+	if !serversettings.IsInstanceOwner(r.Context(), m.db, userID) {
+		sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "not found")
+		return uuid.Nil, false
+	}
+	return userID, true
+}
+
+func (m *Module) handleGetBots(w http.ResponseWriter, r *http.Request) {
+	if _, ok := m.requireBotOwner(w, r); !ok {
+		return
+	}
+	s, err := serversettings.LoadBots(r.Context(), m.db)
+	if err != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "bot settings unavailable")
+		return
+	}
+	sharedhttp.WriteJSON(w, http.StatusOK, s)
+}
+
+func (m *Module) handleUpdateBots(w http.ResponseWriter, r *http.Request) {
+	userID, ok := m.requireBotOwner(w, r)
+	if !ok {
+		return
+	}
+	var bots serversettings.Bots
+	if err := sharedhttp.ReadJSON(w, r, &bots); err != nil {
+		invalid(w, r, "malformed request body")
+		return
+	}
+	bots.MusicCatalogURL = strings.TrimSpace(bots.MusicCatalogURL)
+	if err := serversettings.ValidateMusicCatalog(bots.MusicCatalogURL); err != nil {
+		invalid(w, r, err.Error())
+		return
+	}
+	if !musicbot.ValidFolder(os.Getenv("CIRVO_MUSIC_LIBRARY_DIR"), bots.MusicLibraryFolder) {
+		invalid(w, r, "music library folder is unavailable")
+		return
+	}
+	if bots.MusicEnabled && !ice.SFUEnabled() {
+		invalid(w, r, "music bot requires SFU")
+		return
+	}
+	bots, err := m.assistant.Configure(r.Context(), bots, func(ctx context.Context, settings serversettings.Bots) error {
+		return m.persistBotSettings(ctx, userID, settings)
+	})
+	if err != nil {
+		writeAssistantError(w, r, err)
+		return
+	}
+	sharedhttp.WriteJSON(w, http.StatusOK, bots)
+}
+
+func (m *Module) persistBotSettings(ctx context.Context, userID uuid.UUID, bots serversettings.Bots) error {
+	tx, err := m.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	var oldCatalog, oldFolder string
+	if err := tx.QueryRow(ctx, `select music_catalog_url, music_library_folder
+		from server_settings where id = true for update`).Scan(&oldCatalog, &oldFolder); err != nil {
+		return err
+	}
+	if !bots.MusicEnabled || oldCatalog != bots.MusicCatalogURL || oldFolder != bots.MusicLibraryFolder {
+		if _, err = tx.Exec(ctx, `delete from voice_music_playback`); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(ctx, `
+		update server_settings set assistant_enabled = $1, assistant_endpoint = $2, assistant_model = $3,
+			music_enabled = $4, music_catalog_url = $5, music_library_folder = $6,
+			updated_at = now(), updated_by_user_id = $7,
+			assistant_provider = $8, assistant_models = $9::jsonb
+		where id = true`, bots.AssistantEnabled, bots.AssistantEndpoint, bots.AssistantModel,
+		bots.MusicEnabled, bots.MusicCatalogURL, bots.MusicLibraryFolder, userID, bots.AssistantProvider, bots.AssistantModels); err != nil {
+		return err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return err
+	}
+	m.settings.Invalidate()
+	auditlog.Record(ctx, m.db, m.logger, auditlog.Entry{
+		ActorID: userID, Action: auditlog.ActionServerSettingsUpdate, TargetType: "server_settings", TargetID: "bots",
+	})
+	return nil
+}
+
+func (m *Module) handleMusicFolders(w http.ResponseWriter, r *http.Request) {
+	if _, ok := m.requireBotOwner(w, r); !ok {
+		return
+	}
+	items, err := musicbot.ListFolders(os.Getenv("CIRVO_MUSIC_LIBRARY_DIR"))
+	if err != nil {
+		sharedhttp.WriteError(w, r, http.StatusServiceUnavailable, sharedhttp.CodeInternal, "music library unavailable")
+		return
+	}
+	sharedhttp.WriteJSON(w, http.StatusOK, struct {
+		Items            []string `json:"items"`
+		OnlineCatalogURL string   `json:"onlineCatalogUrl,omitempty"`
+	}{Items: items, OnlineCatalogURL: os.Getenv("CIRVO_MUSIC_CATALOG_INTERNAL_URL")})
 }

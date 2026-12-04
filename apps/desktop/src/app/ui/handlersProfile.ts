@@ -3,14 +3,20 @@ import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type { Me, PendingUpload } from "../types";
-import { setTransientStatus } from "./helpers";
 import { attachProfileEditHandlers } from "./workspaceSettings";
-import { openUserProfile } from "./profile";
+import { dismissAssistantProfile, openUserProfile } from "./profile";
+import { assistantId } from "./assistantProfile";
 
 export function attachProfileRegion(): void {
   delegate<HTMLElement, "click">(uiContext.rootEl, "[data-profile-user]", "click", (_event, el) => {
     if (el.dataset.profileUser) openUserProfile(el.dataset.profileUser, el);
   }, "open-inline-profile");
+  delegate<HTMLElement, "click">(uiContext.rootEl, "[data-assistant-profile]", "click", (_event, el) => {
+    const anchor = el.closest(".channel-menu")
+      ? uiContext.rootEl.querySelector<HTMLElement>(`.member-sidebar [data-member-user="${assistantId}"]`) ?? el
+      : el;
+    openUserProfile(assistantId, anchor);
+  }, "open-assistant-profile");
   const self = uiContext.rootEl.querySelector<HTMLButtonElement>("#open-self-profile");
   if (self) bindEvent(self, "click", () => {
     if (uiContext.state.me) openUserProfile(uiContext.state.me.id, self);
@@ -28,7 +34,11 @@ export function attachProfileRegion(): void {
     "[data-modal-close]",
     "click",
     (e, el) => {
-      if (e.target !== el && e.currentTarget !== e.target) return;
+      if (e.target !== el && !el.matches("button, [role=button]")) return;
+      if (el.closest("[data-nonmodal-profile]")) {
+        dismissAssistantProfile(true);
+        return;
+      }
       uiContext.state.modal = null;
       render();
     },
@@ -93,7 +103,8 @@ export function attachProfileRegion(): void {
                   updated.displayName ?? uiContext.state.me.displayName,
               };
             }
-            setTransientStatus("Аватар обновлён");
+            uiContext.state.status = "Аватар обновлён";
+            render();
           } catch (err) {
             uiContext.state.status = describeError(err);
             render();
@@ -125,7 +136,8 @@ export function attachProfileRegion(): void {
                   updated.displayName ?? uiContext.state.me.displayName,
               };
             }
-            setTransientStatus("Аватар удалён");
+            uiContext.state.status = "Аватар удалён";
+            render();
           } catch (err) {
             uiContext.state.status = describeError(err);
             render();

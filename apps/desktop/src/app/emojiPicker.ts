@@ -23,6 +23,7 @@ export interface EmojiPickerOpts {
   closeOnPick?: boolean;
   /** Показать поле «своя реакция» (короткий текст вместо эмодзи). */
   allowCustom?: boolean;
+  returnFocusOnEscape?: boolean;
 }
 
 type EmojiEntry = [string, string]; // [emoji, ключевые слова для поиска]
@@ -350,6 +351,7 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
     if (ev.key === "Escape") {
       ev.stopPropagation();
       closeEmojiPicker();
+      if (opts.returnFocusOnEscape) opts.anchor.focus();
     }
   };
   window.addEventListener("keydown", keyHandler, true);

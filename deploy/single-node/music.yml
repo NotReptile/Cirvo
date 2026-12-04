@@ -1,0 +1,22 @@
+# Optional read-only library mount. Use together with docker-compose.yml.
+services:
+  core-api:
+    environment:
+      CIRVO_MUSIC_LIBRARY_DIR: /music
+    volumes:
+      - type: bind
+        source: ${CIRVO_MUSIC_LIBRARY_HOST:?Set CIRVO_MUSIC_LIBRARY_HOST to an existing media directory}
+        target: /music
+        read_only: true
+        bind:
+          create_host_path: false
+  sfu:
+    environment:
+      CIRVO_MUSIC_LIBRARY_DIR: /music
+    volumes:
+      - type: bind
+        source: ${CIRVO_MUSIC_LIBRARY_HOST:?Set CIRVO_MUSIC_LIBRARY_HOST to an existing media directory}
+        target: /music
+        read_only: true
+        bind:
+          create_host_path: false

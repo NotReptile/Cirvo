@@ -4,16 +4,24 @@ import (
 	"context"
 
 	"github.com/google/uuid"
-	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
+	"github.com/jackc/pgx/v5"
 )
 
 type Action = string
 
+type Querier interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
 const (
-	roleOwner    = "owner"
-	roleMember   = "member"
-	ChannelView  = "channel.view"
-	MessageWrite = "message.write"
+	roleOwner              = "owner"
+	roleMember             = "member"
+	ChannelView            = "channel.view"
+	MessageWrite           = "message.write"
+	VoiceMoveMembers       = "voice.move_members"
+	VoiceMuteMembers       = "voice.mute_members"
+	VoiceDeafenMembers     = "voice.deafen_members"
+	VoiceDisconnectMembers = "voice.disconnect_members"
 )
 
 var AllActions = []string{
@@ -21,6 +29,7 @@ var AllActions = []string{
 	"message.moderate", "invite.manage", "audit.read", "member.manage_role", "member.kick",
 	"message.write", "message.react", "message.attach", "message.mention", "message.mention_everyone",
 	"workspace.update", "workspace.delete", "channel.view",
+	VoiceMoveMembers, VoiceMuteMembers, VoiceDeafenMembers, VoiceDisconnectMembers,
 }
 
 func LegacyActions(role string) []string {
@@ -35,7 +44,7 @@ func LegacyActions(role string) []string {
 		return result
 	}
 	result = append(result, "channel.create", "channel.update", "channel.delete", "channel.manage_members",
-		"message.moderate", "invite.manage", "audit.read", "member.kick", "message.mention_everyone")
+		"message.moderate", "invite.manage", "audit.read", "member.kick", "message.mention_everyone", VoiceMoveMembers, VoiceMuteMembers, VoiceDeafenMembers, VoiceDisconnectMembers)
 	if role == "admin" {
 		result = append(result, "workspace.update", "member.manage_role")
 	}
@@ -101,7 +110,7 @@ func (s Snapshot) Actions() []string {
 	return result
 }
 
-func LoadWorkspace(ctx context.Context, db *postgres.Pool, workspaceID, userID uuid.UUID) (Snapshot, error) {
+func LoadWorkspace(ctx context.Context, db Querier, workspaceID, userID uuid.UUID) (Snapshot, error) {
 	s := Snapshot{Base: map[Action]bool{}}
 	rows, err := db.Query(ctx, `select wm.role_code, wr.id, coalesce(wr.base_action_mask, '{}')
 	 from workspace_members wm
@@ -136,7 +145,7 @@ func LoadWorkspace(ctx context.Context, db *postgres.Pool, workspaceID, userID u
 
 // LoadChannels returns every channel's overlays in one query. channelID ==
 // uuid.Nil loads the workspace list; otherwise it loads only the requested ID.
-func LoadChannels(ctx context.Context, db *postgres.Pool, workspaceID, userID, channelID uuid.UUID, base Snapshot) (map[uuid.UUID]Snapshot, error) {
+func LoadChannels(ctx context.Context, db Querier, workspaceID, userID, channelID uuid.UUID, base Snapshot) (map[uuid.UUID]Snapshot, error) {
 	result := map[uuid.UUID]Snapshot{}
 	parents := map[uuid.UUID]*uuid.UUID{}
 	rows, err := db.Query(ctx, `with recursive candidates as (

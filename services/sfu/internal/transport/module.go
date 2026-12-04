@@ -22,13 +22,13 @@ import (
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
 	"github.com/NotReptile/Cirvo/libs/shared-go/jwtauth"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
+	"github.com/NotReptile/Cirvo/libs/shared-go/voicemembership"
 	sharedticket "github.com/NotReptile/Cirvo/libs/shared-go/wsticket"
 
 	"github.com/NotReptile/Cirvo/services/sfu/internal/rtc"
 )
 
 const (
-	readDeadline  = 60 * time.Second
 	writeDeadline = 10 * time.Second
 	pingInterval  = 25 * time.Second
 	maxReadBytes  = 1 << 17 // SDP с десятком m-line легко уходит за 32K
@@ -63,18 +63,18 @@ func (m *Module) handleConnect(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		claims, err := m.tickets.Consume(ctx, ticket, sharedticket.PurposeSFU)
 		cancel()
-		if err != nil || claims.ChannelID == uuid.Nil {
+		if err != nil || claims.ChannelID == uuid.Nil || claims.MembershipID == uuid.Nil {
 			sharedhttp.WriteError(w, r, http.StatusUnauthorized, sharedhttp.CodeAuthenticationFailed, "invalid websocket ticket")
 			return
 		}
-		m.connectAuthenticated(w, r, claims.UserID, claims.SessionID, claims.ChannelID)
+		m.connectAuthenticated(w, r, claims)
 		return
 	}
 	sharedhttp.WriteError(w, r, http.StatusUnauthorized, sharedhttp.CodeAuthenticationFailed, "websocket ticket required")
 }
 
-func (m *Module) connectAuthenticated(w http.ResponseWriter, r *http.Request, userID, sessionID, channelID uuid.UUID) {
-
+func (m *Module) connectAuthenticated(w http.ResponseWriter, r *http.Request, claims sharedticket.Claims) {
+	userID, sessionID, channelID := claims.UserID, claims.SessionID, claims.ChannelID
 	checkCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 	defer cancel()
 	alive, passwordPending := sessionStatus(checkCtx, m.db, sessionID, userID)
@@ -86,13 +86,17 @@ func (m *Module) connectAuthenticated(w http.ResponseWriter, r *http.Request, us
 		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodePasswordChangeRequired, "password change required")
 		return
 	}
-	if !isVoiceParticipant(checkCtx, m.db, channelID, sessionID) {
+	if !matchesMembership(checkCtx, m.db, claims) {
 		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "join the voice channel first")
 		return
 	}
 	visible, accessErr := channelacl.VisibleChannel(checkCtx, m.db, channelID, userID)
 	if accessErr != nil || !visible {
 		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "channel access unavailable")
+		return
+	}
+	if live, err := voicemembership.Renew(checkCtx, m.db, userID, sessionID, claims.MembershipID, nil); err != nil || !live {
+		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "voice membership unavailable")
 		return
 	}
 
@@ -111,18 +115,33 @@ func (m *Module) connectAuthenticated(w http.ResponseWriter, r *http.Request, us
 		return
 	}
 	defer peer.Close("ws closed")
-	m.trackConnection(peer, activeConnection{userID: userID, sessionID: sessionID, channelID: channelID, conn: wsConn})
+	peer.SetMembershipID(claims.MembershipID)
+	connection := activeConnection{userID: userID, sessionID: sessionID, channelID: channelID, membershipID: claims.MembershipID, conn: wsConn}
+	m.trackConnection(peer, connection)
 	defer m.untrackConnection(peer)
+	// Covers a transition between initial authorization and registration
+	// in the set that receives immediate invalidations.
+	verifyCtx, verifyCancel := context.WithTimeout(r.Context(), 3*time.Second)
+	policy, stillMember := m.membershipPolicy(verifyCtx, claims)
+	if stillMember {
+		peer.ApplyVoicePolicy(policy)
+	}
+	verifyCancel()
+	if !stillMember {
+		enforceAccess(peer, connection, false)
+		return
+	}
 
-	go pingLoop(r.Context(), wsConn)
-	m.readLoop(r.Context(), wsConn, peer)
+	connectionCtx, stopConnection := context.WithCancel(r.Context())
+	defer stopConnection()
+	go m.pingLoop(connectionCtx, stopConnection, wsConn, peer, claims)
+	m.readLoop(connectionCtx, wsConn, peer)
 }
 
 func (m *Module) readLoop(ctx context.Context, wsConn *websocket.Conn, peer *rtc.Peer) {
 	for {
-		readCtx, cancel := context.WithTimeout(ctx, readDeadline)
-		msgType, data, err := wsConn.Read(readCtx)
-		cancel()
+		// Pong frames are handled inside Read and don't satisfy a data-frame deadline.
+		msgType, data, err := wsConn.Read(ctx)
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
 				m.logger.Debug("sfu read loop ended", "error", err)
@@ -161,7 +180,8 @@ func (m *Module) readLoop(ctx context.Context, wsConn *websocket.Conn, peer *rtc
 	}
 }
 
-func pingLoop(ctx context.Context, wsConn *websocket.Conn) {
+func (m *Module) pingLoop(ctx context.Context, stopConnection context.CancelFunc, wsConn *websocket.Conn, peer *rtc.Peer, claims sharedticket.Claims) {
+	defer stopConnection()
 	ticker := time.NewTicker(pingInterval)
 	defer ticker.Stop()
 	for {
@@ -172,7 +192,13 @@ func pingLoop(ctx context.Context, wsConn *websocket.Conn) {
 			pingCtx, cancel := context.WithTimeout(ctx, writeDeadline)
 			err := wsConn.Ping(pingCtx)
 			cancel()
-			if err != nil {
+			if err != nil || !peer.IsCurrent() {
+				return
+			}
+			leaseCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			live, err := voicemembership.Renew(leaseCtx, m.db, claims.UserID, claims.SessionID, claims.MembershipID, nil)
+			cancel()
+			if err == nil && !live {
 				return
 			}
 		}
@@ -221,7 +247,7 @@ func sessionStatus(ctx context.Context, db *postgres.Pool, sessionID, userID uui
 	err := db.QueryRow(ctx,
 		`select s.revoked_at, u.must_change_password
 		 from user_sessions s join users u on u.id = s.user_id
-		 where s.id = $1 and s.user_id = $2`,
+		 where s.id = $1 and s.user_id = $2 and s.refresh_expires_at > now() and u.banned_at is null`,
 		sessionID, userID,
 	).Scan(&revoked, &passwordPending)
 	if err != nil || revoked != nil {
@@ -230,12 +256,14 @@ func sessionStatus(ctx context.Context, db *postgres.Pool, sessionID, userID uui
 	return true, passwordPending
 }
 
-func isVoiceParticipant(ctx context.Context, db *postgres.Pool, channelID, sessionID uuid.UUID) bool {
+func matchesMembership(ctx context.Context, db *postgres.Pool, claims sharedticket.Claims) bool {
 	var exists bool
 	err := db.QueryRow(ctx,
 		`select exists(select 1 from channel_participants cp join channels c on c.id = cp.channel_id
-		 where cp.channel_id = $1 and cp.session_id = $2 and c.archived_at is null)`,
-		channelID, sessionID,
+		 where cp.channel_id = $1 and cp.session_id = $2 and cp.membership_id = $3
+		 and cp.user_id = $4 and c.archived_at is null
+		 and (cp.lease_expires_at is null or cp.lease_expires_at > now()))`,
+		claims.ChannelID, claims.SessionID, claims.MembershipID, claims.UserID,
 	).Scan(&exists)
 	return err == nil && exists
 }

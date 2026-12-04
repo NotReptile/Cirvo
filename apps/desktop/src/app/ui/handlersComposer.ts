@@ -21,7 +21,7 @@ import {
   updateChannelPopup,
   updateMentionPopup,
 } from "./composer";
-import { saveDraft, setTransientStatus } from "./helpers";
+import { loadDraft, saveDraft, setTransientStatus } from "./helpers";
 import {
   maybeSendTyping,
   tryEditLastOwnMessage,
@@ -33,8 +33,8 @@ export function attachComposerRegion(): void {
   // mention-автокомплит: ловим `@<prefix>` перед каретой и показываем
   // popup. Все обновления — direct DOM, чтобы не дёргать render() и не
   // терять фокус/курсор в input'е (см. техдолг про инкрементальный апдейт).
-  const composerInput = uiContext.rootEl.querySelector<HTMLInputElement>(
-    '#send-form input[name="body"]',
+  const composerInput = uiContext.rootEl.querySelector<HTMLTextAreaElement>(
+    '#send-form textarea[name="body"]',
   );
   const mentionPopup =
     uiContext.rootEl.querySelector<HTMLDivElement>("#mention-popup");
@@ -115,6 +115,7 @@ export function attachComposerRegion(): void {
       composerInput,
       "keydown",
       (ev) => {
+        if (ev.isComposing || ev.key === "Enter" && ev.shiftKey) return;
         // Edit прошлого своего сообщения по стрелке вверх (Discord/Slack):
         // пустой композер + ArrowUp + не активен mention-popup и не идёт edit.
         if (
@@ -271,27 +272,47 @@ export function attachComposerRegion(): void {
         )
       : undefined;
 
-    // G.1.c: Ctrl+V вставка вложений из буфера. Любые file-items в
-    // clipboardData (картинка скриншота, скопированный файл из проводника) —
-    // прогоняем через uploadFiles. Текстовая вставка — стандартное поведение
-    // браузера, не трогаем (e.preventDefault не вызываем, если файлов нет).
+  }
+
+  if (composerInput) {
     bindEvent(
-      composerInput,
+      window,
       "paste",
       (ev) => {
-        const items = ev.clipboardData?.items;
-        if (!items || items.length === 0) return;
-        const files: File[] = [];
-        for (const item of Array.from(items)) {
-          if (item.kind !== "file") continue;
-          const f = item.getAsFile();
-          if (f) files.push(f);
+        const clipboard = ev.clipboardData;
+        const target = ev.target;
+        if (!composerInput.isConnected || composerInput.disabled || uiContext.state.modal ||
+            target instanceof Element && target !== composerInput &&
+            (target.closest('input, textarea, [contenteditable="true"]') ||
+              target !== document.body && !target.closest("main.content"))) return;
+        const attach = composerInput.form?.querySelector<HTMLInputElement>("#attach-input");
+        if (!clipboard || !attach || attach.disabled) return;
+        const files = Array.from(clipboard.files);
+        if (!files.length) {
+          for (const item of clipboard.items) {
+            if (item.kind !== "file") continue;
+            const file = item.getAsFile();
+            if (file) files.push(file);
+          }
         }
         if (files.length === 0) return;
         ev.preventDefault();
         void uploadFiles(files);
       },
-      "bind-501968",
+      "composer-paste-files",
+    );
+    bindEvent(
+      composerInput,
+      "keydown",
+      (ev) => {
+        if (ev.defaultPrevented || ev.key !== "Enter" || ev.isComposing || ev.keyCode === 229 ||
+            ev.shiftKey || ev.altKey || ev.metaKey || ev.ctrlKey) return;
+        ev.preventDefault();
+        const form = composerInput.form;
+        const submit = form?.querySelector<HTMLButtonElement>('button[type="submit"]');
+        if (submit && !submit.disabled) form?.requestSubmit(submit);
+      },
+      "composer-enter-submit",
     );
   }
 
@@ -303,12 +324,15 @@ export function attachComposerRegion(): void {
           e.preventDefault();
           const form = e.currentTarget as HTMLFormElement;
           const input =
-            form.querySelector<HTMLInputElement>('input[name="body"]');
-          if (!input || !uiContext.state.selectedChannelId) return;
-          const body = input.value.trim();
-          const attachmentIds = uiContext.state.pendingUploads.map((p) => p.id);
-          if (!body && attachmentIds.length === 0) return;
+            form.querySelector<HTMLTextAreaElement>('textarea[name="body"]');
           const channelIdSnapshot = uiContext.state.selectedChannelId;
+          if (!input || !channelIdSnapshot) return;
+          const body = input.value.trim();
+          const attachmentDraft = uiContext.state.attachmentDrafts.get(channelIdSnapshot);
+          if (attachmentDraft?.uploading) return;
+          const pendingSnapshot = attachmentDraft?.uploads ?? [];
+          const attachmentIds = pendingSnapshot.map((p) => p.id);
+          if (!body && attachmentIds.length === 0) return;
           // Wave 2: slash-команды. /nick — действие без отправки сообщения,
           // остальные трансформируют тело перед POST.
           const slash = transformSlashCommand(body);
@@ -338,13 +362,26 @@ export function attachComposerRegion(): void {
           const bodyToSend = slash.body;
           input.value = "";
           saveDraft(channelIdSnapshot, "");
-          const pendingSnapshot = uiContext.state.pendingUploads;
           const replyingSnapshot = uiContext.state.replyingTo;
-          uiContext.state.pendingUploads = [];
+          if (attachmentDraft) {
+            attachmentDraft.uploads = [];
+            attachmentDraft.sending += pendingSnapshot.length;
+          }
           uiContext.state.replyingTo = null;
           uiContext.state.windowStart = null;
           uiContext.state.stickToBottom = true; // отправил — едем вниз показать свой месседж
           render();
+          const restoreDraft = () => {
+            if (!loadDraft(channelIdSnapshot)) {
+              saveDraft(channelIdSnapshot, body);
+              if (uiContext.state.selectedChannelId === channelIdSnapshot) input.value = body;
+            }
+            if (attachmentDraft) attachmentDraft.uploads.unshift(...pendingSnapshot);
+            if (uiContext.state.selectedChannelId === channelIdSnapshot) {
+              uiContext.state.replyingTo ??= replyingSnapshot;
+            }
+            render();
+          };
           try {
             const created = await uiContext.httpClient.post<Message>(
               `/api/v1/channels/${channelIdSnapshot}/messages`,
@@ -377,11 +414,7 @@ export function attachComposerRegion(): void {
             if (slow) {
               setSlowMode(channelIdSnapshot, slow.retry);
               setTransientStatus(`Медленный режим: подожди ${slow.retry}с`);
-              input.value = body;
-              saveDraft(channelIdSnapshot, body);
-              uiContext.state.pendingUploads = pendingSnapshot;
-              uiContext.state.replyingTo = replyingSnapshot;
-              render();
+              restoreDraft();
               return;
             }
             // Body too long → предлагаем отправить тело как .txt-вложение.
@@ -436,21 +469,15 @@ export function attachComposerRegion(): void {
                   return;
                 } catch (fileErr) {
                   uiContext.state.status = describeError(fileErr);
-                  input.value = body;
-                  saveDraft(channelIdSnapshot, body);
-                  uiContext.state.pendingUploads = pendingSnapshot;
-                  uiContext.state.replyingTo = replyingSnapshot;
-                  render();
+                  restoreDraft();
                   return;
                 }
               }
             }
             uiContext.state.status = describeError(err);
-            input.value = body;
-            saveDraft(channelIdSnapshot, body);
-            uiContext.state.pendingUploads = pendingSnapshot;
-            uiContext.state.replyingTo = replyingSnapshot;
-            render();
+            restoreDraft();
+          } finally {
+            if (attachmentDraft) attachmentDraft.sending -= pendingSnapshot.length;
           }
         },
         "bind-502418",

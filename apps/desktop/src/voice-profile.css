@@ -1,0 +1,27 @@
+.voice-inline-profile {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: inherit;
+}
+
+.voice-inline-profile:hover { background: transparent; }
+
+.voice-inline-profile .voice-inline-name {
+  flex: 0 1 auto;
+}
+
+.voice-inline-profile .profile-badge,
+.voice-tile-overlay > .profile-badge {
+  flex: 0 0 auto;
+  margin-left: 0;
+}

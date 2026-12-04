@@ -14,6 +14,7 @@
 # `postgres` и `minio` должны быть в состоянии Up.
 
 set -euo pipefail
+umask 077
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENV_FILE="${CIRVO_BACKUP_ENV_FILE:-$ROOT/deploy/.env}"
@@ -36,7 +37,10 @@ MINIO_BUCKET="${MINIO_BUCKET:-rucord}"
 OUT_ROOT="${1:-$ROOT/backups}"
 TS="$(date -u +%Y%m%dT%H%M%SZ)"
 OUT="$OUT_ROOT/$TS"
-mkdir -p "$OUT/minio"
+mkdir -p "$OUT_ROOT"
+# Exclusive creation keeps concurrent runs from sharing or replacing a snapshot.
+mkdir "$OUT"
+mkdir "$OUT/minio"
 
 DC=(docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE")
 if [[ -n "${CIRVO_BACKUP_COMPOSE_OVERRIDE:-}" ]]; then

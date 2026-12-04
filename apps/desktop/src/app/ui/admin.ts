@@ -4,9 +4,12 @@ import type { ApiError } from "../../network/httpClient";
 import { confirmDialog, promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
+import { icon, type IconName } from "../icons";
+import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type {
+  AdminBotsSettings,
   AdminCreateState,
   AdminTab,
   AdminUser,
@@ -18,6 +21,8 @@ import { bytesToMb, mbToBytes } from "../units";
 import { formatTime } from "../util/format";
 import { escapeHtml } from "../util/html";
 import { setTransientStatus } from "./helpers";
+import { refreshAssistant } from "./assistantProfile";
+import { attachModelControls, renderModelControls } from "./assistantSettings";
 
 // ============================================================
 // D.2 — Admin panel
@@ -25,29 +30,31 @@ import { setTransientStatus } from "./helpers";
 
 export function renderAdminModal(): string {
   const a = uiContext.state.admin;
-  const tabs: { key: AdminTab; label: string }[] = [
-    { key: "settings", label: "Настройки" },
-    { key: "users", label: "Пользователи" },
-    { key: "metrics", label: "Метрики" },
+  const tabs: { key: AdminTab; label: string; glyph: IconName }[] = [
+    { key: "settings", label: "Настройки", glyph:"settings" },
+    { key: "users", label: "Пользователи", glyph:"users" },
+    { key: "metrics", label: "Метрики", glyph:"metrics" },
   ];
+  if (a.settings?.canManageBots) tabs.push({ key: "bots", label: "Боты", glyph:"assistant" });
   const tabsHtml = tabs
     .map(
       (t) =>
-        `<button class="admin-tab ${a.tab === t.key ? "active" : ""}" data-admin-tab="${t.key}">${t.label}</button>`,
+        `<button class="admin-tab ${a.tab === t.key ? "active" : ""}" aria-pressed="${a.tab === t.key}" data-admin-tab="${t.key}">${icon(t.glyph,{size:17})}${t.label}</button>`,
     )
     .join("");
   let body = "";
   if (a.tab === "settings") body = renderAdminSettings();
   else if (a.tab === "users") body = renderAdminUsers();
   else if (a.tab === "metrics") body = renderAdminMetrics();
+  else if (a.tab === "bots") body = renderAdminBots();
 
   return `
     <div class="modal-backdrop" data-modal-close>
-      <div class="modal modal-wide admin-modal" role="dialog">
+      <div class="modal modal-wide admin-modal" role="dialog" aria-labelledby="admin-title">
         <div class="modal-header">
-          <h3>Админ-панель</h3>
+          <h3 id="admin-title">${icon("shield")} Админ-панель</h3>
           <div class="modal-header-actions">
-            <button class="ghost modal-close-btn" data-modal-close>✕</button>
+            <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">${icon("x")}</button>
           </div>
         </div>
         <div class="admin-tabs">${tabsHtml}</div>
@@ -56,6 +63,143 @@ export function renderAdminModal(): string {
       </div>
     </div>
   `;
+}
+
+function renderAdminBots(): string {
+  const { bots, botFolders, botsBusy, botsError, onlineCatalogUrl } = uiContext.state.admin;
+  if (!bots) {
+    return botsError
+      ? `<div class="admin-error">${escapeHtml(botsError)}</div>`
+      : `<div class="search-empty">Загрузка…</div>`;
+  }
+  const folders = botFolders.includes(bots.musicLibraryFolder)
+    ? botFolders
+    : [bots.musicLibraryFolder, ...botFolders];
+  const musicSource = !bots.musicCatalogUrl ? "library" : bots.musicCatalogUrl === onlineCatalogUrl ? "commons" : "custom";
+  return `
+    <form id="admin-bots-form" class="admin-form">
+      <fieldset class="admin-bot-section">
+        <legend>Ассистент в чате</legend>
+        <label class="admin-field admin-field-bool">
+          <input type="checkbox" name="assistantEnabled"${bots.assistantEnabled ? " checked" : ""} />
+          <span>Отвечать на @assistant в текстовых каналах</span>
+        </label>
+        ${renderModelControls(bots, uiContext.state.admin.botModelCatalog)}
+      </fieldset>
+      <fieldset class="admin-bot-section">
+        <legend>Музыкальный бот</legend>
+        <label class="admin-field admin-field-bool">
+          <input type="checkbox" name="musicEnabled"${bots.musicEnabled ? " checked" : ""} />
+          <span>Включить в голосовых каналах</span>
+        </label>
+        <label class="admin-field">
+          <span class="admin-field-label">Папка медиатеки</span>
+          <select name="musicLibraryFolder">
+            ${folders.map((folder) => `<option value="${escapeHtml(folder)}"${folder === bots.musicLibraryFolder ? " selected" : ""}>${escapeHtml(folder || (botFolders.length ? "Корень медиатеки" : "Медиатека не подключена"))}</option>`).join("")}
+          </select>
+          <span class="admin-field-hint">Выберите папку из подключённой медиатеки сервера.</span>
+        </label>
+        <label class="admin-field">
+          <span class="admin-field-label">Источники поиска</span>
+          <select name="musicSource">
+            <option value="library"${musicSource === "library" ? " selected" : ""}>Только медиатека</option>
+            ${onlineCatalogUrl ? `<option value="commons"${musicSource === "commons" ? " selected" : ""}>Медиатека и Wikimedia Commons</option>` : ""}
+            <option value="custom"${musicSource === "custom" ? " selected" : ""}>Медиатека и свой каталог</option>
+          </select>
+        </label>
+        <label class="admin-field" data-custom-catalog ${musicSource === "custom" ? "" : "hidden"}>
+          <span class="admin-field-label">Адрес каталога Ogg Opus</span>
+          <input name="musicCatalogUrl" type="url" maxlength="1024" placeholder="https://music.example.com/catalog.json" value="${musicSource === "custom" ? escapeHtml(bots.musicCatalogUrl) : ""}" />
+        </label>
+      </fieldset>
+      <div class="admin-error" data-bots-error role="alert"${botsError ? "" : " hidden"}>${escapeHtml(botsError || "")}</div>
+      <div class="admin-actions"><button type="submit" class="primary"${botsBusy ? " disabled" : ""}>${botsBusy ? "Сохраняю…" : "Сохранить"}</button></div>
+    </form>
+  `;
+}
+
+async function loadAdminBots(): Promise<void> {
+  const state = uiContext.state.admin;
+  const account = uiContext.state.me?.id;
+  const server = uiContext.httpClient.baseUrl;
+  state.bots = null;
+  state.botModelCatalog = [];
+  state.onlineCatalogUrl = "";
+  state.botsError = null;
+  try {
+    const [bots, folders] = await Promise.all([
+      uiContext.httpClient.get<AdminBotsSettings>("/api/v1/server/bots"),
+      uiContext.httpClient.get<{ items: string[]; onlineCatalogUrl?: string }>("/api/v1/server/bots/library-folders"),
+    ]);
+    if (server !== uiContext.httpClient.baseUrl || account !== uiContext.state.me?.id) return;
+    state.bots = bots;
+    state.botFolders = folders.items;
+    state.onlineCatalogUrl = folders.onlineCatalogUrl || "";
+  } catch (err) {
+    if (server !== uiContext.httpClient.baseUrl || account !== uiContext.state.me?.id) return;
+    state.botsError = describeError(err);
+  }
+  render();
+}
+
+function attachAdminBotHandlers(): void {
+  const form = uiContext.rootEl.querySelector<HTMLFormElement>("#admin-bots-form");
+  if (!form) return;
+  attachModelControls(form);
+  const source = form.elements.namedItem("musicSource") as HTMLSelectElement;
+  const custom = form.querySelector<HTMLElement>("[data-custom-catalog]");
+  bindEvent(source, "change", () => { if (custom) custom.hidden = source.value !== "custom"; }, "music-source");
+  bindEvent(form, "submit", async (event) => {
+    event.preventDefault();
+    const state = uiContext.state.admin;
+    if (state.botsBusy) return;
+    const data = new FormData(form);
+    const managed = data.get("assistantProvider") === "ollama";
+    const saved = state.bots;
+    const settings: AdminBotsSettings = {
+      assistantEnabled: data.get("assistantEnabled") === "on",
+      assistantProvider: managed ? "ollama" : "chat_completions",
+      assistantModels: saved?.assistantModels ?? [],
+      assistantEndpoint: managed ? saved?.assistantEndpoint || "" : String(data.get("assistantEndpoint") ?? ""),
+      assistantModel: managed
+        ? String(data.get("managedModel") || (saved?.assistantProvider === "ollama" ? saved.assistantModel : ""))
+        : String(data.get("assistantModel") || ""),
+      musicEnabled: data.get("musicEnabled") === "on",
+      musicCatalogUrl: source.value === "commons" ? state.onlineCatalogUrl : source.value === "custom" ? String(data.get("musicCatalogUrl") ?? "").trim() : "",
+      musicLibraryFolder: String(data.get("musicLibraryFolder") ?? ""),
+    };
+    const submit = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
+    const alert = form.querySelector<HTMLElement>("[data-bots-error]")!;
+    const account = uiContext.state.me?.id;
+    const server = uiContext.httpClient.baseUrl;
+    const isCurrent = () => server === uiContext.httpClient.baseUrl && account === uiContext.state.me?.id;
+    state.botsBusy = true;
+    state.botsError = null;
+    submit.disabled = true;
+    submit.textContent = "Сохраняю…";
+    alert.hidden = true;
+    let updated = false;
+    try {
+      const result = await uiContext.httpClient.put<AdminBotsSettings>("/api/v1/server/bots", settings);
+      if (!isCurrent()) return;
+      state.bots = result;
+      updated = true;
+    } catch (err) {
+      if (!isCurrent()) return;
+      state.botsError = describeError(err);
+      alert.textContent = state.botsError;
+      alert.hidden = false;
+    } finally {
+      if (isCurrent()) state.botsBusy = false;
+      submit.disabled = false;
+      submit.textContent = "Сохранить";
+    }
+    if (updated) {
+      void refreshAssistant();
+      await loadAdminBots();
+      if (isCurrent()) setTransientStatus("Настройки ботов сохранены");
+    }
+  }, "admin-bots-submit");
 }
 
 export function renderAdminSettings(): string {
@@ -385,7 +529,7 @@ export function renderAdminUsers(): string {
           ${u.lastSeenAt ? `<div>Был: ${escapeHtml(formatTime(u.lastSeenAt))}</div>` : ""}
           ${u.bannedReason ? `<div class="admin-ban-reason">«${escapeHtml(u.bannedReason)}»</div>` : ""}
         </td>
-        <td class="admin-user-actions">${banBtn}${delBtn}</td>
+        <td><div class="admin-user-actions">${banBtn}${delBtn}</div></td>
       </tr>
     `;
     })
@@ -525,6 +669,7 @@ export async function loadAdminTab(tab: AdminTab): Promise<void> {
   if (tab === "settings") await loadAdminSettings();
   else if (tab === "users") await loadAdminUsers();
   else if (tab === "metrics") await loadAdminMetrics();
+  else if (tab === "bots") await loadAdminBots();
 }
 
 export async function loadAdminSettings(): Promise<void> {
@@ -579,6 +724,7 @@ export async function loadAdminMetrics(): Promise<void> {
 }
 
 export function attachAdminHandlers(): void {
+  attachAdminBotHandlers();
   delegate<HTMLButtonElement, "click">(
     uiContext.rootEl,
     ".admin-tab",

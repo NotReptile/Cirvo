@@ -2,14 +2,14 @@ package channelacl
 
 import (
 	"context"
-	"github.com/google/uuid"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
+	"github.com/google/uuid"
 )
 
 // VisibleChannels evaluates a batch without retaining grants between events.
 // Outer keys are user IDs, inner keys are channel IDs. Missing entries deny.
 // Empty or nil channel/user IDs mean no candidates, never an unrestricted query.
-func VisibleChannels(ctx context.Context, db *postgres.Pool, channelIDs, userIDs []uuid.UUID) (map[uuid.UUID]map[uuid.UUID]bool, error) {
+func VisibleChannels(ctx context.Context, db Querier, channelIDs, userIDs []uuid.UUID) (map[uuid.UUID]map[uuid.UUID]bool, error) {
 	result := map[uuid.UUID]map[uuid.UUID]bool{}
 	if len(channelIDs) == 0 || len(userIDs) == 0 {
 		return result, nil

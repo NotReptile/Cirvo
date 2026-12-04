@@ -3,7 +3,7 @@ import type { RealtimeClient, RealtimeEvent } from "../realtime/realtimeClient";
 import { buildAudioConstraints, buildVideoConstraints } from "./voiceSettings";
 import {
   acquireScreenShareStream,
-  releaseScreenAudio,
+  releaseScreenShare, isScreenShareCancelled,
 } from "./screenSharePicker";
 import { wrapMicStream, type MicPipeline } from "./denoiser";
 import { wrapCameraTrack, type CameraPipeline } from "./videoEffects";
@@ -89,8 +89,9 @@ export class CallManager {
   private screenAudioTrack: MediaStreamTrack | null = null;
   // PTT-гейт (см. voiceChannelManager): отделён от snapshot.muted.
   private pttGateOpen = true;
+  private deafened = false;
+  private pickingScreen = false;
   private remoteStream: MediaStream | null = null;
-  private remoteAudio: HTMLAudioElement | null = null;
   private iceServers: RTCIceServer[] | null = null;
   private pendingCandidates: RTCIceCandidateInit[] = [];
   private unsubscribeRealtime: (() => void) | null = null;
@@ -117,6 +118,7 @@ export class CallManager {
   constructor(
     private readonly http: HttpClient,
     private readonly realtime: RealtimeClient,
+    private readonly notify?: (message: string) => void,
   ) {
     this.unsubscribeRealtime = realtime.subscribe((event) => {
       if (!event.event.startsWith("call.")) return;
@@ -238,6 +240,7 @@ export class CallManager {
       callId = this.snapshot.callId;
     if (this.acceptingCall === callId) return;
     this.acceptingCall = callId;
+    this.update({ state: "connecting" });
     try {
       if (!(await this.incomingOffer?.promise)) return;
       if (this.pc !== pc || this.snapshot.callId !== callId) return;
@@ -247,6 +250,7 @@ export class CallManager {
 
       const answer = await pc.createAnswer();
       await pc.setLocalDescription(answer);
+      if (this.pc !== pc || this.snapshot.callId !== callId) return;
 
       this.realtime.send("call.answer", {
         call_id: callId,
@@ -254,7 +258,11 @@ export class CallManager {
         target_session_id: this.snapshot.peerSessionId,
         sdp: answer,
       });
-      this.update({ state: "connecting" });
+    } catch (error) {
+      if (this.pc !== pc || this.snapshot.callId !== callId) return;
+      this.sendHangup("media_failed");
+      this.teardown("media_failed");
+      throw error;
     } finally {
       if (this.acceptingCall === callId) this.acceptingCall = null;
     }
@@ -299,11 +307,16 @@ export class CallManager {
     this.applyAudioEnabled();
   }
 
+  setDeafened(value: boolean): void {
+    this.deafened = value;
+    this.applyAudioEnabled();
+  }
+
   // Мик-трек активен только если не замьючен И PTT-гейт открыт. Системный
   // звук screen-share (screenAudioTrack) не гейтим.
   private applyAudioEnabled(): void {
     if (!this.localStream) return;
-    const enabled = !this.snapshot.muted && this.pttGateOpen;
+    const enabled = !this.snapshot.muted && !this.deafened && this.pttGateOpen;
     for (const track of this.localStream.getAudioTracks()) {
       if (track === this.screenAudioTrack) continue;
       track.enabled = enabled;
@@ -314,20 +327,29 @@ export class CallManager {
     return this.snapshot.state === "active";
   }
 
-  async toggleCamera(): Promise<boolean> {
+  async toggleCamera(preview?: CameraPipeline): Promise<boolean> {
     if (!this.pc || !this.localStream || this.snapshot.state !== "active") {
+      preview?.dispose();
       return this.snapshot.cameraOn;
     }
     // Камера и screen-share делят один video sender — нельзя одновременно.
-    if (this.screenTrack) return false;
+    if (this.screenTrack || (preview && this.cameraTrack)) {
+      preview?.dispose();
+      return this.snapshot.cameraOn;
+    }
     if (!this.cameraTrack) {
-      const videoStream = await navigator.mediaDevices.getUserMedia({
-        video: buildVideoConstraints(),
-      });
-      const rawTrack = videoStream.getVideoTracks()[0];
-      if (!rawTrack) return false;
-      // Wave 9: эффект камеры (размытие фона); для effect=none прозрачный.
-      this.cameraPipeline = await wrapCameraTrack(rawTrack);
+      const owner = this.localStream;
+      if (!preview) {
+        const stream = await navigator.mediaDevices.getUserMedia({video: buildVideoConstraints()});
+        const raw = stream.getVideoTracks()[0];
+        if (!raw) return false;
+        preview = await wrapCameraTrack(raw);
+      }
+      if (this.localStream !== owner || this.screenTrack || this.cameraTrack || !this.pc) {
+        preview.dispose();
+        return this.snapshot.cameraOn;
+      }
+      this.cameraPipeline = preview;
       const track = this.cameraPipeline.track;
       this.cameraTrack = track;
       this.localStream.addTrack(track);
@@ -370,16 +392,29 @@ export class CallManager {
       return this.snapshot.screenSharing;
     }
     if (!this.screenTrack) {
+      if (this.pickingScreen) return false;
+      this.pickingScreen = true;
+      const owner = this.localStream;
       let displayStream: MediaStream;
+      let audioNotice: string | undefined;
       try {
         // K.5/K.9: своя capture-pipeline через Tauri, если доступна.
         const result = await acquireScreenShareStream();
         displayStream = result.stream;
-      } catch {
-        return false;
+        audioNotice = result.audioNotice;
+      } catch (err) {
+        if (isScreenShareCancelled(err)) return false;
+        throw new Error("Не удалось начать демонстрацию. Выбери источник ещё раз.");
+      } finally {
+        this.pickingScreen = false;
       }
       const track = displayStream.getVideoTracks()[0];
       if (!track) return false;
+      if (owner !== this.localStream || this.snapshot.state !== "active") {
+        releaseScreenShare(track, displayStream.getAudioTracks()[0] ?? null);
+        for (const t of displayStream.getTracks()) t.stop();
+        return false;
+      }
       this.screenTrack = track;
       const audioTrack = displayStream.getAudioTracks()[0] ?? null;
       this.screenAudioTrack = audioTrack;
@@ -431,6 +466,7 @@ export class CallManager {
         await this.renegotiate();
       }
       this.update({ screenSharing: true, cameraOn: false });
+      if (audioNotice) this.notify?.(audioNotice);
       return true;
     }
     const track = this.screenTrack;
@@ -464,7 +500,7 @@ export class CallManager {
         }
       }
     }
-    void releaseScreenAudio();
+    releaseScreenShare(track, screenAudio);
     await this.renegotiate();
     this.update({ screenSharing: false });
     return false;
@@ -521,6 +557,7 @@ export class CallManager {
     }
     this.micPipeline = pipeline;
     this.localStream = pipeline.stream;
+    this.applyAudioEnabled();
   }
 
   private createPeerConnection(): void {
@@ -540,11 +577,16 @@ export class CallManager {
     pc.ontrack = (event) => {
       if (!this.remoteStream) {
         this.remoteStream = new MediaStream();
-        this.attachRemoteAudio();
       }
       for (const track of event.streams[0]?.getTracks() ?? [event.track]) {
         if (!this.remoteStream.getTracks().some((t) => t.id === track.id)) {
           this.remoteStream.addTrack(track);
+          if (track.kind === "video") {
+            const refresh = () => { if (this.pc === pc) this.emit(); };
+            track.addEventListener("mute", refresh);
+            track.addEventListener("unmute", refresh);
+            track.addEventListener("ended", refresh, { once: true });
+          }
         }
       }
       this.emit();
@@ -634,17 +676,6 @@ export class CallManager {
     }
   }
 
-  private attachRemoteAudio(): void {
-    if (!this.remoteStream) return;
-    if (!this.remoteAudio) {
-      this.remoteAudio = document.createElement("audio");
-      this.remoteAudio.autoplay = true;
-      this.remoteAudio.style.display = "none";
-      document.body.appendChild(this.remoteAudio);
-    }
-    this.remoteAudio.srcObject = this.remoteStream;
-  }
-
   private async onRealtimeEvent(event: RealtimeEvent): Promise<void> {
     if (!event.event.startsWith("call.")) return;
 
@@ -683,6 +714,7 @@ export class CallManager {
   }
 
   private async handleInvite(p: RelayPayload): Promise<void> {
+    if (p.call_id === this.snapshot.callId) return;
     const generation = this.generation;
     if (
       this.placingCall ||
@@ -878,14 +910,13 @@ export class CallManager {
       }
       this.localStream = null;
     }
-    if (this.screenTrack) this.screenTrack.onended = null;
+    if (this.screenTrack) {
+      this.screenTrack.onended = null;
+      releaseScreenShare(this.screenTrack, this.screenAudioTrack);
+    }
+    this.screenAudioTrack = null;
     this.cameraTrack = null;
     this.screenTrack = null;
-    if (this.remoteAudio) {
-      this.remoteAudio.srcObject = null;
-      this.remoteAudio.remove();
-      this.remoteAudio = null;
-    }
     this.remoteStream = null;
     this.pendingCandidates = [];
 

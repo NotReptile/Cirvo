@@ -1,6 +1,6 @@
 [package]
 name = "cirvo-desktop"
-version = "0.3.2"
+version = "0.4.1"
 description = "Cirvo desktop shell"
 authors = ["Cirvo"]
 edition = "2021"
@@ -26,12 +26,8 @@ tauri-plugin-global-shortcut = "2"
 # демонстрацию вашего экрана» (K.9), и даёт собственный picker (K.5).
 xcap = "0.0.14"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+jpeg-encoder = { version = "0.6", features = ["simd"] }
 base64 = "0.23"
-# K.5(c): WASAPI loopback на Windows для захвата системного звука. cpal
-# абстрагирует host-API; на Windows строит input-stream из output-device'а
-# в loopback-режиме. Mac/Linux пока не покрываем (ScreenCaptureKit и
-# PipeWire — отдельные интеграции).
-cpal = "0.18"
 # F.8: auto-update. Клиент проверяет latest.json на выбранном HTTPS-сервере
 # и проверяет подпись установщика; process — для relaunch
 # после установки. Только desktop (на mobile — сторы).
@@ -47,7 +43,10 @@ tauri-plugin-notification = "2"
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
 webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Storage_EnhancedStorage", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem"] }
 windows-core = "0.62"
+wasapi = "0.28"
+windows-sys = { version = "0.61", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [features]
 default = ["custom-protocol"]

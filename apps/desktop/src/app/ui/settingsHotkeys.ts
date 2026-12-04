@@ -146,7 +146,7 @@ export function renderHotkeyRow(
   return `
     <div class="hotkeys-row ${b.enabled ? "" : "disabled"} ${others.length > 0 ? "has-conflict" : ""}" data-hotkey-row="${def.id}">
       <label class="hotkeys-toggle" data-tooltip="${b.enabled ? t("hk.toggle.off") : t("hk.toggle.on")}">
-        <input type="checkbox" data-hotkey-toggle="${def.id}" ${b.enabled ? "checked" : ""} />
+        <input type="checkbox" data-hotkey-toggle="${def.id}" aria-label="${escapeHtml(hkLabel(def))}" ${b.enabled ? "checked" : ""} />
         <span class="hotkeys-toggle-track"></span>
       </label>
       <div class="hotkeys-info">

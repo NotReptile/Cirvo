@@ -4,6 +4,7 @@ import { uiContext } from "../state";
 import type { Channel, MentionOption } from "../types";
 import { escapeHtml } from "../util/html";
 import { channelPrefix } from "./channelView";
+import { assistantEnabled, assistantName } from "./assistantProfile";
 import { hasHistoryGap, loadHistoryGap, visibleRange } from "./history";
 import { loadOlderMessages } from "./loaders";
 import { updateMessageList } from "./messageList";
@@ -77,8 +78,11 @@ export function filterMentionMatches(query: string): MentionOption[] {
   const q = query.toLowerCase();
   const meId = uiContext.state.me?.id;
   const out: MentionOption[] = [];
+  if (assistantEnabled() && uiContext.rootEl.querySelector("#composer-assistant") && "assistant".startsWith(q)) {
+    out.push({ username: "assistant:", displayName: assistantName });
+  }
   for (const m of uiContext.state.members) {
-    if (m.userId === meId) continue;
+    if (m.bot || m.userId === meId) continue;
     if (!m.username.startsWith(q)) continue;
     out.push(m);
     if (out.length >= 8) break;
@@ -101,7 +105,7 @@ export function filterMentionMatches(query: string): MentionOption[] {
 }
 
 export function updateMentionPopup(
-  input: HTMLInputElement,
+  input: HTMLTextAreaElement,
   popup: HTMLDivElement,
 ): void {
   const caret = input.selectionStart ?? input.value.length;
@@ -149,25 +153,32 @@ export function hideMentionPopup(popup: HTMLDivElement): void {
 }
 
 export function applyMentionPick(
-  input: HTMLInputElement,
+  input: HTMLTextAreaElement,
   popup: HTMLDivElement,
   username: string,
 ): void {
   const caret = input.selectionStart ?? input.value.length;
   const head = input.value.slice(0, caret);
-  const tail = input.value.slice(caret);
   const m = head.match(uiContext.MENTION_TOKEN_RE);
   if (!m) return;
   // Сохраняем разделитель перед `@` (или пустоту, если start of line).
   const prefixLen = m[0].length - 1 - m[1].length;
   const startOfToken = head.length - m[0].length + prefixLen;
-  const replacement = "@" + username + " ";
-  const newValue = input.value.slice(0, startOfToken) + replacement + tail;
-  input.value = newValue;
-  const newCaret = startOfToken + replacement.length;
-  input.setSelectionRange(newCaret, newCaret);
+  insertMention(input, username, { start: startOfToken, end: caret });
   hideMentionPopup(popup);
+}
+
+export function insertMention(
+  input: HTMLTextAreaElement,
+  username: string,
+  completion?: { start: number; end: number },
+): void {
+  const start = completion?.start ?? input.selectionStart;
+  const end = completion?.end ?? input.selectionEnd;
+  const space = !completion && start > 0 && !/\s/.test(input.value[start - 1]) ? " " : "";
+  input.setRangeText(`${space}@${username} `, start, end, "end");
   input.focus();
+  input.dispatchEvent(new Event("input", { bubbles: true }));
 }
 
 export function filterChannelMatches(query: string): Channel[] {
@@ -189,7 +200,7 @@ export function filterChannelMatches(query: string): Channel[] {
 }
 
 export function updateChannelPopup(
-  input: HTMLInputElement,
+  input: HTMLTextAreaElement,
   popup: HTMLDivElement,
 ): void {
   const caret = input.selectionStart ?? input.value.length;
@@ -237,7 +248,7 @@ export function hideChannelPopup(popup: HTMLDivElement): void {
 }
 
 export function applyChannelPick(
-  input: HTMLInputElement,
+  input: HTMLTextAreaElement,
   popup: HTMLDivElement,
   name: string,
 ): void {
@@ -289,8 +300,8 @@ export function ensureSlowModeTicker(): void {
     }
     // Обновляем только composer-инпут (placeholder) и submit-кнопку без render() —
     // иначе сорвался бы фокус и каретка композера.
-    const input = uiContext.rootEl.querySelector<HTMLInputElement>(
-      '#send-form input[name="body"]',
+    const input = uiContext.rootEl.querySelector<HTMLTextAreaElement>(
+      '#send-form textarea[name="body"]',
     );
     const submit = uiContext.rootEl.querySelector<HTMLButtonElement>(
       '#send-form button[type="submit"]',

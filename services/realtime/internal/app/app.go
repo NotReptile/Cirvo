@@ -2,6 +2,8 @@ package app
 
 import (
 	"net/http"
+	"os"
+	"strings"
 
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
 	"github.com/NotReptile/Cirvo/services/realtime/internal/deps"
@@ -32,7 +34,7 @@ func NewServer(serviceName, version string, container deps.Container) *Server {
 	}
 
 	mux.Handle("/healthz", sharedhttp.HealthHandler(serviceName, version))
-	signalingModule := signaling.NewModule(container.Logger, container.DB, container.Hub)
+	signalingModule := signaling.NewModule(container.Logger, container.DB, container.Hub, strings.TrimSpace(os.Getenv("CIRVO_SFU_URL")) != "")
 	typingModule := typing.NewModule(container.Logger, container.DB, container.Hub)
 	server.registerModules(
 		transport.NewModule(container.Logger, container.DB, container.JWT, container.Hub, container.Journal, container.Tickets, signalingModule, typingModule),

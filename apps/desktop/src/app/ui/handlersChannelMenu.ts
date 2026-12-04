@@ -4,6 +4,7 @@ import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type { Channel, NotifLevel } from "../types";
+import { openChannelSettings } from "./channelSettings";
 import { setChannelNotifLevel, startUpdateInstall } from "./loaders";
 
 export function attachChannelMenuRegion(): void {
@@ -53,11 +54,7 @@ export function attachChannelMenuRegion(): void {
         return;
       }
       if (action === "invite") {
-        // Существующая модалка инвайтов завязана на workspace. Открываем её
-        // и подсказываем юзеру выбрать конкретный канал внутри.
-        uiContext.state.invitesOpen = true;
-        uiContext.state.status = `Создай инвайт в воркспейс — он привяжет нового участника, а доступ к #${ch.name} даст admin'у через настройки канала.`;
-        render();
+        openChannelSettings(ch, "invites");
         return;
       }
       if (action === "notif") {

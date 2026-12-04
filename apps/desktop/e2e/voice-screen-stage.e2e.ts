@@ -1,0 +1,362 @@
+import { expect, test } from "@playwright/test";
+
+const local = '[data-voice-stream="self"]';
+const peer = '[data-voice-stream="peer"]';
+const fullscreen = "[data-voice-fs]";
+const pip = "[data-voice-pip]";
+const fullscreenView = "[data-voice-fullscreen]";
+const fullscreenExit = "[data-voice-fs-exit]";
+
+test("the browser can present and close the selected share in its own picture-in-picture window", async ({page}) => {
+  test.skip(!(await page.evaluate(() => document.pictureInPictureEnabled)), "Browser PiP unavailable");
+  const tile = page.locator(peer);
+  await expect.poll(() => tile.locator("video").evaluate(v => (v as HTMLVideoElement).readyState)).toBeGreaterThan(1);
+  await tile.hover();
+  await tile.locator(pip).click();
+  await expect.poll(() => page.evaluate(() => document.pictureInPictureElement?.getAttribute("data-pip-source"))).toBe("peer");
+  await page.locator('[data-ch="qa-chat"]').click();
+  await expect.poll(() => page.evaluate(() => document.pictureInPictureElement?.getAttribute("data-pip-source"))).toBe("peer");
+  await page.evaluate(() => document.exitPictureInPicture());
+  await expect.poll(() => page.evaluate(() => document.pictureInPictureElement)).toBeNull();
+});
+
+test.beforeEach(async ({ page }) => {
+  await page.route("**/api/**", route => route.fulfill({ json: { items: [], actions: [] } }));
+  await page.route(/\/api\/v1\/channels\/qa-chat\/messages(?:\?.*)?$/, route => route.fulfill({ json: { items: [
+    { id: "preview-chat-2", channelId: "qa-chat", authorId: "qa-me", body: "Обсудим детали в чате.", createdAt: "2026-10-10T12:04:00Z" },
+    { id: "preview-chat-1", channelId: "qa-chat", authorId: "qa-user-0", body: "Вижу демонстрацию. Я на связи.", createdAt: "2026-10-10T12:02:00Z" },
+  ] } }));
+  await page.routeWebSocket("**/ws*", () => {});
+  await page.goto("/");
+  await page.waitForFunction(() => "__CIRVO_QA__" in window);
+  await page.evaluate(async () => {
+    const stateUrl = "/src/app/state.ts";
+    const { uiContext } = await import(stateUrl);
+    const qa = (window as any).__CIRVO_QA__;
+    uiContext.connState = "connected";
+    qa.seed(5);
+    const s = qa.state();
+    Object.assign(s.me, { displayName: "Илья", nameGradient: "#edbb91,#ebb3d1" });
+    s.members.find((member: any) => member.userId === "qa-user-0").displayName = "Мария";
+    s.selectedChannelId = "qa-voice";
+    const makeStream = (color: string, label: string) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = 480;
+      canvas.height = 270;
+      const context = canvas.getContext("2d")!;
+      const stream = canvas.captureStream(12);
+      const timer = setInterval(() => {
+        context.fillStyle = color;
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.fillStyle = "#fff";
+        context.font = "22px sans-serif";
+        context.fillText(label, 20, 40);
+      }, 70);
+      stream.getVideoTracks()[0].addEventListener("ended", () => clearInterval(timer));
+      return stream;
+    };
+    const sources = {
+      localCamera: makeStream("#6750a4", "Своя камера"), localScreen: makeStream("#285c4d", "Свой экран"),
+      peerCamera: makeStream("#294e86", "Камера участника"), peerScreen: makeStream("#874d4d", "Экран участника"),
+    };
+    s.voiceSnapshot = {
+      state: "active", channelId: "qa-voice", selfSessionId: "self", muted: false, cameraOn: true, screenSharing: true,
+      participants: [{ userId: "qa-me", sessionId: "self" }, { userId: "qa-user-0", sessionId: "peer", cameraOn: true, screenSharing: true }],
+    };
+    const stopLocal = async () => { s.voiceSnapshot = { ...s.voiceSnapshot, screenSharing: false }; qa.render(); };
+    qa.replaceVoiceManager({
+      getSnapshot: () => s.voiceSnapshot,
+      getLocalStream: () => sources.localCamera,
+      getRemoteStream: () => sources.peerCamera,
+      getLocalVideoStream: (slot: string) => slot === "camera" ? sources.localCamera : sources.localScreen,
+      getRemoteVideoStream: (_id: string, slot: string) => slot === "camera" ? sources.peerCamera : sources.peerScreen,
+      getRemoteAudioTracks: () => ({ voice: null, screen: null }),
+      isActive: () => true,
+      toggleScreenShare: stopLocal,
+    });
+    (window as any).__voiceStage = { sources, stopLocal, end: (source: "localScreen" | "peerScreen") => {
+      const track = sources[source].getVideoTracks()[0];
+      track.stop();
+      track.dispatchEvent(new Event("ended"));
+    } };
+    qa.render();
+  });
+});
+
+test("the camera and share keep separate videos, and selection, pin and fullscreen survive repaint", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const self = page.locator(local);
+  const remote = page.locator(peer);
+  await expect(page.locator(".voice-stream-grid [data-voice-stream]")).toHaveCount(2);
+  await expect(page.locator(".voice-strip-tiles [data-voice-tile]")).toHaveCount(2);
+  const tracksCorrect = await page.evaluate(() => {
+    const { sources } = (window as any).__voiceStage;
+    const streamFor = (selector: string) => document.querySelector<HTMLVideoElement>(selector)?.srcObject;
+    return streamFor('video[data-voice-self]') === sources.localCamera &&
+      streamFor('video[data-voice-peer="peer"]') === sources.peerCamera &&
+      streamFor('video[data-voice-screen-video="self"]') === sources.localScreen &&
+      streamFor('video[data-voice-screen-video="peer"]') === sources.peerScreen;
+  });
+  expect(tracksCorrect).toBe(true);
+  await expect.poll(() => page.locator(".voice-room video").evaluateAll(videos =>
+    videos.every(video => (video as HTMLVideoElement).readyState >= 2),
+  )).toBe(true);
+  await page.screenshot({ path: testInfo.outputPath("voice-camera-and-two-shares.png") });
+  const camera = await page.locator('video[data-voice-peer="peer"]').elementHandle();
+  const stream = await remote.locator("video").elementHandle();
+
+  await remote.getByRole("button", { name: /Показать стрим крупно/ }).click();
+  await expect(page.locator(`.voice-primary ${peer}`)).toBeVisible();
+  await expect(page.locator(`.voice-strip-tiles ${local}`)).toBeVisible();
+  await expect(page.locator(".voice-strip-tiles [data-voice-tile]")).toHaveCount(2);
+  await remote.hover();
+  await expect(remote.locator(".voice-tile-tools")).toHaveCSS("opacity", "1");
+  await page.screenshot({ path: testInfo.outputPath("voice-focused-share.png") });
+  expect(await remote.locator("video").evaluate((video, held) => video === held, stream)).toBe(true);
+  expect(await page.locator('video[data-voice-peer="peer"]').evaluate((video, held) => video === held, camera)).toBe(true);
+  await remote.getByRole("button", { name: "Закрепить" }).click();
+  await expect(remote.getByRole("button", { name: "Открепить" })).toHaveAttribute("aria-pressed", "true");
+  await expect(remote.getByRole("button", { name: "Открепить" })).toHaveAttribute("data-tooltip", /общей раскладке/);
+  await remote.locator(fullscreen).click();
+  const view = page.locator(fullscreenView);
+  await expect(view).toHaveAttribute("data-voice-fullscreen", "screen:peer");
+  await expect.poll(() => view.locator("video").evaluate(video => (video as HTMLVideoElement).readyState)).toBeGreaterThan(1);
+  const video = await view.locator("video").elementHandle();
+  await page.evaluate(() => (window as any).__CIRVO_QA__.render());
+  expect(await view.locator("video").evaluate((shown, previous) => shown === previous, video)).toBe(true);
+  expect(await remote.locator("video").evaluate((shown, previous) => shown === previous, stream)).toBe(true);
+  await view.locator(fullscreenExit).click();
+  await expect(view).toHaveCount(0);
+  await remote.getByRole("button", { name: "Открепить" }).click();
+  await expect(page.locator(".voice-stream-grid [data-voice-stream]")).toHaveCount(2);
+  await expect(self).toBeVisible();
+});
+
+test("the CSS fullscreen fallback covers the app and wakes its only control on input", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.evaluate(() => {
+    Element.prototype.requestFullscreen = () => Promise.reject(new Error("Native fullscreen unavailable"));
+    // The browser test has no Tauri frame. Put its equivalent above ordinary app layers.
+    const chrome = document.createElement("header");
+    chrome.className = "window-frame";
+    chrome.style.cssText = "position:fixed;inset:0 0 auto;height:38px;z-index:2147483647;background:red";
+    chrome.textContent = "Cirvo";
+    document.body.prepend(chrome);
+  });
+  const trigger = page.locator(peer).locator(fullscreen);
+  await trigger.click();
+  const view = page.locator(fullscreenView);
+  const exit = view.locator(fullscreenExit);
+  const shade = () => view.locator(".voice-fullscreen-panel").evaluate(panel => {
+    const style = getComputedStyle(panel, "::after");
+    return { opacity: Number(style.opacity), transition: Number.parseFloat(style.transitionDuration) };
+  });
+  await expect(view).toBeVisible();
+  await expect(view.getByRole("button")).toHaveCount(1);
+  const cover = await view.evaluate(dialog => {
+    const bounds = dialog.getBoundingClientRect();
+    const covers = [[1, 1], [innerWidth - 2, 1], [1, innerHeight - 2], [innerWidth - 2, innerHeight - 2]]
+      .every(([x, y]) => dialog.contains(document.elementFromPoint(x, y)));
+    const button = dialog.querySelector("button")!.getBoundingClientRect();
+    return {
+      bounds: [bounds.x, bounds.y, bounds.width, bounds.height],
+      clear: getComputedStyle(dialog).backgroundColor === "rgb(0, 0, 0)",
+      covers,
+      exitOffset: [Math.round((button.left + button.right - innerWidth) / 2), innerHeight - button.bottom],
+      native: document.fullscreenElement !== null,
+    };
+  });
+  expect(cover).toEqual({ bounds: [0, 0, 800, 600], clear: true, covers: true, exitOffset: [0, 16], native: false });
+  await expect.poll(() => view.locator("video").evaluate(video => (video as HTMLVideoElement).readyState)).toBeGreaterThan(1);
+  await expect.poll(shade).toEqual({ opacity: 0.28, transition: 0.16 });
+  await expect(exit).toBeHidden({ timeout: 4200 });
+  await expect(view.locator("video")).toHaveCSS("cursor", "none");
+  await expect.poll(shade).toEqual({ opacity: 0, transition: 0.16 });
+  await page.screenshot({ path: testInfo.outputPath("fullscreen-css-idle.png") });
+  await page.mouse.move(400, 300);
+  await expect(exit).toBeVisible();
+  await expect(view.locator("video")).not.toHaveCSS("cursor", "none");
+  await expect(exit).toBeHidden({ timeout: 4200 });
+  await page.keyboard.press("Tab");
+  await expect(exit).toBeFocused();
+  await expect(exit).toBeVisible();
+  await expect(exit).toHaveCSS("outline-style", "solid");
+  await expect(exit).toBeHidden({ timeout: 4200 });
+  await view.locator("video").dispatchEvent("pointerdown", { pointerType: "touch", isPrimary: true, bubbles: true });
+  await expect(exit).toBeVisible();
+  await expect.poll(shade).toEqual({ opacity: 0.28, transition: 0.16 });
+  await page.screenshot({ path: testInfo.outputPath("fullscreen-css-control.png") });
+  await page.evaluate(() => document.documentElement.setAttribute("data-reduce-motion", ""));
+  expect((await shade()).transition).toBeLessThan(0.001);
+  await page.evaluate(() => document.documentElement.removeAttribute("data-reduce-motion"));
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(shade).toEqual({ opacity: 0.28, transition: 0 });
+  await page.keyboard.press("Escape");
+  await expect(view).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
+
+test("the native Fullscreen API exits cleanly and navigation restores the app", async ({ page }, testInfo) => {
+  const trigger = page.locator(peer).locator(fullscreen);
+  const view = page.locator(fullscreenView);
+  const nativeActive = () => page.evaluate(() => document.fullscreenElement?.classList.contains("voice-fullscreen-panel") ?? false);
+  await trigger.click();
+  await expect.poll(nativeActive).toBe(true);
+  await expect(view.locator("video")).toHaveCSS("object-fit", "contain");
+  await expect(view.locator(fullscreenExit)).toBeHidden({ timeout: 4200 });
+  await page.screenshot({ path: testInfo.outputPath("fullscreen-native-idle.png") });
+  await page.evaluate(() => document.exitFullscreen());
+  await expect(view).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  await trigger.click();
+  await expect.poll(nativeActive).toBe(true);
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().selectedChannelId = "qa-chat";
+    qa.render();
+  });
+  await expect(view).toHaveCount(0);
+  await expect.poll(nativeActive).toBe(false);
+  await expect(page.locator('[data-ch="qa-chat"]')).toBeVisible();
+  await page.locator('[data-ch="qa-voice"]').click();
+  await expect(trigger).toBeVisible();
+});
+
+test("local stop and local or remote track endings close the viewing modes", async ({ page }) => {
+  await page.evaluate(() => {
+    let active: HTMLVideoElement | null = null;
+    Object.defineProperty(document, "pictureInPictureEnabled", { configurable: true, value: true });
+    Object.defineProperty(document, "pictureInPictureElement", { configurable: true, get: () => active });
+    HTMLVideoElement.prototype.requestPictureInPicture = async function () {
+      active = this;
+      return {} as PictureInPictureWindow;
+    };
+    document.exitPictureInPicture = async () => {
+      const previous = active;
+      active = null;
+      previous?.dispatchEvent(new Event("leavepictureinpicture"));
+    };
+  });
+  const self = page.locator(local);
+  const remote = page.locator(peer);
+  await remote.locator(pip).click();
+  await expect.poll(() => page.evaluate(() => document.pictureInPictureElement?.getAttribute("data-pip-source"))).toBe("peer");
+  await page.locator('[data-ch="qa-chat"]').click();
+  await expect.poll(() => page.evaluate(() => !!document.pictureInPictureElement)).toBe(true);
+  await page.locator('[data-ch="qa-voice"]').click();
+  await expect.poll(() => page.evaluate(() => document.pictureInPictureElement?.getAttribute("data-pip-source"))).toBe("peer");
+  await remote.locator(fullscreen).click();
+  await expect(page.locator(fullscreenView)).toBeVisible();
+  await expect.poll(() => page.evaluate(() => !!document.pictureInPictureElement)).toBe(false);
+  await page.evaluate(() => (window as any).__voiceStage.end("peerScreen"));
+  await expect(remote).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => !!document.pictureInPictureElement)).toBe(false);
+  await expect(page.locator(fullscreenView)).toHaveCount(0);
+  await expect(page.locator('[data-voice-tile="peer"] video')).toBeVisible();
+
+  await self.locator(fullscreen).click();
+  await page.evaluate(() => (window as any).__voiceStage.stopLocal());
+  await expect(self).toHaveCount(0);
+  await expect(page.locator(fullscreenView)).toHaveCount(0);
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().voiceSnapshot.screenSharing = true;
+    qa.render();
+  });
+  await self.locator(fullscreen).click();
+  await page.evaluate(() => (window as any).__voiceStage.end("localScreen"));
+  await expect(self).toHaveCount(0);
+  await expect(page.locator(fullscreenView)).toHaveCount(0);
+  await expect(page.locator('[data-voice-tile="self"] video')).toBeVisible();
+});
+
+test("PiP falls back inside the app, and blur pauses only the chat preview", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.evaluate(() => {
+    Object.defineProperty(document, "pictureInPictureEnabled", { configurable: true, value: true });
+    HTMLVideoElement.prototype.requestPictureInPicture = () => Promise.reject(new Error("Unsupported by fixture"));
+  });
+  await page.locator(peer).locator(pip).click();
+  await expect(page.locator('video[data-floating-voice-screen="peer"]')).toBeVisible();
+  await page.locator('[data-ch="qa-chat"]').click();
+  await expect(page.locator('video[data-floating-voice-screen="peer"]')).toBeVisible();
+  await page.locator("[data-close-voice-pip]").click();
+  await expect(page.locator("video[data-floating-voice-screen]")).toHaveCount(0);
+  const preview = page.locator('video[data-floating-voice-self="screen"]');
+  await expect(preview).toBeVisible();
+  await expect(page.getByText("Обсудим детали в чате.")).toBeVisible();
+  await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.readyState >= 2)).toBe(true);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hasFocus", { configurable: true, value: () => false });
+    window.dispatchEvent(new Event("blur"));
+  });
+  await expect(page.getByText("Предпросмотр на паузе")).toBeVisible();
+  expect(await preview.evaluate((video: HTMLVideoElement) => {
+    const track = (video.srcObject as MediaStream).getVideoTracks()[0];
+    return { paused: video.paused, enabled: track.enabled, ready: track.readyState };
+  })).toEqual({ paused: true, enabled: true, ready: "live" });
+  await page.screenshot({ path: testInfo.outputPath("voice-chat-preview-paused.png") });
+  await page.evaluate(() => {
+    Object.defineProperty(document, "hasFocus", { configurable: true, value: () => true });
+    window.dispatchEvent(new Event("focus"));
+  });
+  await expect(page.getByText("Предпросмотр на паузе")).toBeHidden();
+  await expect.poll(() => preview.evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
+  await page.getByRole("button", { name: "Вернуться в голосовой канал" }).click();
+  await expect(preview).toHaveCount(0);
+  await expect(page.locator(".voice-stream-grid [data-voice-stream]")).toHaveCount(2);
+});
+
+test("another browser tab publishes independent camera and screen tracks over WebRTC", async ({ page }) => {
+  const sender = await page.context().newPage();
+  const offer = await sender.evaluate(async () => {
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    (window as any).__stagePeer = pc;
+    for (const [width, height, color] of [[320, 180, "#294e86"], [640, 360, "#874d4d"]] as const) {
+      const canvas = document.createElement("canvas");
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext("2d")!;
+      const stream = canvas.captureStream(12);
+      setInterval(() => {
+        context.fillStyle = color;
+        context.fillRect(0, 0, width, height);
+      }, 70);
+      pc.addTrack(stream.getVideoTracks()[0], stream);
+    }
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise<void>(resolve => {
+      if (pc.iceGatheringState === "complete") resolve();
+      pc.addEventListener("icegatheringstatechange", () => { if (pc.iceGatheringState === "complete") resolve(); });
+    });
+    return pc.localDescription!.toJSON();
+  });
+  const answer = await page.evaluate(async (offer) => {
+    const pc = new RTCPeerConnection({ iceServers: [] });
+    (window as any).__stagePeer = pc;
+    const { sources } = (window as any).__voiceStage;
+    pc.ontrack = ({ streams, transceiver }) => {
+      if (transceiver.mid === "0") sources.peerCamera = streams[0];
+      if (transceiver.mid === "1") sources.peerScreen = streams[0];
+      (window as any).__CIRVO_QA__.render();
+    };
+    await pc.setRemoteDescription(offer);
+    await pc.setLocalDescription(await pc.createAnswer());
+    await new Promise<void>(resolve => {
+      if (pc.iceGatheringState === "complete") resolve();
+      pc.addEventListener("icegatheringstatechange", () => { if (pc.iceGatheringState === "complete") resolve(); });
+    });
+    return pc.localDescription!.toJSON();
+  }, offer);
+  await sender.evaluate(answer => (window as any).__stagePeer.setRemoteDescription(answer), answer);
+  const sizes = () => page.evaluate(() => [
+    document.querySelector<HTMLVideoElement>('video[data-voice-peer="peer"]')?.videoWidth,
+    document.querySelector<HTMLVideoElement>('video[data-voice-screen-video="peer"]')?.videoWidth,
+  ]);
+  await expect.poll(sizes, { timeout: 12_000 }).toEqual([320, 640]);
+  await page.locator(peer).getByRole("button", { name: /Показать стрим крупно/ }).click();
+  await expect.poll(sizes).toEqual([320, 640]);
+  await sender.close();
+});

@@ -1,11 +1,12 @@
 import type { Density, GifAvatarsMode, ThemeMode } from "../appearance";
 
-import { getAppearance, updateAppearance } from "../appearance";
+import { getAppearance, hasThemeBackdrop, updateAppearance } from "../appearance";
 
 import { bindEvent, delegate } from "../dom";
 
 import { t } from "../i18n";
 
+import { setWallpaper, syncWallpaperPreview, wallpaperName } from "../wallpaper";
 import { icon } from "../icons";
 
 import { requestRender as render } from "../runtime";
@@ -22,21 +23,29 @@ export function renderSettingsAppearanceTab(): string {
   const s = getAppearance();
   // Wave 6: map-параметр нарочно не `t` — не шейдить функцию перевода.
   const themeOpts: { id: ThemeMode; label: string; sub: string }[] = [
+    { id: "prism", label: t("ap.prism"), sub: "" },
+    { id: "aurora", label: t("ap.aurora"), sub: "" },
+    { id: "blueprint", label: t("ap.blueprint"), sub: "" },
+    { id: "contour", label: t("ap.contour"), sub: "" },
+    { id: "eclipse", label: t("ap.eclipse"), sub: "" },
+    { id: "nightfall", label: t("ap.nightfall"), sub: "" },
     { id: "dark", label: t("ap.theme.dark"), sub: t("ap.theme.dark.sub") },
     { id: "light", label: t("ap.theme.light"), sub: t("ap.theme.light.sub") },
+    { id: "ocean", label: t("ap.ocean"), sub: "" },
+    { id: "forest", label: t("ap.forest"), sub: "" },
+    { id: "plum", label: t("ap.plum"), sub: "" },
     { id: "auto", label: t("ap.theme.auto"), sub: t("ap.theme.auto.sub") },
   ];
   const themeCards = themeOpts
     .map(
       (opt) => `
-      <label class="vs-denoiser-option ${s.theme === opt.id ? "active" : ""}">
+      <label class="theme-tile theme-${opt.id} vs-denoiser-option ${s.theme === opt.id ? "active" : ""}">
         <input type="radio" name="ap-theme" value="${opt.id}" ${s.theme === opt.id ? "checked" : ""} />
         <div class="vs-denoiser-option-body">
           <div class="vs-denoiser-option-head">
             <span class="vs-denoiser-option-label">${escapeHtml(opt.label)}</span>
           </div>
-          <div class="vs-denoiser-option-sub">${escapeHtml(opt.sub)}</div>
-        </div>
+        </div><span class="theme-sample" aria-hidden="true"><i></i><b></b><b></b></span>
       </label>
     `,
     )
@@ -53,13 +62,13 @@ export function renderSettingsAppearanceTab(): string {
   const densityCards = densityOpts
     .map(
       (opt) => `
-      <label class="vs-denoiser-option ${s.density === opt.id ? "active" : ""}">
+      <label class="vs-denoiser-option density-option density-${opt.id} ${s.density === opt.id ? "active" : ""}">
         <input type="radio" name="ap-density" value="${opt.id}" ${s.density === opt.id ? "checked" : ""} />
         <div class="vs-denoiser-option-body">
           <div class="vs-denoiser-option-head">
             <span class="vs-denoiser-option-label">${escapeHtml(opt.label)}</span>
           </div>
-          <div class="vs-denoiser-option-sub">${escapeHtml(opt.sub)}</div>
+          <div class="density-sample" aria-hidden="true"><i></i><b></b><span></span><i></i><b></b><span></span></div>
         </div>
       </label>
     `,
@@ -72,7 +81,23 @@ export function renderSettingsAppearanceTab(): string {
   return `
     <div class="settings-section">
       <h3>${t("ap.theme.title")}</h3>
-      <div class="vs-denoiser-list">${themeCards}</div>
+      <div class="theme-grid">${themeCards}</div>
+      ${hasThemeBackdrop(s.theme) ? `<div class="glass-options">
+        <div class="wallpaper-preview">
+          <div class="wallpaper-backdrop" aria-hidden="true"><canvas id="wallpaper-preview-frame" hidden></canvas></div>
+          <div class="wallpaper-preview-pane">
+            <strong>${t("ap.wallpaper.preview")}</strong>
+            <span aria-hidden="true"><i></i><b></b><b></b></span>
+          </div>
+        </div>
+        <label>${t("ap.opacity")} <input id="ap-opacity" type="range" min="25" max="100" value="${s.panelOpacity}"><output>${s.panelOpacity}%</output></label>
+        <label>${t("ap.blur")} <input id="ap-blur" type="range" min="0" max="24" value="${s.glassBlur}"><output>${s.glassBlur} px</output></label>
+        <div class="wallpaper-controls"><span class="wallpaper-source">${t("ap.wallpaper")}</span>
+          <label class="wallpaper-pick">${icon("plus", {size:15})}${t("ap.wallpaper.choose")}<input id="ap-wallpaper" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,video/mp4,video/webm"></label>
+          <button type="button" class="ghost" id="ap-remove-wallpaper">${t("ap.wallpaper.reset")}</button>
+          <small id="wallpaper-status" role="status">${escapeHtml(wallpaperName())}</small>
+        </div>
+      </div>` : ""}
     </div>
 
     <div class="settings-section">
@@ -90,7 +115,7 @@ export function renderSettingsAppearanceTab(): string {
 
     <div class="settings-section">
       <h3>${t("ap.density.title")}</h3>
-      <div class="vs-denoiser-list">${densityCards}</div>
+      <div class="density-grid">${densityCards}</div>
     </div>
 
     <div class="settings-section">
@@ -107,6 +132,7 @@ export function renderSettingsAppearanceTab(): string {
 
     <div class="settings-section">
       <h3>${t("ap.gif.title")}</h3>
+      <label class="settings-check"><input id="ap-motion" type="checkbox" ${s.reduceMotion ? "checked" : ""} /><span>${t("ap.motion")}</span></label>
       <div class="settings-row" style="display:flex; gap:8px; align-items:center;">
         <select id="ap-gif-avatars" class="settings-select">
           <option value="always" ${s.gifAvatars === "always" ? "selected" : ""}>${t("ap.gif.always")}</option>
@@ -127,6 +153,7 @@ export function attachSettingsAppearanceHandlers(): void {
     uiContext.state.settings.tab !== "appearance"
   )
     return;
+  syncWallpaperPreview();
   delegate<HTMLInputElement, "change">(
     uiContext.rootEl,
     'input[name="ap-theme"]',
@@ -151,6 +178,23 @@ export function attachSettingsAppearanceHandlers(): void {
     },
     "delegate-355990",
   );
+  delegate<HTMLInputElement, "change">(uiContext.rootEl, "#ap-motion", "change", (_, el) => updateAppearance({ reduceMotion: el.checked }), "ap-motion");
+  delegate<HTMLInputElement, "input">(uiContext.rootEl, ".glass-options input[type=range]", "input", (_, el) => {
+    const value = Number(el.value), opacity = el.id === "ap-opacity";
+    updateAppearance(opacity ? {panelOpacity: value} : {glassBlur: value});
+    const output = el.parentElement?.querySelector("output");
+    if (output) output.value = String(value) + (opacity ? "%" : " px");
+  }, "glass-sliders");
+  async function changeBackground(file: File | null) {
+    const feedback = uiContext.rootEl.querySelector<HTMLElement>("#wallpaper-status");
+    try { await setWallpaper(file); if (feedback) feedback.textContent = file?.name || ""; }
+    catch (err) { if (feedback) feedback.textContent = err instanceof Error ? err.message : String(err); }
+  }
+  delegate<HTMLInputElement, "change">(uiContext.rootEl, "#ap-wallpaper", "change", (_, el) => {
+    const file = el.files?.[0]; if (file) void changeBackground(file);
+    el.value = "";
+  }, "choose-wallpaper");
+  delegate(uiContext.rootEl, "#ap-remove-wallpaper", "click", () => { void changeBackground(null); }, "remove-wallpaper");
   const accent = uiContext.rootEl.querySelector<HTMLInputElement>("#ap-accent");
   accent
     ? bindEvent(

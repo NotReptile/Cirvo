@@ -51,7 +51,7 @@ func (j *Journal) Replay(ctx context.Context, userID uuid.UUID, workspaces []uui
 		from realtime_events
 		where seq > $1 and seq <= $2
 		  and occurred_at >= now() - interval '7 days'
-		  and (user_id = $3 or workspace_id = any($4::uuid[]))
+		  and (user_id = $3 or (user_id is null and workspace_id = any($4::uuid[])))
 		order by seq
 		limit $5`, after, through, userID, workspaces, MaxReplayItems)
 	if err != nil {

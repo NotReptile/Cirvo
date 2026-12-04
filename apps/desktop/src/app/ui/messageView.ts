@@ -3,13 +3,14 @@ import { canChannel, canWorkspace } from "./capabilities";
 import { icon } from "../icons";
 import { openLightbox } from "../lightbox";
 import { mediaBlobCache } from "../mediaCache";
-import { renderBody as renderMessageBody } from "../messageBody";
+import { renderAssistantBody, renderBody as renderMessageBody } from "../messageBody";
 import { uiContext } from "../state";
 import type {
   Attachment,
   LinkPreview,
   Message,
   MessageThreadInfo,
+  PendingUpload,
   ReactionAgg,
   ReplySnippet,
 } from "../types";
@@ -21,24 +22,27 @@ import {
 import { escapeHtml } from "../util/html";
 import { authorBadge, authorColorStyle, describePeer } from "./callView";
 import { channelsByName, membersById, membersByUsername } from "./indexes";
+import { messageCardClass, resolveAuthorAppearance } from "./profileAppearance";
 import { getUserColor, renderAvatar } from "./shell";
-export function renderBody(body: string, mentionEveryone?: string): string {
+export function renderBody(body: string, mentionEveryone?: string, codeActions = false): string {
   return renderMessageBody(body, mentionEveryone, {
     meUsername: uiContext.state.me?.username,
+    assistantCommands: !uiContext.state.dmMode,
     membersByUsername: membersByUsername(),
     channelsByName: channelsByName(),
-  });
+  }, codeActions);
 }
 
-export function renderPendingUploads(): string {
+export function renderPendingUploads(uploads: PendingUpload[] = []): string {
+  if (uploads.length === 0) return "";
   return `
     <div class="pending-uploads">
-      ${uiContext.state.pendingUploads
+      ${uploads
         .map(
           (a) => `
-        <div class="pending-chip" data-pending="${a.id}">
+        <div class="pending-chip" data-pending="${escapeHtml(a.id)}">
           <span>${isImage(a.contentType) ? "🖼" : "📄"} ${escapeHtml(a.filename || "файл")} · ${formatBytes(a.sizeBytes)}</span>
-          <button class="ghost pending-remove" data-id="${a.id}" data-tooltip="Убрать">✕</button>
+          <button class="ghost pending-remove" data-id="${escapeHtml(a.id)}" data-tooltip="Убрать">✕</button>
         </div>
       `,
         )
@@ -99,7 +103,8 @@ export function renderLinkPreviews(
 
 export function renderAttachment(a: Attachment): string {
   if (isImage(a.contentType)) {
-    return `<div class="attach-image" data-media-url="${escapeHtml(a.url + "/thumb")}" data-full-url="${escapeHtml(a.url)}" data-filename="${escapeHtml(a.filename || "image")}">
+    const previewUrl = a.contentType.toLowerCase() === "image/gif" ? a.url : a.url + "/thumb";
+    return `<div class="attach-image" data-media-url="${escapeHtml(previewUrl)}" data-full-url="${escapeHtml(a.url)}" data-filename="${escapeHtml(a.filename || "image")}">
               <div class="attach-image-loader">Загрузка изображения…</div>
             </div>`;
   }
@@ -210,6 +215,21 @@ export function pluralizeNew(n: number): string {
 }
 
 export function renderMessage(m: Message, grouped: boolean = false): string {
+  if (m.kind === "bot_assistant") {
+    return `
+      <div class="message assistant-message" data-id="${escapeHtml(m.id)}">
+        <button class="message-avatar assistant-avatar" type="button" data-assistant-profile aria-haspopup="dialog" aria-label="Профиль ассистента">${icon("assistant", { size: 20 })}</button>
+        <div class="message-content assistant-message-card">
+          <div class="message-meta">
+            <button type="button" class="author profile-name-button" data-assistant-profile aria-haspopup="dialog">Ассистент Cirvo</button>
+            <span class="timestamp" data-tooltip="${escapeHtml(formatTime(m.createdAt))}">${formatTimeSmart(m.createdAt)}</span>
+          </div>
+          ${renderReplySnippet(m.replyTo)}
+          <div class="message-body assistant-message-body">${renderAssistantBody(m.body)}</div>
+        </div>
+      </div>
+    `;
+  }
   // H.9: system-сообщения — плашка без аватара/реакций/edit/reply. body —
   // fallback-текст с бэка; resolveSystemText даёт более точную русскую
   // формулировку, если автор в state.members (свежие данные).
@@ -223,7 +243,7 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
     !uiContext.state.revealedBlocked.has(m.id)
   ) {
     return `
-      <div class="message message-blocked" data-reveal-blocked="${m.id}" data-tooltip="Нажми, чтобы показать">
+      <div class="message message-blocked" data-reveal-blocked="${escapeHtml(m.id)}" data-tooltip="Нажми, чтобы показать">
         <span>Сообщение заблокированного пользователя</span>
         <button class="ghost">Показать</button>
       </div>
@@ -240,43 +260,36 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
   const isEditing = uiContext.state.editingMessageId === m.id;
   const reactions = Object.entries(m.reactions ?? {});
 
-  const authorName = describePeer(m.authorId);
-  const authorMember = membersById().get(m.authorId);
-  const authorAvatarId =
-    m.authorId === uiContext.state.me?.id
-      ? uiContext.state.me?.avatarMediaId
-      : authorMember?.avatarMediaId;
-  const authorCustomStatus =
-    m.authorId === uiContext.state.me?.id
-      ? uiContext.state.me?.customStatus
-      : authorMember?.customStatus;
-  const authorTitle = authorCustomStatus
-    ? ` data-tooltip="${escapeHtml(authorCustomStatus)}"`
+  const appearance = resolveAuthorAppearance(m.authorId);
+  const authorName = appearance.displayName || appearance.username || m.authorId.slice(0, 8);
+  const authorStyle = authorColorStyle(m.authorId, appearance);
+  const badge = authorBadge(m.authorId, appearance);
+  const card = messageCardClass(appearance.messageCard);
+  const authorTitle = appearance.customStatus
+    ? ` data-tooltip="${escapeHtml(appearance.customStatus)}"`
     : "";
   const avatarHtml = `<button class="profile-avatar-button" data-profile-user="${escapeHtml(m.authorId)}" aria-label="Профиль ${escapeHtml(authorName)}">${renderAvatar({
-    avatarMediaId: authorAvatarId,
+    avatarMediaId: appearance.avatarMediaId,
     fallbackText: authorName,
     sizePx: 40,
     className: "message-avatar",
-    decoration:
-      m.authorId === uiContext.state.me?.id
-        ? uiContext.state.me?.avatarDecoration
-        : authorMember?.avatarDecoration,
+    decoration: appearance.avatarDecoration,
   })}</button>`;
 
   if (isEditing) {
     return `
-      <div class="message" data-id="${m.id}">
+      <div class="message" data-id="${escapeHtml(m.id)}">
         ${avatarHtml}
-        <div class="message-content">
+        <div class="message-content${card}">
           <div class="message-meta">
-            <button class="author profile-name-button" data-profile-user="${escapeHtml(m.authorId)}"${authorColorStyle(m.authorId)}>${escapeHtml(authorName)}</button>${authorBadge(m.authorId)}
+            <button class="author profile-name-button" data-profile-user="${escapeHtml(m.authorId)}"${authorStyle}>${escapeHtml(authorName)}</button>${badge}
             <span class="timestamp" data-tooltip="${escapeHtml(formatTime(m.createdAt))}">${formatTimeSmart(m.createdAt)}</span>
           </div>
-          <form class="edit-form" data-edit-id="${m.id}">
-            <input name="body" value="${escapeHtml(m.body)}" autofocus />
+          <form class="edit-form" data-edit-id="${escapeHtml(m.id)}">
+            <textarea name="body" rows="1" autofocus>
+${escapeHtml(m.body)}</textarea>
             <button type="submit" class="primary">Сохранить</button>
-            <button type="button" class="ghost cancel-edit" data-id="${m.id}">Отмена</button>
+            <button type="button" class="ghost cancel-edit" data-id="${escapeHtml(m.id)}">Отмена</button>
           </form>
         </div>
       </div>
@@ -299,35 +312,35 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
     !m.thread;
   // Wave 6: общий тулбар для обоих вариантов meta — i18n в одном месте.
   const actionsHtml = `<span class="message-actions">
-          ${canChannel("message.react", m.channelId) ? `<button class="ghost action-react" data-id="${m.id}" data-tooltip="${t("msg.react")}">${icon("smile")}</button>` : ""}
-          <button class="ghost action-reply" data-id="${m.id}" data-author="${escapeHtml(m.authorId)}" data-tooltip="${t("msg.reply")}">${icon("reply")}</button>
-          ${canThread ? `<button class="ghost action-thread" data-id="${m.id}" data-tooltip="${t("msg.thread")}">${icon("channel-forum")}</button>` : ""}
-          ${isMine ? `<button class="ghost action-edit" data-id="${m.id}" data-tooltip="${t("msg.edit")}">${icon("pencil")}</button>` : ""}
+          ${canChannel("message.react", m.channelId) ? `<button class="ghost action-react" data-id="${escapeHtml(m.id)}" data-tooltip="${t("msg.react")}">${icon("smile")}</button>` : ""}
+          <button class="ghost action-reply" data-id="${escapeHtml(m.id)}" data-author="${escapeHtml(m.authorId)}" data-tooltip="${t("msg.reply")}">${icon("reply")}</button>
+          ${canThread ? `<button class="ghost action-thread" data-id="${escapeHtml(m.id)}" data-tooltip="${t("msg.thread")}">${icon("channel-forum")}</button>` : ""}
+          ${isMine ? `<button class="ghost action-edit" data-id="${escapeHtml(m.id)}" data-tooltip="${t("msg.edit")}">${icon("pencil")}</button>` : ""}
           ${
             canPin
-              ? `<button class="ghost action-pin" data-id="${m.id}" data-pinned="${m.isPinned ? "1" : "0"}" data-tooltip="${m.isPinned ? t("msg.unpin") : t("msg.pin")}">${icon(m.isPinned ? "pin-off" : "pin")}</button>`
+              ? `<button class="ghost action-pin" data-id="${escapeHtml(m.id)}" data-pinned="${m.isPinned ? "1" : "0"}" data-tooltip="${m.isPinned ? t("msg.unpin") : t("msg.pin")}">${icon(m.isPinned ? "pin-off" : "pin")}</button>`
               : ""
           }
-          ${canDelete ? `<button class="ghost action-delete" data-id="${m.id}" data-tooltip="${t("common.delete")}">${icon("trash")}</button>` : ""}
+          ${canDelete ? `<button class="ghost action-delete" data-id="${escapeHtml(m.id)}" data-tooltip="${t("common.delete")}">${icon("trash")}</button>` : ""}
         </span>`;
   const metaBlock = grouped
     ? `<div class="message-meta message-meta-grouped">
         ${actionsHtml}
       </div>`
     : `<div class="message-meta">
-        <button class="author profile-name-button" data-profile-user="${escapeHtml(m.authorId)}"${authorColorStyle(m.authorId)}${authorTitle}>${escapeHtml(authorName)}</button>${authorBadge(m.authorId)}${isMine ? ` <span class="author-mine">${t("msg.you")}</span>` : ""}
+        <button class="author profile-name-button" data-profile-user="${escapeHtml(m.authorId)}"${authorStyle}${authorTitle}>${escapeHtml(authorName)}</button>${badge}${isMine ? ` <span class="author-mine">${t("msg.you")}</span>` : ""}
         <span class="timestamp" data-tooltip="${escapeHtml(formatTime(m.createdAt))}">${formatTimeSmart(m.createdAt)}${m.editedAt ? t("msg.edited") : ""}</span>
         ${actionsHtml}
       </div>`;
   const pinnedCls = m.isPinned ? " message-pinned" : "";
   return `
-    <div class="message${groupedCls}${pinnedCls}" data-id="${m.id}">
+    <div class="message${groupedCls}${pinnedCls}" data-id="${escapeHtml(m.id)}">
       ${avatarSlot}
-      <div class="message-content">
+      <div class="message-content${card}">
       ${m.isPinned ? `<div class="message-pin-badge" data-tooltip="Закреплённое сообщение">${icon("pin", { size: 12 })}</div>` : ""}
       ${renderReplySnippet(m.replyTo)}
       ${metaBlock}
-      ${m.body ? `<div class="message-body">${renderBody(m.body, m.mentionEveryone)}</div>` : ""}
+      ${m.body ? `<div class="message-body">${renderBody(m.body, m.mentionEveryone, true)}</div>` : ""}
       ${
         m.attachments && m.attachments.length > 0
           ? `<div class="attachments">${m.attachments.map((a) => renderAttachment(a)).join("")}</div>`
@@ -340,7 +353,7 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
               ${reactions
                 .map(
                   ([emoji, agg]) => `
-                <button class="reaction-chip${agg.mine ? " mine" : ""}" data-react-toggle="${m.id}" data-emoji="${escapeHtml(emoji)}" data-tooltip="${escapeHtml(reactionTooltip(emoji, agg))}" ${canChannel("message.react", m.channelId) ? "" : "disabled"}>
+                <button class="reaction-chip${agg.mine ? " mine" : ""}" data-react-toggle="${escapeHtml(m.id)}" data-emoji="${escapeHtml(emoji)}" data-tooltip="${escapeHtml(reactionTooltip(emoji, agg))}" ${canChannel("message.react", m.channelId) ? "" : "disabled"}>
                   <span>${escapeHtml(emoji)}</span>
                   <span class="count">${agg.count}</span>
                 </button>
@@ -391,7 +404,7 @@ export function renderSystemMessage(m: Message): string {
   // зафиксированный «срез истории», как и должно быть для плашки.
   const text = m.body || `${authorName} (${m.kind})`;
   return `
-    <div class="message message-system" data-id="${m.id}">
+    <div class="message message-system" data-id="${escapeHtml(m.id)}">
       <span class="message-system-icon">${icon(iconName, { size: 16 })}</span>
       <span class="message-system-text">${escapeHtml(text)}</span>
       <span class="message-system-time" data-tooltip="${escapeHtml(formatTime(m.createdAt))}">${formatTimeSmart(m.createdAt)}</span>

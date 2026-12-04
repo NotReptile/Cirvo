@@ -35,9 +35,11 @@ export class RealtimeClient {
   private tokenSubject: string | null = null;
   private connecting = false;
   private connectGeneration = 0;
-  private syncPending = false;
+  private snapshotGeneration = 0;
+  private pendingSnapshotId: number | null = null;
   private pendingEvents: RealtimeEvent[] = [];
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private voiceLease: { voiceMembershipId: string; voiceLeaseOwner: string } | null = null;
 
   constructor(
     readonly endpoint: string,
@@ -94,6 +96,11 @@ export class RealtimeClient {
     }
   }
 
+  setVoiceLease(membershipId: string | null, owner?: string): void {
+    this.voiceLease = membershipId && owner ? { voiceMembershipId: membershipId, voiceLeaseOwner: owner } : null;
+    if (this.voiceLease) this.send("ping", this.voiceLease);
+  }
+
   acknowledgeCursor(cursor: number): void {
     if (!Number.isSafeInteger(cursor) || cursor < 0) return;
     this.cursor = cursor;
@@ -105,9 +112,9 @@ export class RealtimeClient {
     }
   }
 
-  completeSnapshot(cursor: number): void {
+  completeSnapshot(cursor = this.cursor): void {
     this.acknowledgeCursor(cursor);
-    this.syncPending = false;
+    this.pendingSnapshotId = null;
     const pending = this.pendingEvents
       .splice(0, this.pendingEvents.length)
       .filter((event) => typeof event.seq === "number" && event.seq > this.cursor)
@@ -119,8 +126,12 @@ export class RealtimeClient {
   }
 
   beginSnapshot(): void {
-    this.syncPending = true;
+    this.pendingSnapshotId = ++this.snapshotGeneration;
     this.pendingEvents = [];
+  }
+
+  getPendingSnapshotId(): number | null {
+    return this.pendingSnapshotId;
   }
 
   private notify(event: RealtimeEvent): void {
@@ -176,19 +187,19 @@ export class RealtimeClient {
       }
       if (!parsed) return;
       if (parsed.event === "sync.required") {
-        this.syncPending = true;
-        this.pendingEvents = [];
+        this.beginSnapshot();
       }
       if (parsed.event === "sync.ready") {
         const next = Number((parsed.payload as { cursor?: unknown } | null)?.cursor);
         if (Number.isSafeInteger(next) && next >= 0) {
-          this.syncPending = false;
+          this.pendingSnapshotId = null;
+          this.pendingEvents = [];
           this.acknowledgeCursor(next);
         }
       }
       if (parsed.version === 2 && typeof parsed.seq === "number") {
         if (parsed.seq <= this.cursor) return;
-        if (this.syncPending) {
+        if (this.pendingSnapshotId !== null) {
           this.pendingEvents.push(parsed);
           return;
         }
@@ -197,8 +208,11 @@ export class RealtimeClient {
       this.notify(parsed);
     };
     socket.onclose = (closeEvent?: { code?: number; reason?: string; wasClean?: boolean }) => {
+      if (this.socket !== socket) return;
       this.stopHeartbeat();
-      if (this.socket === socket) this.socket = null;
+      this.socket = null;
+      this.pendingSnapshotId = null;
+      this.pendingEvents = [];
       if (!this.manualClose) {
         // Причина обрыва нужна для диагностики ложных «Соединение потеряно».
         console.warn(
@@ -220,10 +234,11 @@ export class RealtimeClient {
   // серверные таймауты чтения считают такое соединение простаивающим.
   private startHeartbeat(socket: WebSocket): void {
     this.stopHeartbeat();
+    if (this.voiceLease) this.send("ping", this.voiceLease);
     this.heartbeatTimer = setInterval(() => {
       if (this.socket !== socket || socket.readyState !== WebSocket.OPEN) return;
       try {
-        socket.send(JSON.stringify({ event: "ping", payload: {} }));
+        socket.send(JSON.stringify({ event: "ping", payload: this.voiceLease ?? {} }));
       } catch {
         // onclose отработает переподключение.
       }
@@ -270,6 +285,9 @@ export class RealtimeClient {
     this.manualClose = true;
     this.connectGeneration += 1;
     this.connecting = false;
+    this.pendingSnapshotId = null;
+    this.pendingEvents = [];
+    this.voiceLease = null;
     this.stopHeartbeat();
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);

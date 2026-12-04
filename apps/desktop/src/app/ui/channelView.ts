@@ -20,6 +20,7 @@ import type {
 } from "../types";
 import { formatTimeSmart } from "../util/format";
 import { escapeHtml } from "../util/html";
+import { authorBadge, authorColorStyle } from "./callView";
 import { slowModeRemainingSec } from "./composer";
 import { loadDraft } from "./helpers";
 import { isChannelMuted, renderPinsPopup } from "./loaders";
@@ -30,6 +31,9 @@ import {
   renderReplyBar,
 } from "./messageView";
 import { presenceDotClass, renderAvatar } from "./shell";
+import { resolveVoiceAppearance } from "./profileAppearance";
+import { isVoiceSpeaking } from "./speaking";
+import { voiceDragAttributes } from "./voiceParticipantDrag";
 import { renderVoiceChannelView } from "./voiceView";
 import { canChannel, canWorkspace } from "./capabilities";
 
@@ -127,11 +131,11 @@ export function renderArchivedBlock(
       const cls = ch.id === uiContext.state.selectedChannelId ? "active" : "";
       const actions = canManage
         ? `<span class="channel-item-actions">
-             <button class="ghost channel-item-settings" data-ch-settings="${ch.id}" data-tooltip="Настройки канала" aria-label="Настройки канала">${icon("settings")}</button>
+             <button class="ghost channel-item-settings" data-ch-settings="${escapeHtml(ch.id)}" data-tooltip="Настройки канала" aria-label="Настройки канала">${icon("settings")}</button>
            </span>`
         : "";
       return `
-        <li class="${cls} archived" data-ch="${ch.id}">
+        <li class="${cls} archived" data-ch="${escapeHtml(ch.id)}">
           <span class="channel-prefix">${channelPrefix(ch)}</span>
           <span class="channel-name"${ch.nameColor ? ` style="color:${escapeHtml(ch.nameColor)}"` : ""}>${escapeHtml(ch.name)}</span>
           ${actions}
@@ -200,11 +204,11 @@ export function renderChannelCategory(
         ch.kind === "voice" ? renderVoiceInlineParticipants(ch.id) : "";
       const actions = canManage
         ? `<span class="channel-item-actions">
-             <button class="ghost channel-item-settings" data-ch-settings="${ch.id}" data-tooltip="Настройки канала" aria-label="Настройки канала">${icon("settings")}</button>
+             <button class="ghost channel-item-settings" data-ch-settings="${escapeHtml(ch.id)}" data-tooltip="Настройки канала" aria-label="Настройки канала">${icon("settings")}</button>
            </span>`
         : "";
       return `
-        <li class="${cls}" data-ch="${ch.id}" data-cat-id="${escapeHtml(catId ?? "")}"${canManage ? ' draggable="true"' : ""}>
+        <li class="${cls}" data-ch="${escapeHtml(ch.id)}" data-cat-id="${escapeHtml(catId ?? "")}"${ch.kind === "voice" && !ch.archivedAt ? ' data-voice-drop' : ""}${canManage ? ' draggable="true"' : ""}>
           <span class="channel-prefix">${channelPrefix(ch)}</span>
           <span class="channel-name"${ch.nameColor ? ` style="color:${escapeHtml(ch.nameColor)}"` : ""}>${escapeHtml(ch.name)}</span>
           ${badge}
@@ -241,49 +245,49 @@ export function renderChannelCategory(
 }
 
 // Discord-style: участники voice-канала видны прямо в sidebar под названием.
-// Источник: voiceSnapshot (если ты в этом канале) либо voicePeek (если канал
-// выбран как «просмотр»). Для остальных каналов не показываем — для этого
-// нужен периодический polling /voice/participants, отложено.
+// Используем живой список активной комнаты и загруженные списки остальных.
 export function renderVoiceInlineParticipants(channelId: string): string {
   const voice = uiContext.state.voiceSnapshot;
   type P = {
     sessionId: string;
     userId: string;
+    membershipId?: string;
+    bot?: string;
     username?: string;
     displayName?: string;
     screenSharing?: boolean;
+    cameraOn?: boolean;
   };
   let participants: P[] = [];
-  let selfSessionId: string | null = null;
+  const selfSessionId = voice?.selfSessionId ?? null;
   if (voice && voice.channelId === channelId) {
     participants = voice.participants;
-    selfSessionId = voice.selfSessionId;
-  } else if (uiContext.state.voicePeekAll[channelId]?.length) {
-    participants = uiContext.state.voicePeekAll[channelId];
-  } else if (uiContext.state.voicePeek?.channelId === channelId) {
-    participants = uiContext.state.voicePeek.participants;
+  } else {
+    participants = uiContext.state.voicePeekAll[channelId] ?? [];
   }
   if (participants.length === 0) return "";
   const items = participants
     .map((p) => {
-      const member = uiContext.state.members.find((m) => m.userId === p.userId);
-      const avatarMediaId =
-        p.userId === uiContext.state.me?.id
-          ? uiContext.state.me?.avatarMediaId
-          : member?.avatarMediaId;
-      const name =
-        p.displayName?.trim() ||
-        p.username ||
-        member?.displayName ||
-        member?.username ||
-        p.userId.slice(0, 8);
+      const { appearance, name } = resolveVoiceAppearance(p);
       const isSelf = selfSessionId !== null && p.sessionId === selfSessionId;
       const live = !!p.screenSharing || (isSelf && !!voice?.screenSharing);
+      const camera = isSelf ? !!voice?.cameraOn : !!p.cameraOn;
+      const speaking = p.bot === "music" && isVoiceSpeaking(p.sessionId);
+      const identity = `
+        ${renderAvatar({
+          avatarMediaId: appearance.avatarMediaId,
+          fallbackText: name,
+          sizePx: 24,
+          decoration: p.bot ? undefined : appearance.avatarDecoration,
+        })}
+        <span class="voice-inline-name"${p.bot ? "" : authorColorStyle(p.userId, appearance)}>${escapeHtml(name)}</span>
+        ${p.bot ? "" : authorBadge(p.userId, appearance)}`;
       return `
-        <li class="voice-inline-participant${isSelf ? " self" : ""}" data-voice-jump-user="${escapeHtml(p.userId)}">
-          ${renderAvatar({ avatarMediaId, fallbackText: name, sizePx: 24 })}
-          <span class="voice-inline-name">${escapeHtml(name)}</span>
-          ${live ? `<span class="voice-inline-live">${t("voice.live")}</span>` : ""}
+        <li class="voice-inline-participant${isSelf ? " self" : ""}${speaking ? " speaking" : ""}" data-voice-inline-session="${escapeHtml(p.sessionId)}" data-voice-user="${escapeHtml(p.userId)}"${p.bot ? ' tabindex="0"' : ""}${voiceDragAttributes(p, channelId, isSelf)}>
+          ${p.bot ? identity : `<button type="button" class="voice-inline-profile" data-profile-user="${escapeHtml(p.userId)}" aria-label="${escapeHtml(t("menu.profile"))} ${escapeHtml(name)}">${identity}</button>`}
+          ${p.bot === "music" ? `<span class="voice-music-playing" aria-label="${t("voice.music.playing")}" data-tooltip="${t("voice.music.playing")}">${icon("music", { size: 14 })}</span>` : ""}
+          ${live ? `<span class="voice-inline-live" role="img" aria-label="${t("voice.live")}" data-tooltip="${t("voice.live")}"><span class="voice-inline-live-label" aria-hidden="true">${t("voice.live")}</span><span class="voice-inline-live-dot" aria-hidden="true"></span></span>` : ""}
+          ${camera ? `<span class="voice-inline-camera" role="img" aria-label="${t("voice.camera.active")}" data-tooltip="${t("voice.camera.active")}">${icon("camera", { size: 14 })}</span>` : ""}
         </li>
       `;
     })
@@ -403,16 +407,16 @@ export function renderFriendsSection(): string {
                     : presence.customStatus || "@" + f.username;
             const actions =
               f.status === "pending_in"
-                ? `<button class="friends-act ok" data-friend-accept="${f.userId}" data-tooltip="${t("friends.accept")}">✓</button>
-               <button class="friends-act danger" data-friend-remove="${f.userId}" data-tooltip="${t("friends.decline")}">✕</button>`
+                ? `<button class="friends-act ok" data-friend-accept="${escapeHtml(f.userId)}" data-tooltip="${t("friends.accept")}">✓</button>
+               <button class="friends-act danger" data-friend-remove="${escapeHtml(f.userId)}" data-tooltip="${t("friends.decline")}">✕</button>`
                 : f.status === "pending_out"
-                  ? `<button class="friends-act danger" data-friend-remove="${f.userId}" data-tooltip="${t("friends.cancel_request")}">✕</button>`
+                  ? `<button class="friends-act danger" data-friend-remove="${escapeHtml(f.userId)}" data-tooltip="${t("friends.cancel_request")}">✕</button>`
                   : f.status === "blocked"
-                    ? `<button class="friends-act" data-friend-unblock="${f.userId}">${t("friends.unblock")}</button>`
-                    : `<button class="friends-act" data-friend-msg="${f.userId}" data-tooltip="${t("friends.message")}">${icon("reply", { size: 16 })}</button>
-                   <button class="friends-act danger" data-friend-remove-confirm="${f.userId}" data-tooltip="${t("friends.remove")}">✕</button>`;
+                    ? `<button class="friends-act" data-friend-unblock="${escapeHtml(f.userId)}">${t("friends.unblock")}</button>`
+                    : `<button class="friends-act" data-friend-msg="${escapeHtml(f.userId)}" data-tooltip="${t("friends.message")}">${icon("reply", { size: 16 })}</button>
+                   <button class="friends-act danger" data-friend-remove-confirm="${escapeHtml(f.userId)}" data-tooltip="${t("friends.remove")}">✕</button>`;
             return `
-          <li class="friends-row" data-friend-profile="${f.userId}">
+          <li class="friends-row" data-friend-profile="${escapeHtml(f.userId)}">
             <button class="dm-home-avatar profile-avatar-button" data-profile-user="${escapeHtml(f.userId)}" aria-label="Профиль ${escapeHtml(name)}">
               ${renderAvatar({ avatarMediaId: f.avatarMediaId, fallbackText: name, sizePx: 36 })}
               ${f.status === "blocked" ? "" : `<span class="presence-dot ${presenceDotClass(effMode)}"></span>`}
@@ -506,6 +510,8 @@ export function renderDMHome(): string {
 // собственным header'ом (peer avatar + name + online-dot, без settings).
 // canSend всегда true — DM-канал всегда принимает сообщения.
 export function renderDMChannelView(dm: DMItem): string {
+  const attachments = uiContext.state.attachmentDrafts.get(dm.channelId);
+  const uploading = (attachments?.uploading ?? 0) > 0;
   const name = dm.peer.displayName || dm.peer.username;
   const presence = resolveUserPresence(dm.peer.userId, dm.peer);
   const effMode = presence.mode;
@@ -536,24 +542,26 @@ export function renderDMChannelView(dm: DMItem): string {
       ${renderMessagesWithDivider()}
     </div>
     ${renderJumpToUnread()}
-    ${uiContext.state.pendingUploads.length > 0 ? renderPendingUploads() : ""}
+    ${renderPendingUploads(attachments?.uploads)}
     ${renderReplyBar()}
     <div id="mention-popup" class="mention-popup" hidden></div>
     <div id="slash-popup" class="mention-popup" hidden></div>
-    <div id="typing-line" class="typing-line"></div>
+    <div id="typing-line" class="typing-line" role="status" aria-live="polite"></div>
     <form id="send-form" class="send-form">
       <label class="attach-btn" data-tooltip="${t("chat.composer.attach", { max: uiContext.MAX_ATTACHMENTS })}">
         ${icon("paperclip")}
         <input type="file" id="attach-input" multiple hidden />
       </label>
-      <input
+      <textarea
         name="body"
+        rows="1"
+        data-composer-channel="${escapeHtml(dm.channelId)}"
         autocomplete="off"
         placeholder="${t("dm.composer.message_for", { name: escapeHtml(name) })}"
-        value="${escapeHtml(loadDraft(dm.channelId))}"
-      />
+      >
+${escapeHtml(loadDraft(dm.channelId))}</textarea>
       <button type="button" id="composer-emoji" class="composer-emoji-btn" data-tooltip="${t("chat.composer.emoji")}">${icon("smile")}</button>
-      <button type="submit">${uiContext.state.uploadInFlight ? "…" : "↑"}</button>
+      <button type="submit" aria-label="${t("chat.send.action")}" ${uploading ? "disabled" : ""}>${uploading ? "…" : icon("send", { size: 17 })}</button>
     </form>
   `;
 }
@@ -628,11 +636,11 @@ export function renderWorkspaceHeaderMenu(
 export function renderInviteRow(i: Invite): string {
   const expiry = inviteExpiryLabel(i.expiresAt);
   return `
-    <li data-invite="${i.id}"${isInviteExpired(i.expiresAt) ? ` class="invite-expired"` : ""}>
+    <li data-invite="${escapeHtml(i.id)}"${isInviteExpired(i.expiresAt) ? ` class="invite-expired"` : ""}>
       <code class="invite-code">${escapeHtml(i.code)}</code>
       <span class="invite-meta">${i.usedCount}/${i.maxUses === 0 ? "∞" : i.maxUses}${expiry ? ` · ${escapeHtml(expiry)}` : ""}</span>
       <button class="ghost invite-copy" data-code="${escapeHtml(i.code)}" data-tooltip="Копировать код">⧉</button>
-      <button class="ghost invite-revoke" data-invite="${i.id}" data-tooltip="Отозвать">✕</button>
+      <button class="ghost invite-revoke" data-invite="${escapeHtml(i.id)}" data-tooltip="Отозвать">✕</button>
     </li>
   `;
 }
@@ -713,7 +721,7 @@ export function renderForumView(channel: Channel): string {
       });
       const count = p.messageCount > 99 ? "99+" : String(p.messageCount);
       return `
-        <div class="forum-post-card" data-ch-open="${p.id}">
+        <div class="forum-post-card" data-ch-open="${escapeHtml(p.id)}">
           <div class="forum-post-title">${escapeHtml(p.title)}</div>
           ${p.preview ? `<div class="forum-post-preview">${escapeHtml(p.preview)}</div>` : ""}
           <div class="forum-post-meta">
@@ -763,6 +771,8 @@ export function renderChannelView(channel: Channel): string {
   if (channel.kind === "forum") {
     return renderForumView(channel);
   }
+  const attachments = uiContext.state.attachmentDrafts.get(channel.id);
+  const uploading = (attachments?.uploading ?? 0) > 0;
   // J.3: NSFW gate — показываем overlay до явного подтверждения.
   // DM-каналы исключаем (там нет per-channel настройки).
   if (channel.kind === "text" && channel.isNsfw && !hasNsfwAck(channel.id)) {
@@ -777,7 +787,7 @@ export function renderChannelView(channel: Channel): string {
           </p>
           <div class="nsfw-gate-actions">
             <button id="nsfw-decline" class="ghost">Назад</button>
-            <button id="nsfw-accept" class="primary" data-channel-id="${channel.id}">Мне исполнилось 18, продолжить</button>
+            <button id="nsfw-accept" class="primary" data-channel-id="${escapeHtml(channel.id)}">Мне исполнилось 18, продолжить</button>
           </div>
         </div>
       </div>
@@ -801,8 +811,8 @@ export function renderChannelView(channel: Channel): string {
   const backLabel =
     parentForum?.kind === "forum" ? t("forum.back") : t("thread.back");
   const breadcrumb = parentForum
-    ? `<button class="ghost thread-back" data-ch-open="${parentForum.id}" data-tooltip="${backLabel}" aria-label="${backLabel}">${icon("reply", { size: 16 })}</button>
-       <span class="thread-parent" data-ch-open="${parentForum.id}">${channelPrefix(parentForum)} ${escapeHtml(parentForum.name)}</span>
+    ? `<button class="ghost thread-back" data-ch-open="${escapeHtml(parentForum.id)}" data-tooltip="${backLabel}" aria-label="${backLabel}">${icon("reply", { size: 16 })}</button>
+       <span class="thread-parent" data-ch-open="${escapeHtml(parentForum.id)}">${channelPrefix(parentForum)}<span class="thread-parent-name">${escapeHtml(parentForum.name)}</span></span>
        <span class="channel-header-sep">›</span>`
     : "";
   // J.1 + J.4: тема канала переехала на ту же строку, что и имя
@@ -837,19 +847,21 @@ export function renderChannelView(channel: Channel): string {
       ${renderMessagesWithDivider()}
     </div>
     ${renderJumpToUnread()}
-    ${uiContext.state.pendingUploads.length > 0 ? renderPendingUploads() : ""}
+    ${renderPendingUploads(attachments?.uploads)}
     ${renderReplyBar()}
     <div id="mention-popup" class="mention-popup" hidden></div>
     <div id="channel-popup" class="mention-popup" hidden></div>
     <div id="slash-popup" class="mention-popup" hidden></div>
-    <div id="typing-line" class="typing-line"></div>
+    <div id="typing-line" class="typing-line" role="status" aria-live="polite"></div>
     <form id="send-form" class="send-form">
       <label class="attach-btn ${canSend && canChannel("message.attach", channel.id) ? "" : "disabled"}" data-tooltip="${t("chat.composer.attach", { max: uiContext.MAX_ATTACHMENTS })}">
         ${icon("paperclip")}
         <input type="file" id="attach-input" multiple hidden ${canSend && canChannel("message.attach", channel.id) ? "" : "disabled"} />
       </label>
-      <input
+      <textarea
         name="body"
+        rows="1"
+        data-composer-channel="${escapeHtml(channel.id)}"
         autocomplete="off"
         placeholder="${
           canSend
@@ -863,10 +875,11 @@ export function renderChannelView(channel: Channel): string {
               : t("chat.composer.readonly")
         }"
         ${canSend ? "" : "disabled"}
-        value="${escapeHtml(canSend ? loadDraft(channel.id) : "")}"
-      />
+      >
+${escapeHtml(canSend ? loadDraft(channel.id) : "")}</textarea>
+      ${channel.kind === "text" && canSend && canChannel("message.mention", channel.id) ? `<button type="button" id="composer-assistant" data-assistant-visible hidden aria-label="Спросить ассистента" data-tooltip="Спросить ассистента">${icon("assistant")}</button>` : ""}
       <button type="button" id="composer-emoji" class="composer-emoji-btn" data-tooltip="${t("chat.composer.emoji")}" ${canSend ? "" : "disabled"}>${icon("smile")}</button>
-      <button type="submit" ${canSend && slowModeRemainingSec(channel.id) === 0 ? "" : "disabled"}>${uiContext.state.uploadInFlight ? "…" : "↑"}</button>
+      <button type="submit" aria-label="${t("chat.send.action")}" ${canSend && !uploading && slowModeRemainingSec(channel.id) === 0 ? "" : "disabled"}>${uploading ? "…" : icon("send", { size: 17 })}</button>
     </form>
   `;
 }

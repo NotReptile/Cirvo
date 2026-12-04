@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderBody } from "../messageBody";
+import { renderAssistantBody, renderBody } from "../messageBody";
 import { transformSlashCommand } from "./commands";
 import { dayKeyOf } from "./dates";
 import { escapeHtml } from "./html";
@@ -58,5 +58,29 @@ describe("extracted rendering helpers", () => {
     expect(
       renderBody("javascript:alert(1) @unknown", undefined, context),
     ).not.toContain("<a");
+  });
+  it("formats model replies without activating HTML, links or mentions", () => {
+    const body = renderAssistantBody("**Ответ** `2 < 3` <button> @everyone https://example.com");
+    expect(body).toBe('<p><strong>Ответ</strong> <code class="md-code">2 &lt; 3</code> &lt;button&gt; @everyone https://example.com</p>');
+  });
+  it("renders standalone thematic breaks between assistant Markdown blocks", () => {
+    const body = renderAssistantBody([
+      "До", "---", "- первый", "- - -", "- второй", "***", "___", "дефис --- в тексте и `---` в коде",
+    ].join("\r\n"));
+    expect(body).toBe(
+      '<p>До</p><hr><ul><li>первый</li></ul><hr><ul><li>второй</li></ul><hr><hr>' +
+      '<p>дефис --- в тексте и <code class="md-code">---</code> в коде</p>',
+    );
+  });
+  it("keeps thematic markers literal next to inline fences and inside fenced code", () => {
+    const body = renderAssistantBody("---```example```---\n\n```text\n---\n```\n--\n-*-\n\\---");
+    expect(body).not.toContain("<hr>");
+    expect(body).toContain('<code class="hljs">---</code>');
+    expect(body).toContain("<p>--<br>-*-<br>\\---</p>");
+  });
+  it("keeps the explicit bot command distinct from a later human mention", () => {
+    const context = { assistantCommands: true, meUsername: "assistant", membersByUsername: new Map([["assistant", {}]]), channelsByName: new Map() };
+    const body = renderBody("@assistant: скажи @assistant", undefined, context);
+    expect(body).toBe('<span class="mention">@assistant</span>: скажи <span class="mention mention-self">@assistant</span>');
   });
 });

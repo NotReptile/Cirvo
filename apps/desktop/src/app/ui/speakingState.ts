@@ -1,7 +1,7 @@
 import type { SpeakingNode } from "../types";
 let speakingCtx: AudioContext | null = null;
 const speakingNodes = new Map<string, SpeakingNode>();
-let speakingRaf: number | null = null;
+let speakingTimer: number | null = null;
 export const speakingState = {
   get speakingCtx() {
     return speakingCtx;
@@ -12,10 +12,10 @@ export const speakingState = {
   get speakingNodes() {
     return speakingNodes;
   },
-  get speakingRaf() {
-    return speakingRaf;
+  get speakingTimer() {
+    return speakingTimer;
   },
-  set speakingRaf(value: typeof speakingRaf) {
-    speakingRaf = value;
+  set speakingTimer(value: typeof speakingTimer) {
+    speakingTimer = value;
   },
 };

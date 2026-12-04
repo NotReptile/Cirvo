@@ -1,4 +1,4 @@
-// K.5(c): системный звук в screen-share. Подключаем cpal+WASAPI loopback
+// Изолированный звук демонстрации. Подключаем WASAPI process loopback
 // через tauri-команды (только Windows). Rust присылает f32 LE PCM кадры
 // событием `screen-audio:pcm`, мы декодим в Float32Array, заворачиваем в
 // AudioData и пишем в MediaStreamTrackGenerator({kind:"audio"}). Track
@@ -13,6 +13,7 @@
 // вылезет (K.9), теряем смысл.
 
 interface PcmPayload {
+  session: string;
   pcm: string;       // base64 f32 LE interleaved
   timestamp: number; // µs от старта capture
 }
@@ -56,7 +57,6 @@ export async function isAudioAvailable(): Promise<boolean> {
 
 interface ActiveAudio {
   track: MediaStreamTrack;
-  unlisten: () => void;
   stop: () => Promise<void>;
 }
 
@@ -142,7 +142,7 @@ export function createPcmFeeder(opts: PcmFeederOptions): {
 
 let active: ActiveAudio | null = null;
 
-export async function startScreenAudio(): Promise<MediaStreamTrack> {
+export async function startScreenAudio(sourceId: string, expectedPid?: number | null): Promise<MediaStreamTrack> {
   if (active) {
     await stopScreenAudio();
   }
@@ -154,64 +154,52 @@ export async function startScreenAudio(): Promise<MediaStreamTrack> {
     throw new Error("MediaStreamTrackGenerator(audio) not supported");
   }
 
-  const info = (await tauri.invoke("screen_audio_start")) as AudioStartInfo;
-  const sampleRate = info.sample_rate;
-  const channels = info.channels;
-
   type TrackGenCtor = new (init: { kind: "audio" }) => MediaStreamTrack & { writable: WritableStream<AudioData> };
   const TrackGen = (window as unknown as { MediaStreamTrackGenerator: TrackGenCtor }).MediaStreamTrackGenerator;
   const trackGen = new TrackGen({ kind: "audio" });
   const writer = trackGen.writable.getWriter();
-
-  const feeder = createPcmFeeder({
-    sampleRate,
-    channels,
-    write: (chunk) => writer.write(chunk as unknown as AudioData),
-    makeChunk: ({ data, frameCount, sampleRate: sr, channels: ch, timestamp }) =>
-      new AudioData({
-        format: "f32",
-        sampleRate: sr,
-        numberOfFrames: frameCount,
-        numberOfChannels: ch,
-        timestamp,
-        data,
-      }),
-  });
-
-  let stopped = false;
-  const unlistenPromise = tauri.listen("screen-audio:pcm", (e: { payload: unknown }) => {
-    if (stopped) return;
-    const payload = e.payload as PcmPayload;
-    try {
-      feeder.push(decodePcmBase64(payload.pcm), payload.timestamp);
-    } catch (err) {
-      console.warn("[screen-audio] write failed", err);
-    }
-  });
-
-  const unlisten = await unlistenPromise;
-
+  const session = crypto.randomUUID();
+  let feeder: ReturnType<typeof createPcmFeeder> | undefined;
+  let unlisten: (() => void) | undefined;
   const stop = async (): Promise<void> => {
-    stopped = true;
-    try { unlisten(); } catch { /* ignore */ }
-    try { await writer.close(); } catch { /* already closed */ }
-    try { trackGen.stop(); } catch { /* ignore */ }
-    try {
-      await tauri.invoke?.("screen_audio_stop");
-    } catch (err) {
-      console.warn("[screen-audio] stop invoke failed", err);
-    }
-    if (active && active.track === trackGen) active = null;
+    feeder = undefined;
+    unlisten?.();
+    trackGen.stop();
+    if (active?.track === trackGen) active = null;
+    await Promise.allSettled([writer.close(), tauri.invoke!("screen_audio_stop", { session })]);
   };
+  try {
+    unlisten = await tauri.listen("screen-audio:pcm", ({ payload }) => {
+      const chunk = payload as PcmPayload;
+      if (chunk.session === session && feeder) feeder.push(decodePcmBase64(chunk.pcm), chunk.timestamp);
+    });
+    const info = await tauri.invoke("screen_audio_start", { sourceId, expectedPid, session }) as AudioStartInfo;
+    feeder = createPcmFeeder({
+      sampleRate: info.sample_rate,
+      channels: info.channels,
+      write: (chunk) => writer.write(chunk as unknown as AudioData),
+      makeChunk: ({ data, frameCount, sampleRate: sr, channels: ch, timestamp }) =>
+        new AudioData({
+          format: "f32",
+          sampleRate: sr,
+          numberOfFrames: frameCount,
+          numberOfChannels: ch,
+          timestamp,
+          data,
+        }),
+    });
+  } catch (err) {
+    await stop();
+    throw err;
+  }
 
-  active = { track: trackGen, unlisten, stop };
+  active = { track: trackGen, stop };
   return trackGen;
 }
 
-export async function stopScreenAudio(): Promise<void> {
-  if (!active) return;
+export async function stopScreenAudio(track?: MediaStreamTrack): Promise<void> {
+  if (!active || (track && active.track !== track)) return;
   await active.stop();
-  active = null;
 }
 
 export function isScreenAudioActive(): boolean {

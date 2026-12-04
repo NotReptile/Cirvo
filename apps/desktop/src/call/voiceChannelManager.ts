@@ -2,21 +2,20 @@ import type { HttpClient } from "../network/httpClient";
 import type { RealtimeClient, RealtimeEvent } from "../realtime/realtimeClient";
 import { buildAudioConstraints, buildVideoConstraints, getScreenShareOptions } from "./voiceSettings";
 import {
-  applyCodecPreference,
   applyContentHint,
   applySenderTuning,
   resolveCodec,
   resolveMode,
-  type ResolvedScreenShareCodec,
-  type ResolvedScreenShareMode,
   type ScreenShareOptions,
 } from "./screenShareTuning";
 import { VideoStatsCollector, type VideoStatsSnapshot } from "./videoStats";
-import { acquireScreenShareStream, releaseScreenAudio } from "./screenSharePicker";
+import { acquireScreenShareStream, isScreenShareCancelled, releaseScreenShare } from "./screenSharePicker";
 import { wrapMicStream, type MicPipeline } from "./denoiser";
 import { wrapCameraTrack, type CameraPipeline } from "./videoEffects";
 import { SfuSession } from "./sfuSession";
 import { MEDIA_CONFIG_UNAVAILABLE } from "./mediaConfig";
+import { publishVoiceTrack, stopVoiceTrack, type ScreenEncoding, type VoiceTrackSlots, type VoiceVideoSlot } from "./voiceTracks";
+import { VOICE_MESH_RESTRICTED, readVoiceModeration, withVoiceModeration, type VoiceModerationFlags, type VoiceModerationState } from "./voiceModeration";
 
 // Voice-канал. Multi-peer mesh поверх отдельного `voice.*` сигналинга
 // (не `call.*` — иначе 1-к-1 CallManager подхватывает mesh-offer как
@@ -30,9 +29,11 @@ import { MEDIA_CONFIG_UNAVAILABLE } from "./mediaConfig";
 //
 // Предел ~5 (константа сервера). Выше уйдём на SFU (F.2).
 
-export interface VoiceParticipant {
+export interface VoiceParticipant extends VoiceModerationFlags {
   userId: string;
   sessionId: string;
+  membershipId?: string;
+  bot?: string;
   username: string;
   displayName?: string;
   joinedAt: string;
@@ -44,6 +45,9 @@ export interface VoiceParticipant {
   // id аудио-трека системного звука демонстрации (если участник его шлёт).
   // Нужен, чтобы отделить его от голоса: оба едут в одном стриме участника.
   screenAudioTrackId?: string | null;
+  microphoneTrackId?: string | null;
+  cameraTrackId?: string | null;
+  screenVideoTrackId?: string | null;
 }
 
 export interface RemoteAudioTracks {
@@ -67,6 +71,7 @@ export interface ScreenShareQuality {
 
 export interface VoiceSnapshot {
   channelId: string | null;
+  pendingChannelId?: string | null;
   participants: VoiceParticipant[];
   selfSessionId: string | null;
   muted: boolean;
@@ -78,8 +83,10 @@ export interface VoiceSnapshot {
 
 interface JoinResponse {
   channelId: string;
+  workspaceId?: string;
   self: VoiceParticipant;
   others: VoiceParticipant[];
+  leaseOwner?: string;
 }
 
 interface IceServersResponse {
@@ -105,12 +112,22 @@ interface PeerStatePayload {
   screen_sharing?: boolean;
   camera_on?: boolean;
   screen_audio_track_id?: string | null;
+  microphone_track_id?: string | null;
+  camera_track_id?: string | null;
+  screen_video_track_id?: string | null;
+  membership_id?: string;
+  camera_mid?: string;
+  screen_video_mid?: string;
+  microphone_mid?: string;
+  screen_audio_mid?: string;
 }
 
-interface VoiceEventPayload {
+interface VoiceEventPayload extends VoiceModerationFlags {
   channelId: string;
   userId: string;
   sessionId: string;
+  membershipId?: string;
+  bot?: string;
   username?: string;
   displayName?: string;
   joinedAt?: string;
@@ -122,6 +139,7 @@ interface PeerEntry {
   pc: RTCPeerConnection;
   callId: string;
   remoteStream: MediaStream;
+  remoteTracksByMid: Map<string, MediaStreamTrack>;
   pendingCandidates: RTCIceCandidateInit[];
   // Perfect-negotiation flag — пока true, входящий offer мы игнорируем
   // (collision detected). Когда наш собственный offer отослан,
@@ -158,12 +176,18 @@ export class VoiceChannelManager {
   private cameraPipeline: CameraPipeline | null = null;
   private cameraTrack: MediaStreamTrack | null = null;
   private screenTrack: MediaStreamTrack | null = null;
+  private screenEncoding: ScreenEncoding | undefined;
   // K.5(c): системный аудио-track screen-share'а. Отдельный sender от mic'а.
   private screenAudioTrack: MediaStreamTrack | null = null;
   // PTT-гейт: false = звук временно перекрыт (клавиша push-to-talk не зажата).
   // Отделён от snapshot.muted — в PTT-режиме микрофон визуально «включён»
   // (Discord-стиль), а передача гейтится этим флагом.
   private pttGateOpen = true;
+  private deafened = false;
+  private pickingScreen = false;
+  private pickingCamera = false;
+  private readonly videoStreams = new WeakMap<MediaStreamTrack, MediaStream>();
+  private readonly pendingStates = new Map<string, { channelId: string; state: PeerStatePayload }>();
   private iceServers: RTCIceServer[] | null = null;
   private peers = new Map<string, PeerEntry>(); // key = peer sessionId
   // F.2: SFU-режим. sfuUrl приходит из /api/v1/ice-servers; если он есть,
@@ -173,6 +197,13 @@ export class VoiceChannelManager {
   private sfuUrl: string | null = null;
   private sfu: SfuSession | null = null;
   private unsubscribe: (() => void) | null = null;
+  private unsubscribeConnection: (() => void) | null = null;
+  private membership: JoinResponse | null = null;
+  private readonly leaseOwner = globalThis.crypto?.randomUUID?.();
+  private changing: Promise<void> | null = null;
+  private leaving: Promise<void> | null = null;
+  private syncRequested = false;
+  private mediaEpoch = 0;
 
   // Streams для UI: локальное превью + remote-stream по sessionId.
   // Возвращаем объекты-ссылки, чтобы UI после render() мог attach их
@@ -185,25 +216,74 @@ export class VoiceChannelManager {
     return this.peers.get(sessionId)?.remoteStream ?? null;
   }
 
-  // Разделяет аудио удалённого участника: голос и звук демонстрации. Звук
-  // демонстрации опознаём по id трека из voice.state (он приходит отдельно,
-  // а трек может появиться раньше состояния — тогда пока считаем голосом и
-  // исправляемся при следующем снимке).
+  getLocalVideoStream(slot: VoiceVideoSlot): MediaStream | null {
+    return this.videoStream(slot === "camera" ? this.cameraTrack : this.screenTrack);
+  }
+
+  getRemoteVideoStream(sessionId: string, slot: VoiceVideoSlot): MediaStream | null {
+    const participant = this.snapshot.participants.find(p => p.sessionId === sessionId);
+    const stream = this.getRemoteStream(sessionId);
+    if (!participant || !stream) return null;
+    const tracks = stream.getVideoTracks().filter(track => track.readyState !== "ended");
+    const id = slot === "camera" ? participant.cameraTrackId : participant.screenVideoTrackId;
+    if (id !== undefined) {
+      const byMid = this.meshTrack(sessionId, slot === "camera" ? "camera_mid" : "screen_video_mid");
+      return id ? this.videoStream(tracks.find(track => track.id === id) ?? byMid) : null;
+    }
+    // Older senders specify the mode, but can publish only one video.
+    const legacyMode = slot === "camera" ? participant.cameraOn : participant.screenSharing;
+    return legacyMode && tracks.length === 1 ? this.videoStream(tracks[0]) : null;
+  }
+
+  private videoStream(track?: MediaStreamTrack | null): MediaStream | null {
+    if (!track || track.readyState === "ended") return null;
+    let stream = this.videoStreams.get(track);
+    if (!stream) {
+      stream = new MediaStream([track]);
+      this.videoStreams.set(track, stream);
+    }
+    return stream;
+  }
+
+  private meshTrack(sessionId: string, field: "camera_mid" | "screen_video_mid" | "microphone_mid" | "screen_audio_mid"): MediaStreamTrack | undefined {
+    if (this.sfu) return;
+    const pending = this.pendingStates.get(sessionId);
+    if (pending?.channelId !== this.snapshot.channelId) return;
+    const membership = this.snapshot.participants.find(participant => participant.sessionId === sessionId)?.membershipId;
+    if (pending.state.membership_id && membership && pending.state.membership_id !== membership) return;
+    const mid = pending.state[field];
+    const track = mid ? this.peers.get(sessionId)?.remoteTracksByMid.get(mid) : undefined;
+    const kind = field === "camera_mid" || field === "screen_video_mid" ? "video" : "audio";
+    return track?.readyState === "live" && track.kind === kind ? track : undefined;
+  }
+
+  // Both sources have explicit IDs for current publishers. Older clients
+  // announce screen audio only, so retain their single remaining voice track.
   getRemoteAudioTracks(sessionId: string): RemoteAudioTracks {
     const stream = this.getRemoteStream(sessionId);
-    const screenId = this.snapshot.participants.find((p) => p.sessionId === sessionId)?.screenAudioTrackId ?? null;
+    const participant = this.snapshot.participants.find((p) => p.sessionId === sessionId);
+    const screenId = participant?.screenAudioTrackId ?? null;
     const audio = (stream?.getAudioTracks() ?? []).filter((t) => t.readyState !== "ended");
-    const screen = screenId ? audio.find((t) => t.id === screenId) ?? null : null;
-    const voice = audio.find((t) => t !== screen) ?? null;
+    // A resumed music publication can reuse the participant stream after a
+    // muted receiver track. Always route the most recent music track.
+    if (participant?.bot === "music") return { voice: audio.at(-1) ?? null, screen: null };
+    const screen = screenId ? audio.find((t) => t.id === screenId) ?? this.meshTrack(sessionId, "screen_audio_mid") ?? null : null;
+    const micId = participant?.microphoneTrackId;
+    const micByMid = micId ? this.meshTrack(sessionId, "microphone_mid") : undefined;
+    const voice = audio.find(t => t !== screen && (micId === undefined || t.id === micId || t === micByMid)) ?? null;
     return { voice, screen };
   }
 
   constructor(
     private readonly http: HttpClient,
-    private readonly realtime: RealtimeClient
+    private readonly realtime: RealtimeClient,
+    private readonly notify?: (message: string) => void,
   ) {
     this.unsubscribe = realtime.subscribe((e) => {
       void this.onEvent(e);
+    });
+    this.unsubscribeConnection = realtime.onConnectionStateChange?.((state) => {
+      if (state === "connected") this.requestMembershipSync();
     });
   }
 
@@ -212,6 +292,8 @@ export class VoiceChannelManager {
       this.unsubscribe();
       this.unsubscribe = null;
     }
+    this.unsubscribeConnection?.();
+    this.unsubscribeConnection = null;
     void this.leave();
   }
 
@@ -225,79 +307,211 @@ export class VoiceChannelManager {
     return () => this.listeners.delete(listener);
   }
 
-  async join(channelId: string): Promise<void> {
-    if (this.snapshot.state === "joining") return;
-    if (this.snapshot.state !== "idle") {
-      await this.leave();
-    }
-    this.update({ state: "joining", channelId, participants: [], error: null });
-    let serverJoined = false;
-    try {
-      await this.ensureIceServers();
-      await this.acquireLocalStream();
-      const resp = await this.http.post<JoinResponse>(
-        `/api/v1/channels/${channelId}/voice/join`,
-        {}
-      );
-      const others = resp.others ?? [];
-      serverJoined = true;
-      this.update({
-        channelId,
-        selfSessionId: resp.self.sessionId,
-        participants: [resp.self, ...others]
-      });
-      if (this.sfuUrl) {
-        // SFU-режим: один сокет к серверу, он сам форвардит треки всех
-        // участников. Дозвон peer'ам не нужен — ростер уже из resp.
-        await this.startSfu(channelId, resp.self.sessionId);
-      } else {
-        // Mesh: мы — caller для всех, кто уже был в канале.
-        for (const other of others) {
-          await this.dialPeer(other);
+  join(channelId: string): Promise<void> {
+    if (this.changing || this.leaving || this.snapshot.channelId === channelId) return Promise.resolve();
+    return this.runChange(async () => {
+      const previousChannel = this.snapshot.channelId;
+      this.update(previousChannel
+        ? { pendingChannelId: channelId, error: null }
+        : { channelId, pendingChannelId: channelId, state: "joining", error: null });
+      let joined: JoinResponse | undefined;
+      try {
+        await this.ensureIceServers();
+        if (this.leaving) return;
+        await this.acquireLocalStream();
+        if (this.leaving) return;
+        joined = await this.http.post<JoinResponse>(`/api/v1/channels/${channelId}/voice/join`, { leaseOwner: this.leaseOwner });
+        this.membership = joined;
+        if (previousChannel && !joined.self.membershipId) await this.leaveChannel(previousChannel);
+        if (this.leaving) return;
+        await this.attachMembership(joined);
+      } catch (error) {
+        if (this.leaving) return;
+        if (joined) {
+          if (await this.handleJoinFailure(joined, error)) return;
+        } else if (previousChannel) {
+          this.update({ pendingChannelId: null, error: voiceError(error) });
+          this.requestMembershipSync();
+        } else {
+          this.clearMembership(voiceError(error));
         }
+        if (!this.leaving) throw error;
       }
-      this.update({ state: "active" });
-    } catch (err) {
-      const message = err instanceof Error ? err.message : "join failed";
-      this.tearDownLocal();
-      if (serverJoined) {
-        try {
-          await this.http.post(`/api/v1/channels/${channelId}/voice/leave`, {});
-        } catch {
-          /* join rollback is best-effort; stale rows are reaped server-side */
-        }
-      }
-      this.snapshot = { ...IDLE, error: message };
-      this.emit();
-      throw err;
-    }
+    });
   }
 
-  async leave(): Promise<void> {
+  leave(): Promise<void> {
+    if (this.leaving) return this.leaving;
+    if (!this.changing && !this.snapshot.channelId) return Promise.resolve();
     const channelId = this.snapshot.channelId;
-    if (!channelId || this.snapshot.state === "idle") return;
-    this.update({ state: "leaving" });
-    for (const [sid, peer] of this.peers) {
-      try {
+    const changing = this.changing;
+    const operation = Promise.resolve().then(async () => {
+      await changing?.catch(() => undefined);
+      if (this.membership?.self.membershipId) {
+        const membership = this.membership;
+        await this.releaseMembership(membership.self.membershipId!);
+        if (membership.leaseOwner) {
+          // A moderator may have moved this same client while it was leaving.
+          const current = await this.getMembership().catch(() => null);
+          if (current?.leaseOwner === membership.leaseOwner && current.self.membershipId) {
+            await this.releaseMembership(current.self.membershipId);
+          }
+        }
+      } else if (this.membership || !changing) {
+        await this.leaveChannel(this.membership?.channelId ?? channelId);
+      }
+      this.clearMembership();
+    });
+    this.leaving = operation.finally(() => { this.leaving = null; });
+    this.realtime.setVoiceLease?.(null);
+    this.update({ state: "leaving", pendingChannelId: null });
+    if (channelId) {
+      for (const [sid, peer] of this.peers) {
         this.realtime.send("voice.hangup", {
           channel_id: channelId,
           call_id: peer.callId,
           target_session_id: sid,
           reason: "voice_leave"
         });
-      } catch {
-        /* ignore */
       }
-      this.destroyPeer(sid);
     }
-    this.peers.clear();
+    this.closeTransport();
     this.tearDownLocal();
-    try {
-      await this.http.post(`/api/v1/channels/${channelId}/voice/leave`, {});
-    } catch {
-      /* idempotent: сервер ответит 204 даже если запись уже удалена */
+    return this.leaving;
+  }
+
+  async moveParticipant(fromChannelId: string, channelId: string, sessionId: string): Promise<void> {
+    await this.http.post(`/api/v1/channels/${channelId}/voice/move`, { fromChannelId, sessionId });
+  }
+
+  private applyModeration(state: VoiceModerationState, channelId?: string | null): void {
+    if (!this.snapshot.channelId ||
+        (channelId ? channelId !== this.snapshot.channelId : this.membership?.workspaceId !== state.workspaceId)) return;
+    const previous = this.snapshot.participants;
+    const participants = previous.map(participant => participant.userId === state.userId
+      ? withVoiceModeration(participant, state)
+      : participant);
+    if (!participants.some((participant, index) => participant !== previous[index])) return;
+    this.update({ participants });
+    const self = participants.find(participant => participant.sessionId === this.snapshot.selfSessionId);
+    if (self?.userId === state.userId && !this.sfuUrl && (self.serverMuted || self.serverDeafened)) {
+      this.closeTransport();
+      this.notify?.(VOICE_MESH_RESTRICTED);
+      this.requestMembershipSync();
     }
-    this.snapshot = { ...IDLE };
+  }
+
+  private runChange(change: () => Promise<void>): Promise<void> {
+    const operation = Promise.resolve().then(change).finally(() => {
+      this.changing = null;
+      if (this.syncRequested) this.requestMembershipSync();
+    });
+    this.changing = operation;
+    return operation;
+  }
+
+  private async getMembership(): Promise<JoinResponse | null> {
+    const response = await this.http.get<{ item: JoinResponse | null }>("/api/v1/voice/session");
+    return response.item;
+  }
+
+  private requestMembershipSync(): void {
+    if (this.leaving || !this.membership?.self.membershipId) return;
+    this.syncRequested = true;
+    if (this.changing) return;
+    this.syncRequested = false;
+    void this.runChange(async () => {
+      let current: JoinResponse | null;
+      try {
+        current = await this.getMembership();
+      } catch {
+        // A later reconnect or room event retries the roster.
+        return;
+      }
+      if (this.leaving) return;
+      if (!current) {
+        this.clearMembership();
+      } else if (this.membership?.leaseOwner && current.leaseOwner !== this.membership.leaseOwner) {
+        // The same login may be open elsewhere. Only follow moves of this client.
+        this.clearMembership();
+      } else if (current.self.membershipId !== this.membership?.self.membershipId) {
+        this.membership = current;
+        try {
+          await this.attachMembership(current);
+        } catch (error) {
+          if (!this.leaving) await this.handleJoinFailure(current, error);
+        }
+      } else if (typeof current.self.revision === "number") {
+        this.applyModeration({
+          workspaceId: current.workspaceId ?? "",
+          userId: current.self.userId,
+          serverMuted: !!current.self.serverMuted,
+          serverDeafened: !!current.self.serverDeafened,
+          revision: current.self.revision,
+        }, current.channelId);
+      }
+    });
+  }
+
+  private async attachMembership(joined: JoinResponse): Promise<void> {
+    const { channelId, self } = joined;
+    const others = joined.others ?? [];
+    if (this.snapshot.channelId !== channelId || this.snapshot.selfSessionId) {
+      this.closeTransport();
+      this.stopLocalVideo();
+    }
+    for (const [session, pending] of this.pendingStates) {
+      if (pending.channelId !== channelId) this.pendingStates.delete(session);
+    }
+    this.update({
+      channelId, pendingChannelId: channelId, state: "joining", selfSessionId: self.sessionId,
+      participants: [self, ...others.map(participant => this.withTrackState(channelId, participant))], cameraOn: false, screenSharing: false, error: null,
+    });
+    if (this.sfuUrl) {
+      await this.startSfu(channelId, self.membershipId);
+    } else {
+      this.realtime.setVoiceLease?.(joined.leaseOwner && self.membershipId ? self.membershipId : null, joined.leaseOwner);
+      for (const other of others) {
+        if (this.leaving) return;
+        if (!this.peers.has(other.sessionId)) await this.dialPeer(other);
+      }
+    }
+    if (!this.leaving) this.update({ state: "active", pendingChannelId: null });
+  }
+
+  private async handleJoinFailure(joined: JoinResponse, error: unknown): Promise<boolean> {
+    const id = joined.self.membershipId;
+    if (id) {
+      const current = await this.getMembership().catch(() => null);
+      if (this.leaving) return true;
+      if (current && current.self.membershipId !== id) {
+        this.requestMembershipSync();
+        return true;
+      }
+      await this.releaseMembership(id);
+    } else {
+      await this.leaveChannel(joined.channelId);
+    }
+    if (!this.leaving) this.clearMembership(voiceError(error));
+    return false;
+  }
+
+  private async leaveChannel(channelId: string | null): Promise<void> {
+    if (channelId) await this.http.post(`/api/v1/channels/${channelId}/voice/leave`, {}).catch(() => undefined);
+  }
+
+  private async releaseMembership(membershipId: string): Promise<void> {
+    await this.http.del(`/api/v1/voice/session?membershipId=${encodeURIComponent(membershipId)}`).catch(() => undefined);
+  }
+
+  private clearMembership(error: string | null = null): void {
+    this.realtime.setVoiceLease?.(null);
+    this.closeTransport();
+    this.tearDownLocal();
+    this.membership = null;
+    this.pendingStates.clear();
+    this.syncRequested = false;
+    this.snapshot = { ...IDLE, error };
     this.emit();
   }
 
@@ -326,12 +540,18 @@ export class VoiceChannelManager {
     this.applyAudioEnabled();
   }
 
+  setDeafened(value: boolean): void {
+    this.deafened = value;
+    this.applyAudioEnabled();
+  }
+
   // Микрофонный трек активен только если пользователь не замьютил И PTT-гейт
   // открыт. Системный звук (screenAudioTrack) не гейтим — он не должен
   // пропадать при mute/PTT микрофона.
   private applyAudioEnabled(): void {
     if (!this.localStream) return;
-    const enabled = !this.snapshot.muted && this.pttGateOpen;
+    const self = this.snapshot.participants.find(participant => participant.sessionId === this.snapshot.selfSessionId);
+    const enabled = !this.snapshot.muted && !this.deafened && !self?.serverMuted && !self?.serverDeafened && this.pttGateOpen;
     for (const t of this.localStream.getAudioTracks()) {
       if (t === this.screenAudioTrack) continue;
       t.enabled = enabled;
@@ -342,81 +562,65 @@ export class VoiceChannelManager {
     return !!this.snapshot.channelId;
   }
 
-  // toggleCamera включает/выключает локальную камеру. При включении —
-  // getUserMedia({video:true}), добавляет track в localStream и через
-  // pc.addTrack во ВСЕ активные peer-connection'ы. Это триггерит
-  // onnegotiationneeded → авто-renegotiate (perfect negotiation).
-  // При выключении — track.stop() + removeTrack у каждого sender'а,
-  // тоже renegotiation. Возвращает новое состояние.
-  async toggleCamera(): Promise<boolean> {
-    if (this.snapshot.state !== "active") return false;
-    // Камера и screen-share делят один video sender per peer — нельзя
-    // одновременно. UI обычно блокирует кнопку «камера», но защита
-    // дублируется здесь на случай гонки.
-    if (this.screenTrack) return false;
-    if (!this.cameraTrack) {
-      let videoStream: MediaStream;
-      try {
-        videoStream = await navigator.mediaDevices.getUserMedia({ video: buildVideoConstraints() });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "camera access denied";
-        this.update({ error: message });
+  async toggleCamera(preview?: CameraPipeline): Promise<boolean> {
+    if (this.snapshot.state !== "active" || this.pickingCamera) {
+      preview?.dispose();
+      return false;
+    }
+    if (this.cameraTrack) {
+      preview?.dispose();
+      this.stopCamera(this.cameraTrack);
+      return false;
+    }
+    this.pickingCamera = true;
+    const owner = this.mediaEpoch;
+    try {
+      let pipeline = preview;
+      if (!pipeline) {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: buildVideoConstraints() });
+        const raw = stream.getVideoTracks()[0];
+        for (const extra of stream.getTracks()) if (extra !== raw) extra.stop();
+        if (!raw) return false;
+        pipeline = await wrapCameraTrack(raw);
+      }
+      const { track } = pipeline;
+      if (owner !== this.mediaEpoch || this.snapshot.state !== "active" || !this.localStream || track.readyState === "ended") {
+        pipeline.dispose();
         return false;
       }
-      const rawTrack = videoStream.getVideoTracks()[0];
-      if (!rawTrack) return false;
-      // Wave 9: эффект камеры (размытие фона) — оборачиваем raw-track в
-      // сегментационный pipeline; для effect=none он прозрачный.
-      this.cameraPipeline = await wrapCameraTrack(rawTrack);
-      const track = this.cameraPipeline.track;
+      this.cameraPipeline = pipeline;
       this.cameraTrack = track;
-      if (this.localStream) {
-        this.localStream.addTrack(track);
-      }
-      // Для уже подключённых peer'ов (mesh) / pub-PC (SFU): addTrack
-      // триггерит negotiation. У свеже-создаваемых mesh-peer'ов трек
-      // попадёт сразу через tracks-перебор в createPeer.
+      track.onended = () => this.stopCamera(track);
+      this.localStream.addTrack(track);
       this.mediaAddTrack(track);
       this.update({ cameraOn: true, error: null });
       this.broadcastState();
       return true;
+    } finally {
+      this.pickingCamera = false;
     }
-    const track = this.cameraTrack;
-    this.cameraTrack = null;
-    if (this.localStream) {
-      this.localStream.removeTrack(track);
-    }
-    track.stop();
-    // Wave 9: dispose гасит raw-track камеры и цикл сегментации (без него
-    // после track.stop() обработанного трека камера-индикатор остаётся).
-    if (this.cameraPipeline) {
-      this.cameraPipeline.dispose();
-      this.cameraPipeline = null;
-    }
-    // Если параллельно идёт screen-share — он держит свой video sender,
-    // его не трогаем. Иначе убираем video sender'ы.
-    if (!this.screenTrack) {
-      this.mediaRemoveVideoSenders();
-    } else {
-      // Если camera была replaced screen'ом — sender держит screen'овский
-      // трек, ничего делать не надо. cameraOn=false уже корректно.
-    }
-    this.update({ cameraOn: false });
-    this.broadcastState();
-    return false;
   }
 
-  // Демо экрана. Замещает камеру (один video sender per peer): если
-  // камера была — выключаем её и кладём screen track вместо. Когда
-  // screenshare останавливается — video sender убирается полностью;
-  // камеру можно включить заново отдельной кнопкой. Слушаем
-  // track.onended, чтобы авто-выключиться когда юзер нажал «Stop
-  // sharing» в системной панели браузера.
+  private stopCamera(track: MediaStreamTrack): void {
+    if (this.cameraTrack !== track) return;
+    this.cameraTrack = null;
+    track.onended = null;
+    this.localStream?.removeTrack(track);
+    this.mediaRemoveTrack(track);
+    this.cameraPipeline?.dispose();
+    this.cameraPipeline = null;
+    this.update({ cameraOn: false });
+    this.broadcastState();
+  }
+
   async toggleScreenShare(quality?: ScreenShareQuality, options?: ScreenShareOptions): Promise<boolean> {
     if (this.snapshot.state !== "active") return false;
     if (!this.screenTrack) {
+      if (this.pickingScreen) return false;
+      this.pickingScreen = true;
+      const owner = this.mediaEpoch;
       let displayStream: MediaStream;
-      let acquireFromTauri = false;
+      let audioNotice: string | undefined;
       try {
         // K.5/K.9: своя capture-pipeline через Tauri, если доступна
         // (показывает Discord-like picker, убирает браузерную плашку
@@ -424,94 +628,63 @@ export class VoiceChannelManager {
         // браузерный picker. Подробнее в screenSharePicker.ts.
         const result = await acquireScreenShareStream(quality, options ?? getScreenShareOptions());
         displayStream = result.stream;
-        acquireFromTauri = result.fromTauri;
+        audioNotice = result.audioNotice;
       } catch (err) {
-        const message = err instanceof Error ? err.message : "screen share denied";
-        this.update({ error: message });
+        if (isScreenShareCancelled(err)) return false;
+        throw new Error("Не удалось начать демонстрацию. Выбери источник ещё раз.");
+      } finally {
+        this.pickingScreen = false;
+      }
+      const track = displayStream.getVideoTracks()[0];
+      const audioTrack = displayStream.getAudioTracks()[0] ?? null;
+      if (!track || track.readyState === "ended" || owner !== this.mediaEpoch || this.snapshot.state !== "active" || !this.localStream) {
+        releaseScreenShare(track ?? null, audioTrack);
+        for (const t of displayStream.getTracks()) t.stop();
         return false;
       }
-      void acquireFromTauri; // флаг доступен для будущей логики stop (сейчас track.stop достаточно)
-      const track = displayStream.getVideoTracks()[0];
-      if (!track) return false;
+      for (const extra of displayStream.getTracks()) if (extra !== track && extra !== audioTrack) extra.stop();
+      const settings = options ?? getScreenShareOptions();
       this.screenTrack = track;
-      // Режим «плавность / чёткость» и кодек: contentHint нужно выставить до
-      // отправки первого кадра, иначе кодек стартует с настройками для текста.
-      const sendMode: ResolvedScreenShareMode = quality
-        ? resolveMode((options ?? getScreenShareOptions()).mode, quality)
-        : "balanced";
-      const sendCodec: ResolvedScreenShareCodec = quality
-        ? resolveCodec((options ?? getScreenShareOptions()).codec, quality)
-        : "default";
-      applyContentHint(track, sendMode);
-      // K.5(c): подцепляем системный audio-track (если acquireScreenShareStream
-      // вернул hasSystemAudio). Отдельный sender — не конфликтует с mic'ом.
-      const audioTrack = displayStream.getAudioTracks()[0] ?? null;
       this.screenAudioTrack = audioTrack;
-      track.onended = () => {
-        // юзер нажал «Stop sharing» в браузере — выключаемся.
-        if (this.screenTrack === track) {
-          void this.toggleScreenShare();
-        }
+      this.screenEncoding = {
+        quality,
+        mode: quality ? resolveMode(settings.mode, quality) : "balanced",
+        codec: quality ? resolveCodec(settings.codec, quality) : "default",
       };
-      // Если камера была включена — гасим её, screen занимает её
-      // место. Иначе — добавляем как новый track.
-      let hadCamera = false;
-      if (this.cameraTrack) {
-        hadCamera = true;
-        const cam = this.cameraTrack;
-        this.cameraTrack = null;
-        if (this.localStream) this.localStream.removeTrack(cam);
-        cam.stop();
-        // Wave 9: screen замещает камеру — pipeline эффекта больше не нужен.
-        if (this.cameraPipeline) {
-          this.cameraPipeline.dispose();
-          this.cameraPipeline = null;
-        }
-      }
-      if (this.localStream) {
-        this.localStream.addTrack(track);
-      }
-      // hadCamera → screen занимает video-слот камеры (replaceTrack, без
-      // renegotiation); иначе — новый video sender (addTrack).
-      await this.mediaReplaceOrAddVideo(track, hadCamera, sendCodec);
+      applyContentHint(track, this.screenEncoding.mode);
+      track.onended = () => this.stopScreenShare(track);
+      this.localStream.addTrack(track);
+      this.mediaAddTrack(track);
       if (audioTrack) {
-        if (this.localStream) this.localStream.addTrack(audioTrack);
+        this.localStream.addTrack(audioTrack);
         this.mediaAddTrack(audioTrack);
       }
-      // Поднимаем cap по битрейту/FPS на video sender'е. По умолчанию
-      // WebRTC держит ~1-2 Mbps — для статичного экрана норм, для
-      // динамики/игр мало. setParameters async, ошибки в каждом peer'е
-      // игнорим — peer может уже быть закрыт.
-      if (quality) {
-        await this.applyScreenShareEncoding(quality, sendMode);
-      }
-      this.update({ screenSharing: true, cameraOn: false, error: null });
+      this.update({ screenSharing: true, error: null });
+      if (audioNotice) this.notify?.(audioNotice);
       this.broadcastState();
       return true;
     }
-    // off
-    const track = this.screenTrack;
+    this.stopScreenShare(this.screenTrack);
+    return false;
+  }
+
+  private stopScreenShare(track: MediaStreamTrack): void {
+    if (this.screenTrack !== track) return;
     this.screenTrack = null;
+    this.screenEncoding = undefined;
     track.onended = null;
-    if (this.localStream) this.localStream.removeTrack(track);
-    track.stop();
-    // K.5(c): убираем screen-audio sender (но НЕ mic sender — он остаётся).
-    // Различаем по сохранённому screenAudioTrack — mic-sender держит другой.
     const screenAudio = this.screenAudioTrack;
     this.screenAudioTrack = null;
-    if (screenAudio) {
-      if (this.localStream) this.localStream.removeTrack(screenAudio);
-      try { screenAudio.stop(); } catch { /* ignore */ }
+    for (const stopped of [track, screenAudio]) {
+      if (!stopped) continue;
+      this.localStream?.removeTrack(stopped);
+      this.mediaRemoveTrack(stopped);
     }
-    this.mediaRemoveVideoSenders();
-    if (screenAudio) this.mediaRemoveTrack(screenAudio);
-    // cpal-stream и WASAPI-loopback закрываем явно — track.stop() сам по
-    // себе не дёрнет Rust-side, потому что MediaStreamTrackGenerator не
-    // имеет внешней wire-up'ки с cpal.
-    void releaseScreenAudio();
+    releaseScreenShare(track, screenAudio);
+    track.stop();
+    screenAudio?.stop();
     this.update({ screenSharing: false });
     this.broadcastState();
-    return false;
   }
 
   // ---- media transport (mesh peers ↔ SFU pub-PC) ---------------------------
@@ -522,33 +695,18 @@ export class VoiceChannelManager {
   // вызывающим — он общий для обоих режимов.
 
   private mediaAddTrack(track: MediaStreamTrack): void {
+    const stream = this.localStream;
+    if (!stream) return;
+    const encoding = track === this.screenTrack ? this.screenEncoding : undefined;
     if (this.sfu) {
-      if (this.localStream) this.sfu.addTrack(track, this.localStream);
+      this.sfu.addTrack(track, stream, encoding);
       return;
     }
     for (const peer of this.peers.values()) {
       try {
-        peer.pc.addTrack(track, this.localStream!);
+        publishVoiceTrack(peer.pc, track, stream, encoding);
       } catch {
         /* ignore — peer закрывается */
-      }
-    }
-  }
-
-  private mediaRemoveVideoSenders(): void {
-    if (this.sfu) {
-      this.sfu.removeVideoSenders();
-      return;
-    }
-    for (const peer of this.peers.values()) {
-      for (const sender of peer.pc.getSenders()) {
-        if (sender.track && sender.track.kind === "video") {
-          try {
-            peer.pc.removeTrack(sender);
-          } catch {
-            /* ignore */
-          }
-        }
       }
     }
   }
@@ -559,44 +717,10 @@ export class VoiceChannelManager {
       return;
     }
     for (const peer of this.peers.values()) {
-      for (const sender of peer.pc.getSenders()) {
-        if (sender.track === track) {
-          try {
-            peer.pc.removeTrack(sender);
-          } catch {
-            /* ignore */
-          }
-        }
-      }
-    }
-  }
-
-  private async mediaReplaceOrAddVideo(
-    track: MediaStreamTrack,
-    preferReplace: boolean,
-    codec: ResolvedScreenShareCodec = "default"
-  ): Promise<void> {
-    if (this.sfu) {
-      if (this.localStream) await this.sfu.replaceOrAddVideo(track, this.localStream, preferReplace, codec);
-      return;
-    }
-    for (const peer of this.peers.values()) {
-      if (preferReplace) {
-        const sender = peer.pc.getSenders().find((s) => s.track?.kind === "video");
-        if (sender) {
-          try {
-            await sender.replaceTrack(track);
-          } catch {
-            /* ignore */
-          }
-          continue;
-        }
-      }
       try {
-        const sender = peer.pc.addTrack(track, this.localStream!);
-        applyCodecPreference(peer.pc.getTransceivers().find((t) => t.sender === sender), codec);
+        stopVoiceTrack(peer.pc, track);
       } catch {
-        /* ignore */
+        /* ignore — peer закрывается */
       }
     }
   }
@@ -618,7 +742,7 @@ export class VoiceChannelManager {
     try {
       peer.makingOffer = true;
       await peer.pc.setLocalDescription();
-      if (peer.pc.localDescription) {
+      if (peer.pc.localDescription && this.peers.get(other.sessionId) === peer) {
         this.realtime.send("voice.offer", {
           call_id: callId,
           target_session_id: other.sessionId,
@@ -635,7 +759,7 @@ export class VoiceChannelManager {
     // После offer'а сообщаем своё текущее состояние (screen/camera).
     // Receiver может уже знать через прошлый broadcast, но мы только
     // что подружились — гарантируем первый снимок.
-    this.sendStateTo(other.sessionId);
+    if (this.peers.get(other.sessionId) === peer) this.sendStateTo(other.sessionId);
   }
 
   private createPeer(peerSessionId: string, callId: string, polite: boolean): PeerEntry {
@@ -646,23 +770,29 @@ export class VoiceChannelManager {
       pc,
       callId,
       remoteStream,
+      remoteTracksByMid: new Map(),
       pendingCandidates: [],
       makingOffer: false,
       polite
     };
 
     pc.ontrack = (evt) => {
-      for (const track of evt.streams[0]?.getTracks() ?? [evt.track]) {
-        if (!remoteStream.getTracks().some((x) => x.id === track.id)) {
-          remoteStream.addTrack(track);
-        }
-      }
-      // Когда remote добавляет/убирает video — UI должен переотрисовать
-      // tile, поэтому форсим snapshot-emit (даже если данные те же).
+      if (this.peers.get(peerSessionId) !== entry) return;
+      const { track } = evt;
+      const mid = evt.transceiver.mid;
+      if (mid !== null) entry.remoteTracksByMid.set(mid, track);
+      const previous = remoteStream.getTracks().find(item => item.id === track.id);
+      if (previous && previous !== track) remoteStream.removeTrack(previous);
+      if (previous !== track) remoteStream.addTrack(track);
+      track.addEventListener("ended", () => {
+        if (mid !== null && entry.remoteTracksByMid.get(mid) === track) entry.remoteTracksByMid.delete(mid);
+        remoteStream.removeTrack(track);
+        if (this.peers.get(peerSessionId) === entry) this.emit();
+      }, { once: true });
       this.emit();
     };
     pc.onicecandidate = (evt) => {
-      if (!evt.candidate) return;
+      if (!evt.candidate || this.peers.get(peerSessionId) !== entry) return;
       this.realtime.send("voice.ice", {
         channel_id: this.snapshot.channelId ?? "",
         call_id: callId,
@@ -671,6 +801,7 @@ export class VoiceChannelManager {
       });
     };
     pc.onconnectionstatechange = () => {
+      if (this.peers.get(peerSessionId) !== entry) return;
       if (
         pc.connectionState === "failed" ||
         pc.connectionState === "disconnected" ||
@@ -686,13 +817,14 @@ export class VoiceChannelManager {
       try {
         entry.makingOffer = true;
         await pc.setLocalDescription();
-        if (!pc.localDescription) return;
+        if (!pc.localDescription || this.peers.get(peerSessionId) !== entry) return;
         this.realtime.send("voice.offer", {
           call_id: callId,
           target_session_id: peerSessionId,
           channel_id: this.snapshot.channelId ?? "",
           sdp: pc.localDescription
         });
+        this.sendStateTo(peerSessionId);
       } catch {
         /* renegotiate ошибка — игнорим, peer может закрыться */
       } finally {
@@ -702,7 +834,7 @@ export class VoiceChannelManager {
 
     if (this.localStream) {
       for (const t of this.localStream.getTracks()) {
-        pc.addTrack(t, this.localStream);
+        publishVoiceTrack(pc, t, this.localStream, t === this.screenTrack ? this.screenEncoding : undefined);
       }
     }
     return entry;
@@ -711,21 +843,42 @@ export class VoiceChannelManager {
   private destroyPeer(sessionId: string): void {
     const peer = this.peers.get(sessionId);
     if (!peer) return;
+    this.peers.delete(sessionId);
     try {
       peer.pc.close();
     } catch {
       /* ignore */
     }
-    this.peers.delete(sessionId);
+  }
+
+  private closeTransport(): void {
+    this.mediaEpoch++;
+    const sfu = this.sfu;
+    this.sfu = null;
+    sfu?.stop();
+    for (const sid of this.peers.keys()) this.destroyPeer(sid);
+  }
+
+  private stopLocalVideo(): void {
+    if (this.screenTrack) {
+      this.screenTrack.onended = null;
+      releaseScreenShare(this.screenTrack, this.screenAudioTrack);
+    }
+    for (const track of [this.cameraTrack, this.screenTrack, this.screenAudioTrack]) {
+      if (!track) continue;
+      this.localStream?.removeTrack(track);
+      track.stop();
+    }
+    this.cameraPipeline?.dispose();
+    this.cameraPipeline = null;
+    this.cameraTrack = null;
+    this.screenTrack = null;
+    this.screenAudioTrack = null;
+    this.screenEncoding = undefined;
   }
 
   private tearDownLocal(): void {
-    // F.2: закрываем SFU-сессию (оба PC + сокет + remote-аудио) до
-    // освобождения localStream.
-    if (this.sfu) {
-      this.sfu.stop();
-      this.sfu = null;
-    }
+    this.stopLocalVideo();
     // N.4: dispose до stop'а localStream — он гасит raw mic-треки и
     // AudioContext (иначе после выхода остаётся висеть mic-индикатор:
     // localStream.getTracks() для cirvo-режимов содержит только
@@ -734,24 +887,10 @@ export class VoiceChannelManager {
       this.micPipeline.dispose();
       this.micPipeline = null;
     }
-    // Wave 9: аналогично для камеры — dispose гасит raw video-track.
-    if (this.cameraPipeline) {
-      this.cameraPipeline.dispose();
-      this.cameraPipeline = null;
-    }
     if (this.localStream) {
       for (const t of this.localStream.getTracks()) t.stop();
       this.localStream = null;
     }
-    if (this.screenTrack) {
-      this.screenTrack.onended = null;
-    }
-    if (this.screenAudioTrack) {
-      void releaseScreenAudio();
-    }
-    this.cameraTrack = null;
-    this.screenTrack = null;
-    this.screenAudioTrack = null;
   }
 
   private async ensureIceServers(): Promise<void> {
@@ -771,30 +910,38 @@ export class VoiceChannelManager {
   // SFU обязателен, когда сервер его анонсировал. Initial connect должен
   // завершиться до перехода voice state в active; дальнейшие обрывы
   // восстанавливаются внутри SfuSession.
-  private async startSfu(channelId: string, _selfSessionId: string): Promise<void> {
+  private async startSfu(channelId: string, membershipId?: string): Promise<void> {
     if (!this.sfuUrl || !this.localStream) throw new Error("sfu configuration unavailable");
     const session = new SfuSession({
       wsUrl: this.sfuUrl,
       serverUrl: this.http.baseUrl,
       getAccessToken: () => this.http.getTokens()?.accessToken ?? null,
       getTicket: async () => {
+        const expected = membershipId ? `?membershipId=${encodeURIComponent(membershipId)}` : "";
         const result = await this.http.post<{ ticket: string }>(
-          `/api/v1/channels/${channelId}/voice/sfu-ticket`,
+          `/api/v1/channels/${channelId}/voice/sfu-ticket${expected}`,
           {}
         );
         return result.ticket || null;
       },
       channelId,
       iceServers: this.iceServers ?? [],
+      getPublishedSlots: () => this.publishedSlots(),
+      getScreenEncoding: (track) => track === this.screenTrack ? this.screenEncoding : undefined,
       refreshIceServers: async () => {
         const config = await this.http.get<IceServersResponse>("/api/v1/media/config");
         this.iceServers = config.iceServers ?? [];
         return this.iceServers;
       },
-      onRemoteChange: () => this.emit(),
-      onStateChange: (state, error) => {
+      onRemoteChange: () => {
+        if (this.sfu !== session || this.snapshot.channelId !== channelId) return;
+        this.update({ participants: this.snapshot.participants.map(participant => this.withTrackState(channelId, participant)) });
+      },
+      onStateChange: (state) => {
+        if (this.sfu !== session || this.snapshot.channelId !== channelId) return;
         if (state === "reconnecting") {
-          this.update({ state: "media-reconnecting", error: error ?? "media reconnecting" });
+          this.update({ state: "media-reconnecting", error: null });
+          this.requestMembershipSync();
           return;
         }
         if (this.snapshot.state === "media-reconnecting") {
@@ -808,12 +955,13 @@ export class VoiceChannelManager {
   }
 
   private async reloadVoiceRoster(channelId: string): Promise<void> {
+    const expected = this.membership;
     try {
       const data = await this.http.get<{ items: VoiceParticipant[] }>(
         `/api/v1/channels/${channelId}/voice/participants`
       );
-      if (this.snapshot.channelId !== channelId) return;
-      this.update({ participants: data.items ?? [] });
+      if (this.snapshot.channelId !== channelId || this.membership !== expected) return;
+      this.update({ participants: (data.items ?? []).map(participant => this.withTrackState(channelId, participant)) });
     } catch {
       // The next voice event or reconnect will retry convergence.
     }
@@ -832,9 +980,20 @@ export class VoiceChannelManager {
     // off/browser pipeline прозрачный. При ошибке — fallback на raw внутри.
     this.micPipeline = await wrapMicStream(raw);
     this.localStream = this.micPipeline.stream;
+    this.applyAudioEnabled();
   }
 
   private async onEvent(event: RealtimeEvent): Promise<void> {
+    if (event.event === "voice.moderation_updated") {
+      const state = readVoiceModeration(event.payload);
+      if (state) this.applyModeration(state, event.channelId);
+      return;
+    }
+    if (event.event === "voice.session_changed") {
+      const payload = event.payload as { sessionId?: string } | undefined;
+      if (payload?.sessionId === this.membership?.self.sessionId) this.requestMembershipSync();
+      return;
+    }
     if (event.event === "voice.joined") {
       this.handleVoiceJoined(event.payload as VoiceEventPayload | undefined);
       return;
@@ -844,9 +1003,15 @@ export class VoiceChannelManager {
       return;
     }
     if (!event.event.startsWith("voice.")) return;
-    if (this.snapshot.state !== "active") return;
+    if (this.snapshot.state !== "active" && this.snapshot.state !== "joining" &&
+        this.snapshot.state !== "media-reconnecting") return;
     const p = event.payload as RelayPayload | undefined;
     if (!p || !p.call_id || !p.from_session_id) return;
+    if (event.event === "voice.state") {
+      this.handleState(p);
+      return;
+    }
+    if (p.channel_id !== this.snapshot.channelId) return;
     // Принимаем только трафик от участников этого же voice-канала.
     const known = this.snapshot.participants.some((x) => x.sessionId === p.from_session_id);
     if (!known) return;
@@ -864,9 +1029,6 @@ export class VoiceChannelManager {
       case "voice.hangup":
         this.destroyPeer(p.from_session_id);
         break;
-      case "voice.state":
-        this.handleState(p);
-        break;
     }
   }
 
@@ -876,22 +1038,17 @@ export class VoiceChannelManager {
     if (!this.screenTrack) return;
     const mode = resolveMode((options ?? getScreenShareOptions()).mode, quality);
     applyContentHint(this.screenTrack, mode);
-    await this.applyScreenShareEncoding(quality, mode);
-  }
-
-  private async applyScreenShareEncoding(
-    quality: ScreenShareQuality,
-    mode: ResolvedScreenShareMode
-  ): Promise<void> {
+    this.screenEncoding = { mode, quality, codec: this.screenEncoding?.codec ?? "default" };
+    const track = this.screenTrack;
     if (this.sfu) {
-      await this.sfu.applyVideoEncoding(quality, mode);
+      await this.sfu.applyVideoEncoding(track, quality, mode);
       return;
     }
     // Параметры sender'ов в mesh независимы, ждём их параллельно: ошибка
     // одного (peer закрылся, поле не поддержано) не должна задерживать остальных.
     await Promise.all(
       [...this.peers.values()].map(async (peer) => {
-        const sender = peer.pc.getSenders().find((s) => s.track?.kind === "video");
+        const sender = peer.pc.getSenders().find((s) => s.track === track);
         if (sender) await applySenderTuning(sender, quality, mode);
       })
     );
@@ -914,31 +1071,64 @@ export class VoiceChannelManager {
   }
 
   private handleState(p: RelayPayload): void {
-    if (!p.from_session_id || !p.state) return;
-    const sid = p.from_session_id;
-    const next = this.snapshot.participants.map((x) =>
-      x.sessionId === sid
-        ? {
-            ...x,
-            screenSharing: !!p.state!.screen_sharing,
-            cameraOn: !!p.state!.camera_on,
-            screenAudioTrackId: p.state!.screen_audio_track_id ?? null
-          }
-        : x
-    );
-    this.update({ participants: next });
+    const { channel_id: channelId, from_session_id: sessionId, state } = p;
+    if (!channelId || !sessionId || !state ||
+        (channelId !== this.snapshot.channelId && channelId !== this.snapshot.pendingChannelId)) return;
+    const current = this.snapshot.participants.find(participant => participant.sessionId === sessionId);
+    if (channelId === this.snapshot.channelId && state.membership_id && current?.membershipId &&
+        state.membership_id !== current.membershipId) return;
+    this.pendingStates.set(sessionId, { channelId, state });
+    if (!current || channelId !== this.snapshot.channelId) return;
+    this.update({ participants: this.snapshot.participants.map(participant => participant === current
+      ? this.withTrackState(channelId, participant) : participant) });
+  }
+
+  private withTrackState(channelId: string, participant: VoiceParticipant): VoiceParticipant {
+    const forwarded = this.sfu?.getRemoteSlots(participant.sessionId);
+    if (forwarded && (!participant.membershipId || forwarded.membershipId === participant.membershipId)) {
+      const { camera, screen, screenAudio, microphone } = forwarded.slots;
+      return { ...participant, cameraOn: Boolean(camera), screenSharing: Boolean(screen),
+        cameraTrackId: camera, screenVideoTrackId: screen, screenAudioTrackId: screenAudio, microphoneTrackId: microphone };
+    }
+    const pending = this.pendingStates.get(participant.sessionId);
+    if (!pending || pending.channelId !== channelId) return participant;
+    const state = pending.state;
+    if (state.membership_id && participant.membershipId && state.membership_id !== participant.membershipId) return participant;
+    return { ...participant, screenSharing: !!state.screen_sharing, cameraOn: !!state.camera_on,
+      cameraTrackId: state.camera_track_id, screenVideoTrackId: state.screen_video_track_id,
+      screenAudioTrackId: state.screen_audio_track_id ?? null, microphoneTrackId: state.microphone_track_id };
+  }
+
+  private publishedSlots(): VoiceTrackSlots {
+    return {
+      microphone: this.localStream?.getAudioTracks().find(track => track !== this.screenAudioTrack)?.id ?? null,
+      camera: this.cameraTrack?.id ?? null,
+      screen: this.screenTrack?.id ?? null,
+      screenAudio: this.screenAudioTrack?.id ?? null,
+    };
   }
 
   private sendStateTo(sessionId: string): void {
+    const slots = this.publishedSlots();
+    const pc = this.peers.get(sessionId)?.pc;
+    const mid = (id: string | null) => id ? pc?.getTransceivers?.().find(t => t.sender.track?.id === id)?.mid ?? undefined : undefined;
     try {
       this.realtime.send("voice.state", {
         channel_id: this.snapshot.channelId ?? "",
         call_id: this.peers.get(sessionId)?.callId ?? "state",
         target_session_id: sessionId,
         state: {
-          screen_sharing: this.snapshot.screenSharing,
-          camera_on: this.snapshot.cameraOn,
-          screen_audio_track_id: this.screenAudioTrack?.id ?? null
+          screen_sharing: !!slots.screen,
+          camera_on: !!slots.camera,
+          camera_track_id: slots.camera,
+          screen_video_track_id: slots.screen,
+          membership_id: this.membership?.self.membershipId,
+          screen_audio_track_id: slots.screenAudio,
+          microphone_track_id: slots.microphone,
+          camera_mid: mid(slots.camera),
+          screen_video_mid: mid(slots.screen),
+          screen_audio_mid: mid(slots.screenAudio),
+          microphone_mid: mid(slots.microphone),
         }
       });
     } catch {
@@ -962,6 +1152,9 @@ export class VoiceChannelManager {
   private handleVoiceJoined(p: VoiceEventPayload | undefined): void {
     if (!p || p.channelId !== this.snapshot.channelId) return;
     if (p.sessionId === this.snapshot.selfSessionId) return;
+    const existing = this.snapshot.participants.find((x) => x.sessionId === p.sessionId);
+    if (p.membershipId && p.membershipId === existing?.membershipId) return;
+    if (p.joinedAt && existing?.joinedAt && Date.parse(p.joinedAt) < Date.parse(existing.joinedAt)) return;
     // Если этот session_id уже числится участником — это re-join
     // (например, юзер leave/join подряд, или мы пропустили voice.left
     // из-за race в шине). Уничтожаем устаревший peer и пересоздаём
@@ -975,12 +1168,17 @@ export class VoiceChannelManager {
     const next: VoiceParticipant = {
       userId: p.userId,
       sessionId: p.sessionId,
+      membershipId: p.membershipId,
+      bot: p.bot,
       username: p.username ?? "",
       displayName: p.displayName,
+      serverMuted: p.serverMuted,
+      serverDeafened: p.serverDeafened,
+      revision: p.revision,
       joinedAt: p.joinedAt ?? new Date().toISOString()
     };
     const without = this.snapshot.participants.filter((x) => x.sessionId !== p.sessionId);
-    this.update({ participants: [...without, next] });
+    this.update({ participants: [...without, this.withTrackState(p.channelId, next)] });
     // Mesh: новый участник сам сделает offer нам — больше ничего. SFU:
     // обмена offer'ами между клиентами нет, поэтому шлём новичку своё
     // текущее screen/camera-состояние явно (иначе он не узнает, что мы
@@ -992,6 +1190,13 @@ export class VoiceChannelManager {
 
   private handleVoiceLeft(p: VoiceEventPayload | undefined): void {
     if (!p || p.channelId !== this.snapshot.channelId) return;
+    const participant = this.snapshot.participants.find((x) => x.sessionId === p.sessionId);
+    if (p.membershipId && participant?.membershipId && p.membershipId !== participant.membershipId) return;
+    if (p.sessionId === this.snapshot.selfSessionId) {
+      this.requestMembershipSync();
+      return;
+    }
+    this.pendingStates.delete(p.sessionId);
     this.destroyPeer(p.sessionId);
     // F.2: в SFU-режиме peers пуст — remote-стрим ушедшего убираем у
     // сессии по авторитетному roster-событию.
@@ -1021,7 +1226,7 @@ export class VoiceChannelManager {
       await peer.pc.setRemoteDescription(p.sdp);
       await this.drainPending(peer);
       await peer.pc.setLocalDescription();
-      if (!peer.pc.localDescription) return;
+      if (!peer.pc.localDescription || this.peers.get(p.from_session_id) !== peer) return;
       this.realtime.send("voice.answer", {
         channel_id: this.snapshot.channelId ?? "",
         call_id: p.call_id,
@@ -1033,7 +1238,7 @@ export class VoiceChannelManager {
     }
     // Симметрично dialPeer: после answer'а отправляем своё текущее
     // состояние caller'у, чтобы он знал про screen/camera.
-    this.sendStateTo(p.from_session_id);
+    if (this.peers.get(p.from_session_id) === peer) this.sendStateTo(p.from_session_id);
   }
 
   private async handleAnswer(p: RelayPayload): Promise<void> {
@@ -1077,6 +1282,7 @@ export class VoiceChannelManager {
 
   private update(patch: Partial<VoiceSnapshot>): void {
     this.snapshot = { ...this.snapshot, ...patch };
+    if (patch.participants) this.applyAudioEnabled();
     this.emit();
   }
 
@@ -1090,4 +1296,9 @@ function randomId(): string {
     return crypto.randomUUID();
   }
   return `vc-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function voiceError(error: unknown): string {
+  if ((error as { code?: string } | null)?.code === "voice_mesh_restricted") return VOICE_MESH_RESTRICTED;
+  return error instanceof Error ? error.message : "join failed";
 }

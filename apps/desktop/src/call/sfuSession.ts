@@ -15,12 +15,12 @@
 
 import type { ScreenShareQuality } from "./voiceChannelManager";
 import {
-  applyCodecPreference,
   applySenderTuning,
-  type ResolvedScreenShareCodec,
   type ResolvedScreenShareMode,
 } from "./screenShareTuning";
 import { resolveSfuWsUrl } from "./sfuUrl";
+import { VOICE_CONNECTION_FAILED } from "./mediaConfig";
+import { publishVoiceTrack, stopVoiceTrack, type ScreenEncoding, type VoiceTrackSlots } from "./voiceTracks";
 
 interface SfuSessionOptions {
   // Абсолютный ws(s)://… адрес SFU-сигналинга (из /api/v1/media/config).
@@ -34,6 +34,8 @@ interface SfuSessionOptions {
   channelId: string;
   iceServers: RTCIceServer[];
   refreshIceServers?: () => Promise<RTCIceServer[]>;
+  getPublishedSlots?: () => VoiceTrackSlots;
+  getScreenEncoding?: (track: MediaStreamTrack) => ScreenEncoding | undefined;
   // Дёргается при любом изменении набора remote-треков — менеджер
   // транслирует это в emit() для UI-ререндера.
   onRemoteChange: () => void;
@@ -54,12 +56,20 @@ interface ICEPayload {
   candidate: RTCIceCandidateInit | null;
 }
 
+interface RemoteSlots {
+  sessionId: string;
+  membershipId: string;
+  revision: number;
+  slots: VoiceTrackSlots;
+}
+
 export class SfuSession {
   private ws: WebSocket | null = null;
   private pub: RTCPeerConnection | null = null;
   private sub: RTCPeerConnection | null = null;
   private closed = false;
   private pubMakingOffer = false;
+  private pubOfferPending = false;
   private localStream: MediaStream | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -76,6 +86,7 @@ export class SfuSession {
   // remote-медиа по sessionId паблишера. Воспроизведение звука — в
   // remoteAudioRouter (отдельно голос и звук демонстрации), не здесь.
   private remotes = new Map<string, MediaStream>();
+  private remoteSlots = new Map<string, RemoteSlots>();
 
   constructor(private readonly opts: SfuSessionOptions) {
     this.iceServers = opts.iceServers;
@@ -87,6 +98,7 @@ export class SfuSession {
   async start(localStream: MediaStream): Promise<void> {
     this.localStream = localStream;
     await this.connectTransport(localStream);
+    if (this.closed) return;
     this.hasStarted = true;
     this.opts.onStateChange?.("connected");
   }
@@ -111,6 +123,7 @@ export class SfuSession {
     // Клиент — единственный offerer на pub-PC. addTrack/removeTrack
     // (камера/экран) триггерят negotiationneeded → новый offer.
     pub.onnegotiationneeded = () => {
+      this.pubOfferPending = true;
       void this.renegotiatePub();
     };
 
@@ -121,6 +134,7 @@ export class SfuSession {
     sub.ondatachannel = () => {};
 
     const handleState = (pc: RTCPeerConnection) => {
+      if (this.closed || (pc !== this.pub && pc !== this.sub)) return;
       const state = pc.connectionState;
       if (state === "connected") {
         if (this.disconnectTimer) clearTimeout(this.disconnectTimer);
@@ -140,10 +154,11 @@ export class SfuSession {
     sub.onconnectionstatechange = () => handleState(sub);
 
     for (const track of localStream.getTracks()) {
-      pub.addTrack(track, localStream);
+      publishVoiceTrack(pub, track, localStream, this.opts.getScreenEncoding?.(track));
     }
     // Если negotiationneeded по какой-то причине не выстрелил (тайминги
     // некоторых webview) — гарантируем первый offer явно.
+    this.pubOfferPending = true;
     await this.renegotiatePub();
     await this.waitForConnected(pub, sub);
   }
@@ -154,7 +169,7 @@ export class SfuSession {
       const timer = setInterval(() => {
         if (this.closed) {
           clearInterval(timer);
-          reject(new Error("sfu session closed"));
+          reject(new DOMException("Подключение отменено", "AbortError"));
           return;
         }
         if (pub.connectionState === "connected" && sub.connectionState === "connected") {
@@ -164,7 +179,7 @@ export class SfuSession {
         }
         if (["failed", "closed"].includes(pub.connectionState) || ["failed", "closed"].includes(sub.connectionState) || Date.now() - started >= 15_000) {
           clearInterval(timer);
-          reject(new Error("sfu media connection timeout"));
+          reject(new Error(VOICE_CONNECTION_FAILED));
         }
       }, 100);
     });
@@ -174,75 +189,32 @@ export class SfuSession {
     return this.remotes.get(sessionId) ?? null;
   }
 
+  getRemoteSlots(sessionId: string): RemoteSlots | undefined {
+    return this.remoteSlots.get(sessionId);
+  }
+
   // dropRemote вызывается менеджером по realtime-событию voice.left —
   // авторитетный сигнал, что участник ушёл (надёжнее, чем track.onended).
   dropRemote(sessionId: string): void {
     this.remotes.delete(sessionId);
+    this.remoteSlots.delete(sessionId);
   }
 
   // ---- медиа-операции (зеркало действий менеджера над mesh-peers) -----------
 
-  addTrack(track: MediaStreamTrack, stream: MediaStream): void {
-    this.pub?.addTrack(track, stream);
-  }
-
-  removeVideoSenders(): void {
+  addTrack(track: MediaStreamTrack, stream: MediaStream, screen?: ScreenEncoding): void {
     if (!this.pub) return;
-    for (const sender of this.pub.getSenders()) {
-      if (sender.track && sender.track.kind === "video") {
-        try {
-          this.pub.removeTrack(sender);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
+    try { publishVoiceTrack(this.pub, track, stream, screen); } catch { /* transport is closing */ }
   }
 
   removeTrackByRef(track: MediaStreamTrack): void {
     if (!this.pub) return;
-    for (const sender of this.pub.getSenders()) {
-      if (sender.track === track) {
-        try {
-          this.pub.removeTrack(sender);
-        } catch {
-          /* ignore */
-        }
-        return;
-      }
-    }
+    try { stopVoiceTrack(this.pub, track); } catch { /* transport is closing */ }
   }
 
-  // replaceOrAddVideo: если уже есть video-sender (камера/экран сменяют
-  // друг друга на одном «слоте») — replaceTrack без renegotiation; иначе
-  // addTrack (renegotiation через negotiationneeded).
-  async replaceOrAddVideo(
-    track: MediaStreamTrack,
-    stream: MediaStream,
-    preferReplace: boolean,
-    codec: ResolvedScreenShareCodec = "default"
-  ): Promise<void> {
+  async applyVideoEncoding(track: MediaStreamTrack, quality: ScreenShareQuality, mode: ResolvedScreenShareMode): Promise<void> {
     if (!this.pub) return;
-    if (preferReplace) {
-      const sender = this.pub.getSenders().find((s) => s.track?.kind === "video");
-      if (sender) {
-        try {
-          await sender.replaceTrack(track);
-        } catch {
-          /* ignore */
-        }
-        return;
-      }
-    }
-    const sender = this.pub.addTrack(track, stream);
-    // Предпочтительный кодек действует на ближайшее согласование; остальные
-    // кодеки остаются в списке запасными.
-    applyCodecPreference(this.pub.getTransceivers().find((t) => t.sender === sender), codec);
-  }
-
-  async applyVideoEncoding(quality: ScreenShareQuality, mode: ResolvedScreenShareMode): Promise<void> {
-    if (!this.pub) return;
-    const sender = this.pub.getSenders().find((s) => s.track?.kind === "video");
+    const sender = this.pub.getSenders().find((s) => s.track === track);
     if (!sender) return;
     await applySenderTuning(sender, quality, mode);
   }
@@ -267,6 +239,7 @@ export class SfuSession {
   private closeTransport(): void {
     this.resetting = true;
     this.remotes.clear();
+    this.remoteSlots.clear();
     if (this.pub) {
       try {
         this.pub.close();
@@ -294,6 +267,7 @@ export class SfuSession {
     this.pubPendingIce = [];
     this.subPendingIce = [];
     this.pubMakingOffer = false;
+    this.pubOfferPending = false;
     this.resetting = false;
   }
 
@@ -315,7 +289,7 @@ export class SfuSession {
         if (settled) return;
         settled = true;
         ws.close();
-        reject(new Error("sfu socket timeout"));
+        reject(new Error(VOICE_CONNECTION_FAILED));
       }, 10_000);
       ws.onopen = () => {
         if (settled) return;
@@ -327,25 +301,25 @@ export class SfuSession {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
-        reject(new Error("sfu socket error"));
+        reject(new Error(VOICE_CONNECTION_FAILED));
       };
       ws.onclose = () => {
         clearTimeout(timeout);
         if (!settled) {
           settled = true;
-          reject(new Error("sfu socket closed before ready"));
+          reject(this.closed ? new DOMException("Подключение отменено", "AbortError") : new Error(VOICE_CONNECTION_FAILED));
           return;
         }
-        if (this.hasStarted && !this.closed && !this.resetting) this.scheduleReconnect("sfu signaling closed");
+        if (ws === this.ws && this.hasStarted && !this.closed && !this.resetting) this.scheduleReconnect("sfu signaling closed");
       };
       ws.onmessage = (ev) => {
-        void this.handleMessage(ev.data);
+        if (ws === this.ws && !this.closed) void this.handleMessage(ev.data);
       };
     });
   }
 
   private scheduleReconnect(reason: string): void {
-    if (this.closed || this.reconnecting || this.reconnectTimer || !this.localStream) return;
+    if (!this.hasStarted || this.closed || this.reconnecting || this.reconnectTimer || !this.localStream) return;
     this.reconnecting = true;
     this.opts.onStateChange?.("reconnecting", reason);
     this.closeTransport();
@@ -367,6 +341,7 @@ export class SfuSession {
         await this.connectTransport(stream);
       })()
         .then(() => {
+          if (this.closed) return;
           this.reconnectAttempts = 0;
           this.reconnecting = false;
           this.opts.onStateChange?.("connected");
@@ -399,6 +374,14 @@ export class SfuSession {
       case "sub.ice":
         await this.onIce(this.sub, (env.payload as ICEPayload)?.candidate, this.subPendingIce);
         break;
+      case "track.slots": {
+        const payload = env.payload as RemoteSlots | undefined;
+        if (!payload?.sessionId || !payload.slots || !Number.isSafeInteger(payload.revision) ||
+            payload.revision <= (this.remoteSlots.get(payload.sessionId)?.revision ?? 0)) break;
+        this.remoteSlots.set(payload.sessionId, payload);
+        this.opts.onRemoteChange();
+        break;
+      }
     }
   }
 
@@ -407,26 +390,32 @@ export class SfuSession {
     if (!pub || this.closed) return;
     // Пере-offer только из stable — иначе уже идут переговоры, браузер
     // дёрнет negotiationneeded повторно по их завершении.
-    if (this.pubMakingOffer || pub.signalingState !== "stable") return;
+    if (!this.pubOfferPending || this.pubMakingOffer || pub.signalingState !== "stable") return;
     try {
       this.pubMakingOffer = true;
+      this.pubOfferPending = false;
+      const slots = this.opts.getPublishedSlots?.();
       const offer = await pub.createOffer();
+      if (this.pub !== pub) return;
       await pub.setLocalDescription(offer);
-      if (pub.localDescription) {
-        this.send("pub.offer", { type: "offer", sdp: pub.localDescription.sdp });
+      if (this.pub === pub && pub.localDescription) {
+        this.send("pub.offer", { type: "offer", sdp: pub.localDescription.sdp, slots });
       }
     } catch {
       /* ignore — PC мог закрыться */
     } finally {
-      this.pubMakingOffer = false;
+      if (this.pub === pub) this.pubMakingOffer = false;
     }
   }
 
   private async onPubAnswer(payload: SDPPayload): Promise<void> {
-    if (!this.pub || !payload?.sdp) return;
+    const pub = this.pub;
+    if (!pub || !payload?.sdp) return;
     try {
-      await this.pub.setRemoteDescription({ type: "answer", sdp: payload.sdp });
-      await this.drain(this.pub, this.pubPendingIce);
+      await pub.setRemoteDescription({ type: "answer", sdp: payload.sdp });
+      if (this.pub !== pub) return;
+      await this.drain(pub, this.pubPendingIce);
+      if (this.pub === pub) await this.renegotiatePub();
     } catch {
       /* ignore */
     }
@@ -486,16 +475,15 @@ export class SfuSession {
       rs = new MediaStream();
       this.remotes.set(sessionId, rs);
     }
-    if (!rs.getTracks().some((t) => t.id === evt.track.id)) {
-      rs.addTrack(evt.track);
-    }
+    const previous = rs.getTracks().find(track => track.id === evt.track.id);
+    if (previous && previous !== evt.track) rs.removeTrack(previous);
+    if (previous !== evt.track) rs.addTrack(evt.track);
     // Сервер при unpublish'е (паблишер выключил камеру/экран) убирает
     // трек через renegotiation → трек переходит в ended.
-    evt.track.onended = () => {
-      const stream = this.remotes.get(sessionId);
-      if (stream) stream.removeTrack(evt.track);
-      this.opts.onRemoteChange();
-    };
+    evt.track.addEventListener("ended", () => {
+      rs.removeTrack(evt.track);
+      if (this.remotes.get(sessionId) === rs) this.opts.onRemoteChange();
+    }, { once: true });
     this.opts.onRemoteChange();
   }
 

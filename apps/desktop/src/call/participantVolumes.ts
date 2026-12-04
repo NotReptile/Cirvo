@@ -16,7 +16,7 @@ export interface VolumeStorage {
   setItem(key: string, value: string): void;
 }
 
-type Entry = Partial<Record<VolumeKind, number>>;
+type Entry = Partial<Record<VolumeKind, number>> & { muted?: true };
 
 export function clampVolume(value: number): number {
   if (!Number.isFinite(value)) return VOLUME_DEFAULT;
@@ -38,7 +38,8 @@ function parseStored(raw: string | null): Record<string, Entry> {
         const v = (value as Record<string, unknown>)[kind];
         if (typeof v === "number" && Number.isFinite(v)) entry[kind] = clampVolume(v);
       }
-      if (entry.voice !== undefined || entry.screen !== undefined) out[userId] = entry;
+      if ((value as Record<string, unknown>).muted === true) entry.muted = true;
+      if (Object.keys(entry).length) out[userId] = entry;
     }
     return out;
   } catch {
@@ -68,6 +69,13 @@ export function createParticipantVolumeStore(storage: VolumeStorage | null) {
     }
   };
 
+  const setEntry = (userId: string, entry: Entry): void => {
+    const data = load();
+    if (Object.keys(entry).length) data[userId] = entry;
+    else delete data[userId];
+    save();
+  };
+
   return {
     get(userId: string, kind: VolumeKind): number {
       return load()[userId]?.[kind] ?? VOLUME_DEFAULT;
@@ -78,9 +86,16 @@ export function createParticipantVolumeStore(storage: VolumeStorage | null) {
       const entry: Entry = { ...(data[userId] ?? {}) };
       if (clamped === VOLUME_DEFAULT) delete entry[kind];
       else entry[kind] = clamped;
-      if (entry.voice === undefined && entry.screen === undefined) delete data[userId];
-      else data[userId] = entry;
-      save();
+      setEntry(userId, entry);
+    },
+    isMuted(userId: string): boolean {
+      return load()[userId]?.muted === true;
+    },
+    setMuted(userId: string, value: boolean): void {
+      const entry = { ...load()[userId] };
+      if (value) entry.muted = true;
+      else delete entry.muted;
+      setEntry(userId, entry);
     },
     reset(userId: string): void {
       const data = load();

@@ -101,11 +101,19 @@ type userView struct {
 	IsRoot        bool      `json:"isRoot,omitempty"`
 	AvatarMediaID string    `json:"avatarMediaId,omitempty"`
 	PresenceMode  string    `json:"presenceMode,omitempty"`
+	AutoIdle      bool      `json:"autoIdle"`
 	CustomStatus  string    `json:"customStatus,omitempty"`
 	// I.6: расширенный профиль. Опциональные.
-	Bio           string `json:"bio,omitempty"`
-	BannerColor   string `json:"bannerColor,omitempty"`
-	BannerMediaID string `json:"bannerMediaId,omitempty"`
+	Bio              string `json:"bio,omitempty"`
+	BannerColor      string `json:"bannerColor,omitempty"`
+	BannerMediaID    string `json:"bannerMediaId,omitempty"`
+	ProfileTheme     string `json:"profileTheme,omitempty"`
+	NameGradient     string `json:"nameGradient,omitempty"`
+	BadgeEmoji       string `json:"badgeEmoji,omitempty"`
+	BadgeLabel       string `json:"badgeLabel,omitempty"`
+	AvatarDecoration string `json:"avatarDecoration,omitempty"`
+	ProfileEffect    string `json:"profileEffect,omitempty"`
+	MessageCard      string `json:"messageCard,omitempty"`
 	// true: пользователю выдан временный пароль, до его смены API отвечает
 	// 403 password_change_required (кроме смены пароля, /users/me и logout).
 	MustChangePassword bool `json:"mustChangePassword,omitempty"`
@@ -169,18 +177,11 @@ func (m *Module) handleRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
 
-	// Первый зарегистрированный = root-owner инстанса (если bootstrap
-	// через env не запускали). Проверяем под транзакцией, чтобы не было
-	// race с одновременным insert.
-	var registeredIsRoot bool
-	err = tx.QueryRow(r.Context(),
+	_, err = tx.Exec(r.Context(),
 		`insert into users (id, email, username, display_name, password_hash, is_root, created_at, updated_at)
-		 values ($1, $2, $3, nullif($4, ''), $5,
-		         not exists (select 1 from users where is_root = true),
-		         $6, $6)
-		 returning is_root`,
+		 values ($1, $2, $3, nullif($4, ''), $5, false, $6, $6)`,
 		userID, req.Email, req.Username, req.DisplayName, passwordHash, now,
-	).Scan(&registeredIsRoot)
+	)
 	if err != nil {
 		if isUniqueViolation(err) {
 			sharedhttp.WriteError(w, r, http.StatusConflict, sharedhttp.CodeConflict, "email or username already taken")
@@ -200,7 +201,6 @@ func (m *Module) handleRegister(w http.ResponseWriter, r *http.Request) {
 		Email:       req.Email,
 		Username:    req.Username,
 		DisplayName: req.DisplayName,
-		IsRoot:      registeredIsRoot,
 	}
 
 	if err := tx.Commit(r.Context()); err != nil {
@@ -233,21 +233,23 @@ func (m *Module) handleLogin(w http.ResponseWriter, r *http.Request) {
 		isRoot       bool
 		avatarID     *uuid.UUID
 		presenceMode string
+		autoIdle     bool
 		customStatus *string
 		bio          *string
 		bannerColor  *string
 		bannerID     *uuid.UUID
 		mustChange   bool
+		updatedAt    time.Time
 	)
 	err := m.db.QueryRow(r.Context(),
 		`select id, email, username, display_name, password_hash, banned_at, is_root,
-		        avatar_media_id, presence_mode, custom_status,
-		        bio, banner_color, banner_media_id, must_change_password
+		        avatar_media_id, presence_mode, presence_auto_idle, custom_status,
+		        bio, banner_color, banner_media_id, must_change_password, updated_at
 		 from users where email = $1 or username = $1`,
 		req.Login,
 	).Scan(&userID, &email, &username, &displayName, &passwordHash, &bannedAt, &isRoot,
-		&avatarID, &presenceMode, &customStatus,
-		&bio, &bannerColor, &bannerID, &mustChange)
+		&avatarID, &presenceMode, &autoIdle, &customStatus,
+		&bio, &bannerColor, &bannerID, &mustChange, &updatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			sharedhttp.WriteError(w, r, http.StatusUnauthorized, sharedhttp.CodeAuthenticationFailed, "invalid credentials")
@@ -285,6 +287,8 @@ func (m *Module) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Username:           username,
 		IsRoot:             isRoot,
 		PresenceMode:       presenceMode,
+		AutoIdle:           autoIdle,
+		UpdatedAt:          updatedAt,
 		MustChangePassword: mustChange,
 	}
 	if displayName != nil {
@@ -523,6 +527,7 @@ func (m *Module) handleLogout(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) handleMe(w http.ResponseWriter, r *http.Request) {
 	userID := authctx.MustUserID(r.Context())
+	var view userView
 	var (
 		email        string
 		username     string
@@ -530,6 +535,7 @@ func (m *Module) handleMe(w http.ResponseWriter, r *http.Request) {
 		isRoot       bool
 		avatarID     *uuid.UUID
 		presenceMode string
+		autoIdle     bool
 		customStatus *string
 		bio          *string
 		bannerColor  *string
@@ -538,12 +544,15 @@ func (m *Module) handleMe(w http.ResponseWriter, r *http.Request) {
 		updatedAt    time.Time
 	)
 	err := m.db.QueryRow(r.Context(),
-		`select email, username, display_name, is_root, avatar_media_id, presence_mode, custom_status,
-		        bio, banner_color, banner_media_id, must_change_password, updated_at
+		`select email, username, display_name, is_root, avatar_media_id, presence_mode, presence_auto_idle, custom_status,
+		        bio, banner_color, banner_media_id, must_change_password, updated_at,
+		        coalesce(profile_theme, ''), coalesce(name_gradient, ''), coalesce(badge_emoji, ''),
+		        coalesce(badge_label, ''), coalesce(avatar_decoration, ''), coalesce(profile_effect, ''), message_card
 		 from users where id = $1`,
 		userID,
-	).Scan(&email, &username, &displayName, &isRoot, &avatarID, &presenceMode, &customStatus,
-		&bio, &bannerColor, &bannerID, &mustChange, &updatedAt)
+	).Scan(&email, &username, &displayName, &isRoot, &avatarID, &presenceMode, &autoIdle, &customStatus,
+		&bio, &bannerColor, &bannerID, &mustChange, &updatedAt, &view.ProfileTheme, &view.NameGradient,
+		&view.BadgeEmoji, &view.BadgeLabel, &view.AvatarDecoration, &view.ProfileEffect, &view.MessageCard)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "user not found")
@@ -552,8 +561,9 @@ func (m *Module) handleMe(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
 		return
 	}
-	view := userView{ID: userID.String(), Email: email, Username: username, IsRoot: isRoot, PresenceMode: presenceMode, MustChangePassword: mustChange}
-	view.UpdatedAt = updatedAt
+	view.ID, view.Email, view.Username, view.IsRoot = userID.String(), email, username, isRoot
+	view.PresenceMode, view.AutoIdle = presenceMode, autoIdle
+	view.UpdatedAt, view.MustChangePassword = updatedAt, mustChange
 	if displayName != nil {
 		view.DisplayName = *displayName
 	}

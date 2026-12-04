@@ -30,9 +30,11 @@ import (
 	"github.com/NotReptile/Cirvo/libs/shared-go/jwtauth"
 	"github.com/NotReptile/Cirvo/libs/shared-go/observability"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
+	"github.com/NotReptile/Cirvo/libs/shared-go/realtimebus"
 	"github.com/NotReptile/Cirvo/libs/shared-go/redisstore"
 	"github.com/NotReptile/Cirvo/libs/shared-go/wsticket"
 
+	"github.com/NotReptile/Cirvo/services/sfu/internal/music"
 	"github.com/NotReptile/Cirvo/services/sfu/internal/rtc"
 	"github.com/NotReptile/Cirvo/services/sfu/internal/transport"
 )
@@ -83,10 +85,26 @@ func main() {
 	defer engine.Close()
 
 	manager := rtc.NewManager(logger, engine)
+	player := music.NewPlayer(db, manager, logger, os.Getenv("CIRVO_MUSIC_LIBRARY_DIR"))
+	playerDone := make(chan struct{})
+	go func() {
+		defer close(playerDone)
+		player.Run(rootCtx)
+	}()
+	defer func() {
+		cancel()
+		<-playerDone
+	}()
 
 	mux := http.NewServeMux()
 	mux.Handle("/healthz", sharedhttp.HealthHandler(cfg.ServiceName, version))
-	transport.NewModule(logger, db, jwtIssuer, manager, wsticket.New(redisClient.Client)).RegisterRoutes(mux)
+	voiceTransport := transport.NewModule(logger, db, jwtIssuer, manager, wsticket.New(redisClient.Client))
+	voiceTransport.RegisterRoutes(mux)
+	go func() {
+		if err := realtimebus.NewSubscriber(redisClient).Listen(rootCtx, voiceTransport.OnRoomEvent); err != nil && rootCtx.Err() == nil {
+			logger.Warn("voice membership event subscription stopped", "error", err)
+		}
+	}()
 
 	handler := sharedhttp.WithRequestID(mux)
 	handler = sharedhttp.AccessLog(logger, handler)

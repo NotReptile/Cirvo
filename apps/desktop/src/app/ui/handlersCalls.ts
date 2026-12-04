@@ -4,6 +4,7 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type { ScreenShareQualityKey } from "../types";
 import { syncCallTimer } from "./callView";
+import { toggleCameraFromUI } from "./cameraPreview";
 import {
   applyPttModeToActiveSessions,
   manualToggleMute,
@@ -58,7 +59,7 @@ export function attachCallsRegion(): void {
         "click",
         async () => {
           try {
-            await uiContext.callMgr.toggleCamera();
+            await toggleCameraFromUI("call");
           } catch (err) {
             uiContext.state.status = describeError(err);
             render();
@@ -122,7 +123,7 @@ export function attachCallsRegion(): void {
       "click",
       async () => {
         try {
-          await uiContext.voiceMgr.toggleCamera();
+          await toggleCameraFromUI("voice");
         } catch (err) {
           uiContext.state.status = describeError(err);
           render();

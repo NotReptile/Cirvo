@@ -9,7 +9,8 @@ import (
 )
 
 func testPresenceStatusConsistency(t *testing.T) {
-	owner, peer := registerFresh(t), registerFresh(t)
+	const password = "smoke-presence-fixture-123"
+	owner, peer := registerFreshWithPassword(t, password), registerFresh(t)
 	ws := createWorkspace(t, owner.AccessToken)
 	request := func(method, path, token string, body any, want int) []byte {
 		t.Helper()
@@ -28,19 +29,43 @@ func testPresenceStatusConsistency(t *testing.T) {
 	if _, err := dbPool.Exec(context.Background(), `insert into friendships(user_a,user_b,status,requested_by) values(least($1::uuid,$2::uuid),greatest($1::uuid,$2::uuid),'accepted',$1)`, owner.User.ID, peer.User.ID); err != nil {
 		t.Fatal(err)
 	}
-	type status struct{ PresenceMode, CustomStatus, UpdatedAt string }
+	type status struct {
+		PresenceMode, CustomStatus, UpdatedAt string
+		AutoIdle                              *bool
+	}
+	get := func() status {
+		var result status
+		mustJSON(t, request("GET", "/api/v1/users/me", owner.AccessToken, nil, 200), &result)
+		return result
+	}
 	put := func(body map[string]any) status {
 		var result status
 		mustJSON(t, request("PUT", "/api/v1/users/me/status", owner.AccessToken, body, 200), &result)
 		return result
 	}
-	var initial status
-	mustJSON(t, request("GET", "/api/v1/users/me", owner.AccessToken, nil, 200), &initial)
-	autoIdle := put(map[string]any{"mode": "idle", "customStatus": "away", "expectedMode": initial.PresenceMode, "expectedUpdatedAt": initial.UpdatedAt})
-	if autoIdle.PresenceMode != "idle" {
+	initial := get()
+	autoIdle := put(map[string]any{"mode": "idle", "customStatus": "away", "automatic": true, "expectedMode": initial.PresenceMode, "expectedUpdatedAt": initial.UpdatedAt})
+	if autoIdle.PresenceMode != "idle" || autoIdle.AutoIdle == nil || !*autoIdle.AutoIdle {
 		t.Fatal("fresh automatic idle failed")
 	}
+	request("POST", "/api/v1/auth/logout", owner.AccessToken, nil, 204)
+	var relogin struct {
+		AccessToken string `json:"accessToken"`
+		SessionID   string `json:"sessionId"`
+		User        status `json:"user"`
+	}
+	mustJSON(t, request("POST", "/api/v1/auth/login", "", map[string]string{"login": owner.User.Username, "password": password}, 200), &relogin)
+	owner.AccessToken, owner.SessionID = relogin.AccessToken, relogin.SessionID
+	for index, profile := range []status{relogin.User, get()} {
+		if profile.PresenceMode != "idle" || profile.AutoIdle == nil || !*profile.AutoIdle || profile.UpdatedAt != autoIdle.UpdatedAt {
+			t.Fatalf("new session view %d: mode=%q flagPresent=%t autoIdle=%t updatedAt=%q, expected idle/true/%q",
+				index, profile.PresenceMode, profile.AutoIdle != nil, profile.AutoIdle != nil && *profile.AutoIdle, profile.UpdatedAt, autoIdle.UpdatedAt)
+		}
+	}
 	manualIdle := put(map[string]any{"mode": "idle", "customStatus": "manual"})
+	if profile := get(); profile.PresenceMode != "idle" || profile.AutoIdle == nil || *profile.AutoIdle {
+		t.Fatal("the self profile did not distinguish manually selected idle")
+	}
 	count := func() int {
 		var n int
 		if err := dbPool.QueryRow(context.Background(), `select count(*) from realtime_events where payload->>'userId' = $1 and event_type like 'presence.%'`, owner.User.ID).Scan(&n); err != nil {
@@ -49,7 +74,7 @@ func testPresenceStatusConsistency(t *testing.T) {
 		return n
 	}
 	before := count()
-	restored := put(map[string]any{"mode": "online", "customStatus": "away", "expectedMode": "idle", "expectedUpdatedAt": autoIdle.UpdatedAt})
+	restored := put(map[string]any{"mode": "online", "automatic": true, "expectedMode": "idle", "expectedUpdatedAt": autoIdle.UpdatedAt})
 	if restored.PresenceMode != "idle" || restored.CustomStatus != "manual" || restored.UpdatedAt != manualIdle.UpdatedAt || count() != before {
 		t.Fatal("stale automatic restore changed manual idle or emitted a false event")
 	}
@@ -64,7 +89,7 @@ func testPresenceStatusConsistency(t *testing.T) {
 	}
 	var profile status
 	mustJSON(t, request("GET", "/api/v1/users/"+owner.User.ID, peer.AccessToken, nil, 200), &profile)
-	if profile.PresenceMode != "offline" || profile.CustomStatus != "" {
+	if profile.PresenceMode != "offline" || profile.CustomStatus != "" || profile.AutoIdle != nil {
 		t.Fatal("profile disclosed invisible state")
 	}
 	var members struct {

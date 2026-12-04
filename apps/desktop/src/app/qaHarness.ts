@@ -8,10 +8,11 @@ import { loadChannelPermissions } from "./ui/channelSettings";
 import { openCategoryPermissions } from "./ui/modals";
 import { reloadWorkspaceRoles } from "./ui/workspaceRoles";
 import { updateVoiceSettings } from "../call/voiceSettings";
+import { remoteAudioRouter } from "../call/remoteAudio";
 import { wrapMicStream } from "../call/denoiser";
 import { wrapCameraTrack } from "../call/videoEffects";
 import { resetPresence, resolveUserPresence, applyPresenceSnapshot, presenceRevision } from "./presence";
-import { saveStatus, startIdleAutoDetect } from "./ui/loaders";
+import { checkAutomaticPresence, saveCustomStatus, saveStatus, startIdleAutoDetect } from "./ui/loaders";
 
 // Installed exclusively by the Vite development build. The release has no QA entry point.
 export function installQaHarness(ui: {
@@ -21,10 +22,11 @@ export function installQaHarness(ui: {
   setTokens(tokens: AuthTokens): void;
 }): void {
   const api = {
-    presence: { resolveUserPresence, applyPresenceSnapshot, presenceRevision, saveStatus, startIdleAutoDetect,
-      setIdleAuto(value: boolean) { uiContext.idleAutoSet = value; },
-      idleAuto() { return uiContext.idleAutoSet; } },
-    media: { updateVoiceSettings, wrapMicStream, wrapCameraTrack },
+    presence: { resolveUserPresence, applyPresenceSnapshot, presenceRevision, saveCustomStatus, saveStatus, startIdleAutoDetect,
+      idleAuto() { return Boolean(ui.state.me?.autoIdle); },
+      setWindowIdle(milliseconds: number) { uiContext.idleLastActivity = Date.now() - milliseconds; },
+      checkIdle(systemIdle: number | null) { return checkAutomaticPresence(async () => systemIdle); } },
+    media: { updateVoiceSettings, wrapMicStream, wrapCameraTrack, audioSlotIds: () => remoteAudioRouter.slotIds },
     seed(count: number) {
       resetPresence();
       const createdAt = "2026-10-01T12:00:00Z";
@@ -123,6 +125,9 @@ export function installQaHarness(ui: {
       const previous = uiContext.voiceMgr;
       uiContext.voiceMgr = manager;
       return previous;
+    },
+    replaceCallManager(manager: typeof uiContext.callMgr) {
+      uiContext.callMgr = manager;
     },
     measure() {
       const start = performance.now();

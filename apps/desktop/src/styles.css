@@ -6,7 +6,7 @@
 /* I.5: дефолтная тёмная тема. data-theme выставляется applyAppearance()
    на <html>; до его исполнения (на первом paint'е) — фоллбек на dark
    через :not([data-theme]). Светлая тема — отдельный блок ниже. */
-:root[data-theme="dark"],
+:root:where([data-theme]:not([data-theme="light"])),
 :root:not([data-theme]) {
   color-scheme: dark;
   --bg: #0f1115;
@@ -269,6 +269,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   height: 100%;
   background: var(--bg);
   padding: 24px;
+  overflow-y: auto;
 }
 .auth-card {
   background: var(--bg-elev);
@@ -291,6 +292,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   border-radius: 8px;
   overflow: hidden;
 }
+.auth-tabs[hidden] { display: none; }
 .auth-tab {
   flex: 1;
   border: none;
@@ -515,7 +517,6 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   cursor: pointer;
   text-align: left;
 }
-.user-strip .user-btn:hover { background: var(--bg); }
 .user-strip-name { min-width: 0; }
 .user-strip-name .user-name {
   font-size: 13px;
@@ -804,6 +805,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.category-menu { width: 200px; }
 .channel-menu-item {
   text-align: left;
   padding: 6px 10px;
@@ -929,6 +931,8 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  max-width: 40%;
   color: var(--text-mute);
   font-size: 13px;
   cursor: pointer;
@@ -1042,6 +1046,20 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   gap: 8px;
   min-width: 0;
   flex: 1;
+}
+.channel-header-title h2 {
+  min-width: 0;
+  flex-shrink: 1;
+}
+.channel-header-name,
+.thread-parent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.channel-header-title .channel-icon,
+.channel-header-title .channel-icon-stack {
+  flex-shrink: 0;
 }
 .channel-header-sep {
   color: var(--border);
@@ -1854,6 +1872,14 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   aspect-ratio: 16/9;
   border: 1px solid rgba(67, 181, 129, 0.6);
 }
+.call-video-overlay:not(.has-self-video) .call-video-tile.self,
+.call-video-overlay:not(.has-peer-video) .call-video-tile.remote { display: none; }
+.call-video-overlay:not(.has-peer-video) .call-video-stack { width: 180px; }
+.call-video-overlay:not(.has-peer-video) .call-video-tile.self {
+  position: relative;
+  inset: auto;
+  width: 100%;
+}
 .call-footer { display: flex; gap: 8px; flex-wrap: wrap; }
 .call-footer button { font-size: 13px; padding: 6px 12px; }
 .call-accept {
@@ -2020,15 +2046,6 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   border-color: rgba(67, 181, 129, 0.95);
   box-shadow: 0 0 0 2px rgba(67, 181, 129, 0.55);
 }
-/* Fullscreen-режим: tile разворачивается на всю voice-room через
-   position:fixed (двойной клик в attachVoiceTileFullscreen). */
-.voice-tile.fullscreen {
-  position: fixed;
-  inset: 24px;
-  z-index: 70;
-  aspect-ratio: auto;
-  cursor: zoom-out;
-}
 .voice-tile-video {
   width: 100%;
   height: 100%;
@@ -2117,16 +2134,22 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   overflow-y: auto;
 }
 .search-hit {
+  display: block;
+  width: 100%;
   padding: 10px 12px;
   border-radius: 6px;
   cursor: pointer;
   border: 1px solid transparent;
   margin-bottom: 4px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
 }
 .search-hit:hover {
   background: var(--bg-elev-hover, #2a2d31);
   border-color: var(--border, #2a2d31);
 }
+.search-hit:focus-visible { outline-offset: -2px; }
 .search-hit-head {
   display: flex;
   gap: 10px;
@@ -2270,6 +2293,19 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px 16px;
 }
+.admin-bot-section {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.admin-bot-section legend {
+  padding: 0 6px;
+  font-weight: 600;
+}
 .admin-field {
   display: flex;
   flex-direction: column;
@@ -2313,6 +2349,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .admin-create-user .admin-actions { justify-content: flex-end; }
 .admin-temp-password {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin: 8px 0;
@@ -2327,11 +2364,13 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   -webkit-user-select: text;
   user-select: text;
   cursor: text;
+  overflow-wrap: anywhere;
 }
 .auth-closed-note { margin-bottom: 8px; }
 .admin-actions {
   margin-top: 16px;
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
@@ -2346,6 +2385,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 .admin-users-toolbar input[type="search"] {
   flex: 1;
+  min-width: 0;
   padding: 6px 10px;
   font-size: 14px;
 }
@@ -2366,7 +2406,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   text-transform: uppercase;
   color: var(--muted, #888);
 }
-.admin-user-cell { display: flex; flex-direction: column; gap: 2px; }
+.admin-user-cell { display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
 .admin-user-email { font-size: 11px; color: var(--muted, #888); }
 .admin-user-meta { font-size: 11px; color: var(--muted, #888); }
 .admin-ban-reason { font-style: italic; color: #ff9a9a; margin-top: 2px; }
@@ -2377,6 +2417,18 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   flex-wrap: wrap;
 }
 .admin-user-actions button.danger { color: #ff8a8a; }
+@media (max-width: 620px) {
+  .admin-users-toolbar { flex-wrap: wrap; }
+  .admin-users-toolbar input[type="search"] { flex: 1 1 100%; }
+  .admin-users-table { table-layout: fixed; }
+  .admin-users-table th, .admin-users-table td { padding-inline: 5px; }
+  .admin-users-table th:nth-child(2) { width: 64px; }
+  .admin-users-table th:nth-child(3),
+  .admin-users-table th:nth-child(4) { width: 82px; }
+  .admin-users-table td { overflow-wrap: anywhere; }
+  .admin-users-table .badge { margin-right: 0; white-space: nowrap; }
+  .admin-user-actions button { padding-inline: 6px; }
+}
 .badge {
   display: inline-block;
   padding: 2px 6px;
@@ -2661,7 +2713,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 
 /* Wave 2 — syntax highlight (highlight.js, своя палитра под обе темы) */
 .md-code-block { position: relative; }
-.md-code-lang {
+.md-code-block > .md-code-lang {
   position: absolute;
   top: 4px;
   right: 8px;
@@ -2672,6 +2724,45 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   opacity: 0.8;
   user-select: none;
 }
+.md-code-panel {
+  position: relative;
+  min-width: 0;
+  max-width: 100%;
+  margin-block: 4px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg);
+}
+.md-code-head {
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 8px 76px 8px 12px;
+  color: var(--text-channel);
+  cursor: pointer;
+  font: 600 12px/20px var(--font-mono, monospace);
+}
+.md-code-head::marker { color: var(--text-mute); }
+.md-code-head .md-code-lang { text-transform: uppercase; }
+.md-code-fold > .md-code-block {
+  margin: 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-radius: 0;
+  overflow-x: auto;
+}
+.md-code-actions { position: absolute; inset: 3px 5px auto auto; display: flex; gap: 2px; }
+.md-code-actions .md-code-action {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-channel);
+}
+.md-code-actions .md-code-action:is(:hover, :focus-visible) { background: var(--bg-elev-2); color: var(--text-strong); }
 .hljs-comment, .hljs-quote { color: #7d8590; font-style: italic; }
 .hljs-keyword, .hljs-selector-tag, .hljs-meta { color: #c678dd; }
 .hljs-string, .hljs-regexp, .hljs-addition { color: #98c379; }
@@ -3073,7 +3164,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   align-items: center;
   gap: 8px;
 }
-.channel-header-actions { display: flex; gap: 4px; }
+.channel-header-actions { display: flex; flex-shrink: 0; gap: 4px; }
 
 /* Member sidebar (Discord-style правая колонка). */
 .member-sidebar {
@@ -3110,7 +3201,6 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   font-size: 13px;
   color: var(--text);
 }
-.member-sidebar-item:hover { background: var(--bg); }
 .member-sidebar-item.offline .member-sidebar-name { opacity: 0.55; }
 .member-sidebar-avatar {
   position: relative;
@@ -3318,6 +3408,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   height: 100%;
   padding: 24px;
   background: var(--bg);
+  overflow-y: auto;
 }
 .onboarding-card {
   background: var(--bg-elev);
@@ -3386,7 +3477,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 .onboarding-form input:focus {
   outline: none;
-  border-color: #6d28d9;
+  border-color: var(--accent);
 }
 .onboarding-form button.primary {
   margin-top: 4px;
@@ -3396,11 +3487,11 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   font-size: 15px;
   font-weight: 600;
   color: #fff;
-  background: #6d28d9;
+  background: var(--accent);
   transition: background 0.15s;
 }
 .onboarding-form button.primary:hover:not(:disabled) {
-  background: #7c3aed;
+  background: var(--accent-hover);
 }
 .onboarding-form button.primary:disabled {
   opacity: 0.7;
@@ -3455,6 +3546,15 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   flex-shrink: 0;
   font-size: 12px;
   padding: 4px 8px;
+}
+
+@media (max-height: 680px) {
+  .auth-screen { padding-block: 16px; }
+  .auth-card { padding-block: 20px; gap: 14px; }
+  .auth-card .auth-form { gap: 10px; }
+  .auth-card .auth-form input,
+  .auth-card .auth-form button[type="submit"] { height: 40px; }
+  .auth-card .auth-server-strip { margin-top: 0; }
 }
 
 /* H.1: универсальный avatar-component. Поверх letter-placeholder ленивая
@@ -3670,7 +3770,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .role-name-input:focus { outline: none; border-bottom-color: var(--accent); }
 .role-code-hint { color: var(--text-mute); font-size: 12px; font-family: monospace; }
 .roles-detail-row { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
-.role-field { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-mute); }
+.roles-detail .role-field { display: flex; flex-direction: row; align-items: center; gap: 6px; font-size: 12px; color: var(--text-mute); }
 .role-field input[type="number"] { width: 72px; padding: 4px 6px; }
 .role-field-check { gap: 8px; }
 .roles-detail-section { display: flex; flex-direction: column; gap: 8px; }
@@ -3679,10 +3779,10 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 @media (max-width: 900px) {
   .roles-actions-grid { grid-template-columns: minmax(0, 1fr); }
 }
-.role-action-check { display: flex; align-items: center; gap: 8px; padding: 4px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.roles-detail .role-action-check { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 4px; border-radius: 4px; cursor: pointer; font-size: 13px; }
 .role-action-check:hover { background: var(--bg-elev-2); }
-.roles-members-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px; max-height: 240px; overflow-y: auto; }
-.role-member-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size: 13px; }
+.roles-members-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); gap: 4px; max-height: 240px; overflow-y: auto; }
+.roles-detail .role-member-row { display: flex; flex-direction: row; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 4px; cursor: pointer; font-size: 13px; }
 .role-member-row:hover { background: var(--bg-elev-2); }
 .role-member-row.locked { opacity: 0.5; cursor: not-allowed; }
 .role-member-sub { color: var(--text-mute); font-size: 11px; }
@@ -3690,6 +3790,11 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .roles-detail-actions .danger { margin-left: auto; }
 .roles-error { color: #ed4245; font-size: 13px; }
 .roles-empty { color: var(--text-mute); padding: 16px; text-align: center; }
+@media (max-width: 620px) {
+  .roles-modal-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .roles-list { max-height: 150px; border-right: 0; border-bottom: 1px solid var(--border); padding: 0 0 8px; }
+  .roles-detail { padding-right: 0; }
+}
 
 /* H.8 — presence: dot цветом per-mode, накладывается на avatar. */
 .user-strip-avatar-wrap,
@@ -3719,59 +3824,6 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-
-/* H.8 — popup смены статуса под user-strip. position:fixed с инверсией
-   по Y (transform), чтобы popup рос ВВЕРХ от точки клика. */
-.status-menu {
-  position: fixed;
-  z-index: 90;
-  transform: translateY(-100%);
-  min-width: 260px;
-  background: var(--bg-elev);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
-  padding: 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.status-menu-list { display: flex; flex-direction: column; gap: 2px; }
-.status-menu-option {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 6px 8px;
-  background: transparent;
-  border: 0;
-  border-radius: 6px;
-  color: var(--text);
-  cursor: pointer;
-  text-align: left;
-}
-.status-menu-option:hover { background: var(--bg-elev-2); }
-.status-menu-option.active { background: color-mix(in srgb, var(--accent) 16%, transparent); }
-.status-menu-option .presence-dot {
-  position: static;
-  border: 0;
-  width: 10px;
-  height: 10px;
-}
-.status-menu-text { display: flex; flex-direction: column; min-width: 0; }
-.status-menu-label { font-size: 13px; font-weight: 500; }
-.status-menu-hint { font-size: 11px; color: var(--text-mute); }
-.status-menu-separator { height: 1px; background: var(--border); margin: 4px 0; }
-.status-menu-custom { display: flex; flex-direction: column; gap: 4px; padding: 0 4px; }
-.status-menu-custom-label { font-size: 11px; color: var(--text-mute); text-transform: uppercase; }
-.status-menu-custom input {
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 6px 8px;
-  color: var(--text);
-  font-size: 13px;
-}
-.status-menu-actions { display: flex; justify-content: flex-end; gap: 6px; padding: 0 4px; }
 
 /* H.9 — system-сообщения (плашки). Без аватара, без hover-действий,
    inline-flex с иконкой слева и приглушённым цветом. */
@@ -3992,7 +4044,15 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .dm-header-info { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .dm-header-avatar { position: relative; flex-shrink: 0; }
 .dm-header-avatar .presence-dot { width: 12px; height: 12px; right: -2px; bottom: -2px; }
-.dm-header-info h2 { margin: 0; font-size: 16px; }
+.dm-header-info > div { min-width: 0; }
+.dm-header-info h2 { margin: 0; display: block; font-size: 16px; }
+.dm-header-info .profile-name-button {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: top;
+}
 .dm-header-info .topic {
   font-size: 12px;
   color: var(--text-mute);
@@ -4095,8 +4155,8 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .ws-settings-modal { max-width: 640px; width: 90vw; }
 .ws-settings-shell {
   display: grid;
-  grid-template-columns: 180px 1fr;
-  min-height: 360px;
+  grid-template-columns: 180px minmax(0, 1fr);
+  min-height: 0;
 }
 .ws-settings-tabs {
   display: flex;
@@ -4126,6 +4186,17 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   padding: 20px 24px;
   overflow-y: auto;
   max-height: 70vh;
+}
+@media (max-width: 620px) {
+  .ws-settings-shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .ws-settings-tabs {
+    flex-direction: row;
+    flex-wrap: wrap;
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+  }
+  .ws-settings-body { padding: 16px; }
 }
 .ws-settings-avatar-block {
   display: flex;
@@ -4169,6 +4240,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   color: #ed4245;
   font-size: 15px;
 }
+.ws-settings-danger .cc-field-label { text-transform: none; }
 .modal-footer button.danger {
   background: #ed4245;
   color: #fff;
@@ -4389,7 +4461,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   opacity: 0;
   transition: opacity 120ms, background 120ms, color 120ms;
 }
-.profile-card-avatar-wrap:hover .profile-card-avatar-remove { opacity: 1; }
+.profile-card-avatar-wrap:hover .profile-card-avatar-remove,
+.profile-card-avatar-wrap:focus-within .profile-card-avatar-remove { opacity: 1; }
 .profile-card-avatar-remove:hover { background: #ed4245; color: #fff; }
 
 .settings-profile-head {
@@ -4575,8 +4648,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .user-strip.with-audio .user-strip-actions { gap: 2px; }
 .user-strip.with-audio .call-icon-btn { width: 30px; height: 32px; }
 .ch-panel > #region-voice { flex: 0 0 auto; }
-.status-menu { z-index: 120; }
-.channel-menu-backdrop:has(+ .status-menu) { z-index: 119; }
 .user-profile-banner {
   height: 80px;
   background: var(--accent);
@@ -4693,6 +4764,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 
 /* Discord-style voice inline-list под voice-каналом в sidebar */
 .voice-inline-list {
+  container-type: inline-size;
   list-style: none;
   margin: 2px 0 8px 14px;
   padding: 0;
@@ -4713,6 +4785,9 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .voice-inline-participant:hover { background: rgba(255,255,255,0.04); color: var(--text); }
 .voice-inline-participant.self { color: var(--text); }
+.voice-inline-participant[draggable="true"] { cursor: grab; }
+.voice-inline-participant.voice-drag-source { opacity: 0.6; }
+.channel-list li.voice-drop-target { box-shadow: inset 0 0 0 2px var(--accent); }
 .voice-inline-name {
   flex: 1;
   min-width: 0;
@@ -4728,6 +4803,35 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   padding: 2px 6px;
   border-radius: 4px;
   letter-spacing: 0.5px;
+  flex: 0 0 auto;
+}
+.voice-inline-live-dot {
+  display: none;
+}
+@container (max-width: 180px) {
+  .voice-inline-participant { gap: 5px; }
+  .voice-inline-live { background: transparent; padding: 0 2px; }
+  .voice-inline-live-label { display: none; }
+  .voice-inline-live-dot {
+    display: block;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #ed4245;
+  }
+}
+.voice-inline-camera,
+.voice-music-playing {
+  flex: 0 0 auto;
+  align-items: center;
+  color: var(--accent);
+}
+.voice-inline-camera,
+.speaking .voice-music-playing {
+  display: inline-flex;
+}
+.voice-music-playing {
+  display: none;
 }
 .voice-tile-live {
   background: #ed4245;
@@ -5169,6 +5273,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   object-fit: cover;
   margin-top: 8px;
 }
+.vs-cam-preview[hidden] { display: none; }
 .settings-content-body button.primary {
   background: var(--accent);
   color: white;
@@ -5325,14 +5430,27 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   height: 18px;
   cursor: pointer;
 }
-.hotkeys-toggle input { display: none; }
+.hotkeys-toggle input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: inherit;
+}
 .hotkeys-toggle-track {
   position: absolute;
   inset: 0;
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 999px;
+  pointer-events: none;
   transition: background 0.12s, border-color 0.12s;
+}
+.hotkeys-toggle input:focus-visible + .hotkeys-toggle-track {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .hotkeys-toggle-track::after {
   content: "";
@@ -5374,7 +5492,8 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   opacity: 0;
   transition: opacity 0.12s;
 }
-.profile-banner-area:hover .profile-banner-actions { opacity: 1; }
+.profile-banner-area:hover .profile-banner-actions,
+.profile-banner-area:focus-within .profile-banner-actions { opacity: 1; }
 .profile-banner-btn {
   width: 28px;
   height: 28px;
@@ -5517,9 +5636,13 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   resize: vertical;
 }
 .channel-settings-modal .ws-settings-body .settings-select {
-  width: auto;
-  min-width: 220px;
+  width: min(220px, 100%);
 }
+.channel-settings-modal .modal-header .channel-icon { display: inline-block; vertical-align: middle; }
+#create-invite,
+#cs-create-channel-invite { flex-wrap: wrap; }
+#create-invite input,
+#cs-create-channel-invite input { min-width: 0; }
 
 /* J.3: NSFW gate — overlay вместо чат-view'а пока юзер не подтвердил. */
 .nsfw-gate {
@@ -5734,6 +5857,7 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   flex-direction: column;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.55);
 }
+.ssp-card:focus { outline: none; }
 .ssp-header {
   display: flex;
   align-items: center;
@@ -6220,59 +6344,3 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 .voice-tile-tool:hover { background: rgba(0, 0, 0, 0.85); }
 .voice-tile-tool[aria-pressed="true"] { background: var(--accent); }
 .voice-tile.pinned { border-color: var(--accent); }
-
-/* Полный экран: вся .voice-room поверх приложения, плитка занимает её целиком,
-   панель управления лежит поверх видео и прячется при бездействии мыши. */
-.voice-fs-exit { display: none; }
-.voice-room.tile-fs {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  padding: 0;
-  gap: 0;
-  background: #000;
-}
-.voice-room.tile-fs .voice-room-body { position: relative; flex: 1; }
-.voice-room.tile-fs .voice-tile.fullscreen {
-  position: absolute;
-  inset: 0;
-  z-index: 1;
-  border: 0;
-  border-radius: 0;
-  box-shadow: none;
-  min-height: 0;
-  aspect-ratio: auto;
-  cursor: default;
-}
-.voice-room.tile-fs .voice-tile.fullscreen .voice-tile-video { object-fit: contain; }
-.voice-room.tile-fs .voice-room-actions {
-  position: absolute;
-  left: 50%;
-  bottom: 24px;
-  transform: translateX(-50%);
-  z-index: 72;
-  background: rgba(24, 27, 34, 0.92);
-  transition: opacity 160ms linear;
-}
-.voice-room.tile-fs .voice-fs-exit {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  position: absolute;
-  top: 16px;
-  left: 16px;
-  z-index: 72;
-  padding: 8px 12px;
-  border: 0;
-  border-radius: 6px;
-  background: rgba(24, 27, 34, 0.92);
-  color: #fff;
-  transition: opacity 160ms linear;
-}
-.voice-room.tile-fs.fs-idle .voice-room-actions,
-.voice-room.tile-fs.fs-idle .voice-fs-exit,
-.voice-room.tile-fs.fs-idle .voice-tile-tools {
-  opacity: 0;
-  pointer-events: none;
-}
-.voice-room.tile-fs.fs-idle { cursor: none; }

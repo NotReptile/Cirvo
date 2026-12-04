@@ -8,13 +8,57 @@ import { updateMessageList } from "./messageList";
 const gaps = new Set<string>();
 let loadingGap: number | null = null;
 let generation = 0;
+type HistoryChange = { id: string; update: ((message: Message) => Message) | null };
+type InitialHistory = { channelId: string; changes: HistoryChange[] };
+let initialHistory: InitialHistory | null = null;
 const edge = (a: Message, b: Message) => `${a.id}|${b.id}`;
-export function resetHistory(): void {
+
+export function beginInitialHistory(channelId: string): InitialHistory {
   gaps.clear();
   loadingGap = null;
   generation++;
+  initialHistory = { channelId, changes: [] };
+  return initialHistory;
+}
+
+export function isCurrentInitialHistory(request: InitialHistory): boolean {
+  return request === initialHistory && request.channelId === uiContext.state.selectedChannelId;
+}
+
+export function abandonInitialHistory(request: InitialHistory): void {
+  if (request === initialHistory) initialHistory = null;
+}
+
+export function finishInitialHistory(request: InitialHistory, page: Message[]): boolean {
+  const current = isCurrentInitialHistory(request);
+  abandonInitialHistory(request);
+  if (!current) return false;
+
+  const byId = new Map(page.map(message => [message.id, message]));
+  // The HTTP page can have been taken before messages arrived on the socket.
+  for (const message of uiContext.state.messages) {
+    if (!byId.has(message.id)) byId.set(message.id, message);
+  }
+  // Apply edits and deletions even if their rows only become visible in the HTTP page.
+  for (const { id, update } of request.changes) {
+    const message = byId.get(id);
+    if (!update) byId.delete(id);
+    else if (message) byId.set(id, update(message));
+  }
+  uiContext.state.messages = [...byId.values()].sort(compareMessages);
+  return true;
+}
+
+function rememberHistoryChange(change: HistoryChange): void {
+  if (initialHistory && isCurrentInitialHistory(initialHistory)) initialHistory.changes.push(change);
+}
+
+export function updateHistoryMessage(id: string, update: (message: Message) => Message): void {
+  rememberHistoryChange({ id, update });
+  uiContext.state.messages = uiContext.state.messages.map(message => message.id === id ? update(message) : message);
 }
 export function removeHistoryMessage(id: string): void {
+  rememberHistoryChange({ id, update: null });
   const messages = uiContext.state.messages;
   const index = messages.findIndex((message) => message.id === id);
   if (index < 0) return;

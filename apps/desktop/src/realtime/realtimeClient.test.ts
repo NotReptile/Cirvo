@@ -99,6 +99,35 @@ describe("RealtimeClient cursor", () => {
     }
   });
 
+  it("renews only the current voice generation using the same realtime ping", async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const client = new RealtimeClient("wss://example.test/ws", async () => "ticket");
+      client.setAccessToken(tokenFor("voice"));
+      await vi.advanceTimersByTimeAsync(0);
+      const first = FakeWebSocket.instances[0];
+      first.open();
+      client.setVoiceLease("first", "client");
+      expect(JSON.parse(first.sent[0])).toEqual({ event: "ping", payload: { voiceMembershipId: "first", voiceLeaseOwner: "client" } });
+      first.onclose?.();
+      await vi.advanceTimersByTimeAsync(500);
+      const second = FakeWebSocket.instances[1];
+      second.open();
+      expect(JSON.parse(second.sent[0]).payload.voiceMembershipId).toBe("first");
+      client.setVoiceLease("moved", "client");
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(JSON.parse(second.sent.at(-1)!).payload.voiceMembershipId).toBe("moved");
+      client.setVoiceLease(null);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(JSON.parse(second.sent.at(-1)!)).toEqual({ event: "ping", payload: {} });
+      client.disconnect();
+    } finally {
+      warn.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("uses a one-time ticket when available", async () => {
     const client = new RealtimeClient("wss://example.test/ws", async () => "ticket-value");
     client.setAccessToken(tokenFor("user-b"));

@@ -90,6 +90,12 @@ export function attachNavigationRegion(): void {
       )
     : undefined;
 
+  delegate<HTMLDivElement, "keydown">(uiContext.rootEl, ".pin-row[data-pin-jump]", "keydown", (event, row) => {
+    if (event.target === row && (event.key === "Enter" || event.key === " ")) {
+      event.preventDefault();
+      row.click();
+    }
+  }, "open-pin-keyboard");
   delegate<HTMLDivElement, "click">(
     uiContext.rootEl,
     ".pin-row[data-pin-jump]",

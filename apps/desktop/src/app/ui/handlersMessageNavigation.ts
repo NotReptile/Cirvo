@@ -26,7 +26,7 @@ export function attachMessageNavigationRegion(): void {
       render();
       // Возвращаем фокус в композер.
       uiContext.rootEl
-        .querySelector<HTMLInputElement>('#send-form input[name="body"]')
+        .querySelector<HTMLTextAreaElement>('#send-form textarea[name="body"]')
         ?.focus();
     },
     "delegate-508634",

@@ -1,3 +1,4 @@
+import { attachMusicPlayer } from "./musicPlayer";
 import { uiContext } from "../state";
 import { attachAuditRegion } from "./handlersAudit";
 import { attachCallsRegion } from "./handlersCalls";
@@ -32,6 +33,7 @@ export function attachShellHandlers(): void {
   attachCategoriesRegion();
   attachMemberMenuRegion();
   attachCallsRegion();
+  attachMusicPlayer();
   attachSidebarRegion();
   attachFriendsRegion();
   attachWorkspaceMenuRegion();

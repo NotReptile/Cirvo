@@ -2,19 +2,33 @@ package transport
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
+	"github.com/NotReptile/Cirvo/libs/shared-go/channelacl"
+	"github.com/NotReptile/Cirvo/libs/shared-go/realtimebus"
+	sharedticket "github.com/NotReptile/Cirvo/libs/shared-go/wsticket"
+	"github.com/NotReptile/Cirvo/services/sfu/internal/rtc"
 	"github.com/coder/websocket"
 	"github.com/google/uuid"
-	"github.com/NotReptile/Cirvo/libs/shared-go/channelacl"
-	"github.com/NotReptile/Cirvo/services/sfu/internal/rtc"
 )
 
 const accessCheckInterval = 5 * time.Second
 
+func (m *Module) membershipPolicy(ctx context.Context, claims sharedticket.Claims) (rtc.VoicePolicy, bool) {
+	var p rtc.VoicePolicy
+	err := m.db.QueryRow(ctx, `select wm.voice_muted,wm.voice_deafened,wm.voice_revision
+ from channel_participants cp join channels c on c.id=cp.channel_id
+ join workspace_members wm on wm.workspace_id=c.workspace_id and wm.user_id=cp.user_id
+ where cp.channel_id=$1 and cp.session_id=$2 and cp.membership_id=$3 and cp.user_id=$4
+ and c.archived_at is null and (cp.lease_expires_at is null or cp.lease_expires_at>now())`,
+		claims.ChannelID, claims.SessionID, claims.MembershipID, claims.UserID).Scan(&p.Muted, &p.Deafened, &p.Revision)
+	return p, err == nil
+}
+
 type activeConnection struct {
-	userID, sessionID, channelID uuid.UUID
-	conn                         interface {
+	userID, sessionID, channelID, membershipID uuid.UUID
+	conn                                       interface {
 		Close(websocket.StatusCode, string) error
 	}
 }
@@ -45,6 +59,53 @@ func (m *Module) untrackConnection(peer *rtc.Peer) {
 	m.accessMu.Lock()
 	defer m.accessMu.Unlock()
 	delete(m.active, peer)
+}
+
+// OnRoomEvent closes the old media connection as soon as the committed
+// departure is published. Exact membership avoids closing a quick rejoin.
+func (m *Module) OnRoomEvent(event realtimebus.Envelope) {
+	if event.Event == "voice.moderation_updated" {
+		var data struct {
+			UserID uuid.UUID `json:"userId"`
+			rtc.VoicePolicy
+		}
+		channel, err := uuid.Parse(event.ChannelID)
+		if err != nil || json.Unmarshal(event.Payload, &data) != nil {
+			return
+		}
+		m.accessMu.Lock()
+		defer m.accessMu.Unlock()
+		for peer, c := range m.active {
+			if c.channelID == channel && c.userID == data.UserID {
+				peer.ApplyVoicePolicy(data.VoicePolicy)
+			}
+		}
+		return
+	}
+	if event.Event != "voice.left" {
+		return
+	}
+	var left struct {
+		SessionID    uuid.UUID `json:"sessionId"`
+		MembershipID uuid.UUID `json:"membershipId"`
+	}
+	channelID, err := uuid.Parse(event.ChannelID)
+	if err != nil || json.Unmarshal(event.Payload, &left) != nil || left.MembershipID == uuid.Nil {
+		return
+	}
+	m.accessMu.Lock()
+	departed := map[*rtc.Peer]activeConnection{}
+	for peer, connection := range m.active {
+		if connection.channelID == channelID && connection.sessionID == left.SessionID && connection.membershipID == left.MembershipID {
+			departed[peer] = connection
+			delete(m.active, peer)
+		}
+	}
+	m.accessMu.Unlock()
+	for peer, connection := range departed {
+		peer.Close("voice membership ended")
+		go func() { _ = connection.conn.Close(websocket.StatusPolicyViolation, "voice membership ended") }()
+	}
 }
 
 func (m *Module) monitorAccess() {
@@ -86,22 +147,27 @@ func (m *Module) revalidateConnections(ctx context.Context, connections map[*rtc
 		}
 	}
 	visible, accessErr := channelacl.VisibleChannels(ctx, m.db, channels, users)
-	// A session is valid only while its original channel participation remains live.
-	type pair struct{ session, channel uuid.UUID }
-	live := map[pair]bool{}
-	rows, err := m.db.Query(ctx, `select cp.session_id, cp.channel_id from channel_participants cp
+	// Returning to the same room doesn't revive its previous media connection.
+	live := map[uuid.UUID]uuid.UUID{}
+	policies := map[uuid.UUID]rtc.VoicePolicy{}
+	rows, err := m.db.Query(ctx, `select cp.session_id, cp.membership_id, wm.voice_muted, wm.voice_deafened, wm.voice_revision from channel_participants cp
   join user_sessions s on s.id = cp.session_id and s.user_id = cp.user_id
   join users u on u.id = cp.user_id join channels c on c.id = cp.channel_id
-  where cp.session_id = any($1::uuid[]) and s.revoked_at is null
-  and not u.must_change_password and c.archived_at is null`, sessions)
+  join workspace_members wm on wm.workspace_id=c.workspace_id and wm.user_id=cp.user_id
+ where cp.session_id = any($1::uuid[]) and s.revoked_at is null
+	  and s.refresh_expires_at > now() and u.banned_at is null
+	  and not u.must_change_password and c.archived_at is null
+	  and (cp.lease_expires_at is null or cp.lease_expires_at > now())`, sessions)
 	if err == nil {
 		for rows.Next() {
-			var sessionID, channelID uuid.UUID
-			if scanErr := rows.Scan(&sessionID, &channelID); scanErr != nil {
+			var sessionID, membershipID uuid.UUID
+			var policy rtc.VoicePolicy
+			if scanErr := rows.Scan(&sessionID, &membershipID, &policy.Muted, &policy.Deafened, &policy.Revision); scanErr != nil {
 				err = scanErr
 				break
 			}
-			live[pair{sessionID, channelID}] = true
+			live[sessionID] = membershipID
+			policies[sessionID] = policy
 		}
 		if err == nil {
 			err = rows.Err()
@@ -109,14 +175,15 @@ func (m *Module) revalidateConnections(ctx context.Context, connections map[*rtc
 		rows.Close()
 	}
 	for peer, connection := range connections {
-		allowed := accessErr == nil && err == nil && visible[connection.userID][connection.channelID] && live[pair{connection.sessionID, connection.channelID}]
+		allowed := accessErr == nil && err == nil && visible[connection.userID][connection.channelID] &&
+			live[connection.sessionID] == connection.membershipID
+		if allowed {
+			peer.ApplyVoicePolicy(policies[connection.sessionID])
+		}
 		if !enforceAccess(peer, connection, allowed) {
 			continue
 		}
-		// Database failures close media conservatively but do not delete membership state.
+		// Membership cleanup and its journal event are owned by core-api.
 		m.untrackConnection(peer)
-		if accessErr == nil && err == nil {
-			_, _ = m.db.Exec(ctx, `delete from channel_participants where channel_id = $1 and session_id = $2`, connection.channelID, connection.sessionID)
-		}
 	}
 }

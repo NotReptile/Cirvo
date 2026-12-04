@@ -1,6 +1,6 @@
 # Cirvo
 
-Self-hosted chat and voice for small communities: your own Discord-like server that you run yourself.
+Self-hosted chat, voice and screen sharing for friends and small communities.
 
 [Русский](README.ru.md)
 
@@ -8,23 +8,37 @@ Self-hosted chat and voice for small communities: your own Discord-like server t
 [![desktop-check](https://github.com/NotReptile/Cirvo/actions/workflows/desktop-check.yml/badge.svg)](https://github.com/NotReptile/Cirvo/actions/workflows/desktop-check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Cirvo is built for friend groups and small to medium communities (tens to hundreds of users per instance). One instance is one server; several workspaces are possible inside it. The server runs on Linux in Docker, and the main client is a Tauri desktop app for Windows.
+Run Cirvo on a Linux server with Docker and connect with the Windows desktop app. One server can host multiple workspaces. Each workspace has its own channels, members and roles.
 
-> **Status: early version.** The Windows client and the server stack are released as an early version. Web and Android clients are planned, not available yet. For the current version and what changed, see [CHANGELOG.md](CHANGELOG.md).
+Cirvo is in early development. See the [changelog](CHANGELOG.md) for released versions and changes under development.
+
+![Cirvo chat over a mountain lake in the Prism theme](docs/images/prism-chat.png)
+
+The demo workspace uses Prism with a custom background, 25% panel opacity and no blur. New installations start with Eclipse.
+
+<details>
+<summary>More screenshots from the demo</summary>
+
+![An assistant reply with a heading, list and code block in the demo chat](docs/images/prism-assistant.png)
+
+![A fictional member editing their profile in Prism](docs/images/prism-profile.png)
+
+</details>
 
 ## Features
 
-- Workspaces with text channels, categories, attachments and reactions
-- Threads and forum channels
-- Direct messages and friends
-- Voice channels and video calls (mesh for small calls, SFU for groups), screen sharing, noise suppression
-- Roles and permissions (RBAC) with per-channel access
-- Invitations with expiry, and admin-created users with a forced password change
-- Presence and statuses, profiles, notifications
-- Message search and link previews
-- Audit log and an admin panel (registration, attachment size, storage quota)
-- Windows desktop client with signed auto-updates
-- No external services required for voice: STUN/TURN is provided by your own coturn
+- **Chat and communities.** Text and forum channels, threads, files, reactions, search, pins and link previews. Direct messages, friend lists and notifications.
+- **Voice and video.** Voice channels, calls, screen sharing and noise suppression. You can host the SFU and coturn for group media and TURN relaying on your own infrastructure.
+- **Server administration.** Channel access, roles, expiring invitations, an audit log, attachment limits, storage quotas and administrator-created accounts with temporary passwords.
+- **Windows desktop.** Profiles, presence, keyboard shortcuts and signed application updates provided by the server operator.
+
+The development build adds themes with local image and video backgrounds, profile presets, paste-to-attach in chat and direct messages, and code blocks you can fold, copy or save. It also adds two optional bots. The text assistant replies to `@assistant:` in text channels, and the music bot plays a shared queue from a library configured by the server owner. See the [Windows client guide](docs/runbooks/windows-client.md) and [bot setup](docs/runbooks/single-node.md#боты).
+
+## Privacy and hosting
+
+Your server stores messages, files and accounts and enforces access through workspace roles and channel permissions. A configured HTTPS deployment protects API and WebSocket traffic in transit. The server and its operator remain part of the trust model. The Windows client stores session credentials in Windows Credential Manager, and local wallpaper files stay on the device.
+
+The server owner chooses whether to enable the assistant and where inference runs. Cirvo handles each request separately. It sends the text after `@assistant:` and a fixed system prompt to the configured provider, then stores the reply in the same channel. Channel history, earlier answers and attachments stay on the server. An external provider handles the question under its own data policy. Optional external music catalogs receive search queries. See the [security model](docs/security/overview.md) and [bot setup](docs/runbooks/single-node.md#боты).
 
 ## Architecture
 
@@ -36,48 +50,31 @@ Cirvo is built for friend groups and small to medium communities (tens to hundre
 | `services/sfu` | Go SFU (pion) for group voice and video | 8095, media on UDP 50000 |
 | `services/worker` | Go background jobs: previews, retention, notifications | - |
 
-Infrastructure: Postgres, Redis, MinIO (object storage), coturn (TURN, port 3478) and Caddy (TLS and reverse proxy).
-
-```
-                  +-----------+
-  Desktop client  |   Caddy   |  TLS, reverse proxy
-  --------------> | 80 / 443  |
-                  +-----+-----+
-                        | HTTP / WebSocket
-        +---------------+---------------+
-        |               |               |
-   core-api :8080  realtime :8090   sfu :8095  (media: UDP 50000)
-        |               |               |
-        +------+--------+---------------+
-               |
-     Postgres, Redis, MinIO        coturn :3478 (TURN)
-
-   worker: background jobs (previews, retention, notifications)
-```
+The Compose stack uses PostgreSQL for application data, Redis for events and MinIO for files. Caddy serves HTTPS and proxies HTTP and WebSocket traffic. The SFU and coturn handle media traffic. See the [media path](docs/architecture/realtime-and-calls.md).
 
 ## Quick start
 
 ### Run your own server
 
-Requirements: Docker with `docker compose`.
+For a new installation, use a Linux host with Docker and Compose. Run these commands from the repository root.
 
 ```bash
 cp deploy/.env.example deploy/.env
 # edit deploy/.env: secrets, domain, CORS origins, SFU public IP, TURN
 
 docker compose -f deploy/single-node/docker-compose.yml --env-file deploy/.env run --rm migrate
-docker compose -f deploy/single-node/docker-compose.yml --env-file deploy/.env up -d
+docker compose -f deploy/single-node/docker-compose.yml --env-file deploy/.env up -d --build
 ```
 
-Before the first start you must change at least `CIRVO_JWT_SECRET` (at least 32 bytes), `POSTGRES_PASSWORD`, `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD`, the `CIRVO_BOOTSTRAP_*` values (first administrator), `CIRVO_DOMAIN` (for example `chat.example.com`), `CIRVO_CORS_ORIGINS` (no `*`; for the Windows client it must include `tauri://localhost,http://tauri.localhost,https://tauri.localhost`), `CIRVO_SFU_PUBLIC_IP` (`<PUBLIC_IP>`) and the TURN settings (`ICE_TURN_URLS`, `ICE_TURN_SHARED_SECRET`).
+Set `POSTGRES_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `CIRVO_JWT_SECRET` (at least 32 bytes) and `ICE_TURN_SHARED_SECRET`. Provide the first administrator's credentials in `CIRVO_BOOTSTRAP_*`. Configure `CIRVO_DOMAIN`, `CIRVO_TLS_EMAIL`, `CIRVO_SFU_PUBLIC_IP` and `ICE_TURN_URLS` for your network. Set `CIRVO_CORS_ORIGINS` to an explicit list that includes `tauri://localhost,http://tauri.localhost,https://tauri.localhost` for Windows. See the [environment template](deploy/.env.example).
 
 Ports to open: `80/tcp`, `443/tcp`, `3478/tcp+udp`, `49160-49200/udp` and `50000/udp`.
 
-Full guide: [docs/runbooks/single-node.md](docs/runbooks/single-node.md) (in Russian).
+See the [single-node runbook](docs/runbooks/single-node.md) for configuration, verification and upgrades (in Russian).
 
 ### Develop locally
 
-Requirements: Docker, Go 1.26+, Node.js 20.19+ or 22.12+ (CI uses Node 22). Building the desktop executable also needs Rust (stable) and MSVC Build Tools.
+Local development requires Docker, Go 1.26+ and Node.js 20.19+ or 22.12+. CI uses Node 22. A native Windows build also needs stable Rust and MSVC Build Tools.
 
 ```bash
 cp deploy/.env.example deploy/.env
@@ -96,13 +93,15 @@ npm ci
 npm run dev:desktop      # Vite dev server on http://127.0.0.1:1420
 ```
 
-Details: [docs/runbooks/local-development.md](docs/runbooks/local-development.md) (in Russian).
+The [local development runbook](docs/runbooks/local-development.md) explains how to load the environment and test message delivery (in Russian).
 
 ## Desktop client
 
-The client targets Windows 10/11 (64-bit). Download the installer `Cirvo_<version>_x64-setup.exe` from [GitHub Releases](https://github.com/NotReptile/Cirvo/releases), run it and enter your server address (for example `chat.example.com`). The installer is not Authenticode-signed yet, so Windows SmartScreen shows a warning: choose "More info" and then "Run anyway". Updates are verified with a separate signature key. See [docs/runbooks/windows-client.md](docs/runbooks/windows-client.md) and [docs/runbooks/desktop-release.md](docs/runbooks/desktop-release.md).
+On 64-bit Windows 10 or 11, install `Cirvo_<version>_x64-setup.exe` from [GitHub Releases](https://github.com/NotReptile/Cirvo/releases) and enter your server address, for example `chat.example.com`. SmartScreen may show a publisher warning. See the [installation guide](docs/runbooks/windows-client.md) for installer verification, certificates and signed updates.
 
-Build from source:
+### Build the Windows client
+
+Run the following from the repository root.
 
 ```bash
 npm ci
@@ -127,7 +126,7 @@ npm --workspace apps/desktop run tauri build    # Windows exe; needs Rust and a 
 
 ## Documentation
 
-Start at [docs/README.md](docs/README.md). The detailed documentation is currently in Russian.
+Start at the [documentation index](docs/README.md). The detailed runbooks are in Russian.
 
 ## Contributing
 
@@ -145,9 +144,9 @@ Start at [docs/README.md](docs/README.md). The detailed documentation is current
 
 4. Open a pull request against `main`.
 
-Rules:
+### Repository rules
 
-- Commit messages may be in any language; conventional commits style (`feat(scope): ...`, `fix(scope): ...`) is preferred.
+- Write commit messages in Russian using Conventional Commits (`feat(scope): ...`, `fix(scope): ...`).
 - A new permission is a new `permission.Action` constant plus an entry in the permission matrix. No `if role == "..."` checks in handlers.
 - Database migrations are added only as a new file with the next number and an `up`/`down` pair. Do not edit old migrations.
 - Never commit secrets (`deploy/.env`, tokens, keys, passwords).

@@ -14,6 +14,7 @@ import go from "highlight.js/lib/languages/go";
 import rust from "highlight.js/lib/languages/rust";
 import json from "highlight.js/lib/languages/json";
 import bash from "highlight.js/lib/languages/bash";
+import powershell from "highlight.js/lib/languages/powershell";
 import sql from "highlight.js/lib/languages/sql";
 import xml from "highlight.js/lib/languages/xml";
 import css from "highlight.js/lib/languages/css";
@@ -39,6 +40,7 @@ hljs.registerLanguage("go", go); // + golang
 hljs.registerLanguage("rust", rust); // + rs
 hljs.registerLanguage("json", json);
 hljs.registerLanguage("bash", bash); // + sh, shell, zsh
+hljs.registerLanguage("powershell", powershell); // + ps1
 hljs.registerLanguage("sql", sql);
 hljs.registerLanguage("xml", xml); // + html, svg
 hljs.registerLanguage("css", css);
@@ -71,8 +73,7 @@ const ALIASES: Record<string, string> = {
   sh: "bash",
   shell: "bash",
   zsh: "bash",
-  powershell: "bash", // близко к истине нет — лучше bash-токены, чем plain
-  ps1: "bash",
+  ps1: "powershell",
   html: "xml",
   svg: "xml",
   yml: "yaml",

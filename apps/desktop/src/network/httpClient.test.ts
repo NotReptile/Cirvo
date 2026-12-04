@@ -51,6 +51,19 @@ describe("HttpClient: таймаут и сеть", () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
+  it("ограничивает загрузку вложений выбранным сервером", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response("sample"));
+    vi.stubGlobal("fetch", fetch);
+    const client = newClient();
+    await expect(client.getBlob("https://media.example.test/file")).rejects.toThrow("путь API");
+    expect(fetch).not.toHaveBeenCalled();
+    await client.getBlob("/api/v1/media/sample");
+    expect(fetch).toHaveBeenCalledWith(
+      "https://chat.example.com/api/v1/media/sample",
+      expect.objectContaining({ redirect: "error", headers: expect.objectContaining({ Authorization: "Bearer access-1" }) }),
+    );
+  });
+
   it("превращает зависший запрос в ApiError{status:0, code:timeout}", async () => {
     vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => new Promise((_resolve, reject) => {
       init.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));

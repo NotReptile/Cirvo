@@ -39,6 +39,8 @@ export function messageRowHtml(
 ): string {
   const current = [
     uiContext.state.members,
+    uiContext.state.dms,
+    uiContext.state.wsRoles,
     uiContext.state.channels,
     uiContext.state.me,
     uiContext.state.workspaces,
