@@ -62,7 +62,7 @@ npm run tauri signer generate -- -w $HOME/.tauri/rucord.key
    - `apps/desktop/package.json` → `version`;
    - `apps/desktop/src-tauri/tauri.conf.json` → `version`;
    - `apps/desktop/src-tauri/Cargo.toml` → `version`.
-2. Дописать изменения в [CHANGELOG.md](../../CHANGELOG.md).
+2. Описать изменения в обеих частях журнала — [на русском](../../CHANGELOG.md#история-изменений) и [на английском](../../CHANGELOG.md#changelog).
 3. Закоммитить, влить в `main`, затем поставить тег с той же версией:
 
    ```powershell
