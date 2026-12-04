@@ -1,4 +1,234 @@
+# Changelog
+
+English | [Русский](#история-изменений)
+
+This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
+[SemVer](https://semver.org/). The app version is stored in three files
+(`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
+`apps/desktop/src-tauri/Cargo.toml`) and must match the release tag.
+
+## [0.4.1]
+
+To update the server, apply migrations through `000052` and rebuild the server
+services. Showing the assistant’s new phases requires compatible versions of
+`core-api`, `realtime`, and the client. See the [deployment guide](docs/runbooks/single-node.md#обновление) for the update procedure.
+
+### Added
+
+- The voice channel member menu lets you adjust personal audio, move a member, assign an available role, or disconnect them. Moderator actions depend on permissions. You can also move or disconnect the music bot.
+
+- The camera and screen sharing can run simultaneously in a voice channel. Clicking a screen share enlarges it and keeps participants visible below. You can open the share in a mini window or right-click it to adjust its volume locally.
+- Before the camera turns on, a private preview opens with device and blur options. Your own video stays visible in the corner when you switch to text chat.
+- The sign-in screen, connection settings window, and app icon use the mark from the Cirvo header. On Windows, automatic capture opens Cirvo’s source picker, including 60 fps presets.
+
+- The profile editor lets you choose how your messages look. Voice channels use your personal background, and a preview next to the sliders in Settings shows how the panel will look.
+
+- New installations default to the Eclipse theme. Themes with backgrounds support local images, GIFs, and videos as well as panel transparency and blur. Windows has a thin frame with the workspace name. The channel sidebar can be collapsed, and the profile editor includes appearance presets and previews for frames and effects.
+- You can paste files, screenshots, and GIFs from the clipboard into channels and direct messages. `Shift+Enter` adds a new line. Code blocks can be collapsed, copied, and downloaded as text.
+- The text assistant has its own role and profile card. It stays online when its managed Ollama model is unloaded and loads the model on demand. A line above the composer shows when the model is loading and when a reply is being prepared in the current channel. Replies stand out in the message feed and support headings, lists, and code. The owner can change or unload the model manually, or disable the assistant. Ollama frees memory after 20 minutes of inactivity.
+- The music bot plays a shared queue from the connected media library. Pausing and seeking affect the entire voice channel. Each listener can adjust their own volume.
+- Members can switch voice channels directly while keeping their microphone settings. They can also adjust other members’ volume from the channel list. Moving other members requires a separate role permission.
+
+### Changed
+
+- The line above the composer separately shows who is typing and what the assistant is doing. The generation budget has increased to 32,768 tokens. For managed models, Cirvo uses the actual available context window and reserves space for the question.
+- The “Channel Music” button has its own row below the connection panel. When the sidebar is collapsed, it is available in the voice channel header.
+- The assistant’s profile card opens next to its name or avatar. Clicking outside the card returns to the chat.
+
+- Notifications are marked as read when viewed. Automatic presence accounts for time without input in the Windows session and whether the user is in a voice channel or a direct call. The presence mode and status text are saved separately.
+- Public registration creates a regular user account. Bot management is available to the installation owner.
+
+### Security
+
+- Updated Pion DTLS, which authenticates call participants, and the ZIP library the Windows client uses to install updates.
+
+### Fixed
+
+- In fullscreen screen sharing, the exit button appears at the bottom center. The video dims slightly while the button is visible, and the button and dimming disappear together. Escape also exits fullscreen.
+- On Windows, the pinned shortcut and Cirvo’s open window group share one icon. Updates preserve the pinned shortcut’s position.
+
+- When the client crashes, the server removes the ended voice connection from the participant list. When viewing a channel without video, the avatar, name, profile highlight, and join button match the selected theme.
+
+- After sign-in or reconnection, the client restores “Online” when the user is active if “Idle” was set automatically.
+- Channel, thread, and direct message headers leave room for their buttons. Following a mention from a direct conversation opens the correct channel list. Selected files stay in the original chat’s draft even if the user switches chats during upload.
+- Forms preserve input after an error, and the profile immediately shows the saved description and images. The Sessions tab lets you retry the request. Restored keyboard access to settings and search results, navigation to the previous unread channel, and automatic hiding of stopped camera previews.
+- In direct calls, “Deafen” turns off all incoming audio and the other participant’s volume can be increased to 200%. If only one camera is on, only its video is shown. Starting a call from a profile closes the card. The microphone is restored after undeafening, and Windows screen sharing excludes your own audio.
+- Fixed creating workspaces with Cyrillic names, the category menu, welcome channel selection, invitations from the channel menu, and icon updates. Permission, role, and user tables fit in narrow windows. The new order is saved when you drag channels, categories, or roles.
+- After signing in or switching workspaces, the client finishes syncing and displays events received during loading.
+- The screen sharing dialog opens on an available tab. Pressing `Enter` on “Cancel” closes the dialog, and focus is preserved after selecting a source.
+- A standalone `---` in an assistant reply renders as a horizontal rule.
+- The assistant saves long replies in full within the increased budget. When the limit is reached, the chat shows why generation stopped. Each request is handled separately.
+
+
+## [0.3.2] — 2026-10-28
+
+Some fixes require a server update. Apply migration `000043` (`run --rm migrate`) and rebuild `core-api`, `realtime`, and `sfu`.
+
+- The new icon and startup screen use a flat design without gradients, with a V threaded through a C-shaped ring (“Circle and Voice”). The sign-in screen matches, and the profile card, avatar, status indicator, and status selector are aligned.
+- A single smiley button opens the full emoji picker for reactions. You can also react with custom text up to 24 characters. The server no longer decodes reactions containing `%` or `/` twice.
+- The server stores whether Idle was set automatically (migration `000043`). The client retries restoring “Online” while the user is active, counts mouse wheel input as activity, and reads the status again after reconnecting.
+- The server no longer closes idle WebSocket connections every 60 seconds. The “Connection lost” banner appears only after more than 4 seconds of disconnection and preserves fullscreen streams, settings, and composer text.
+- Screen share tiles fit without cropping. You can pin a stream, view multiple streams in a grid, or go fullscreen with controls overlaid on the video.
+- Right-clicking a participant or stream tile opens the “Voice” and “Stream Audio” volume controls (0–200%). Screen share audio uses a separate stream, and voices no longer play twice.
+- `core-api` no longer disables uploads indefinitely if MinIO is unavailable at startup. It retries the storage connection in the background with increasing delays of up to 30 seconds and on every attachment request, without requiring a container restart. Temporary outages return `503 service_unavailable` with a clear message. Missing `MINIO_*` configuration has its own response. `/readyz` includes a `storage` field (`ready`, `unavailable`, `not_configured`) and keeps the existing `status` field. The client shows a Russian message in place of “object storage is not configured (internal_error)”.
+- Screen sharing supports 1440p60 (up to 18 Mbps) and 4K30 presets, with higher bitrate limits (up to 10 Mbps for 1080p60).
+- Screen sharing offers “Smoothness” and “Clarity” priorities (contentHint, degradationPreference) and lets you choose the codec and capture method. Demanding presets use H.264 with fallbacks. For 60 fps and resolutions above 1080p, Auto uses system capture to avoid the substantially lower frame rate and added latency of Tauri’s JPEG pipeline.
+- The revised Tauri capture pipeline passes the preset frame rate to Rust and paces frames by deadline. It looks up the source once and sends frames over binary IPC without base64 encoding or duplicate frames.
+- The SFU enables Pion interceptors for NACK (with a 4,096-packet buffer), TWCC, and RTCP reports so publishers can estimate network capacity. It forwards viewers’ PLI and FIR messages to the publisher, reduces periodic PLI to once every 5 seconds, and uses 8 MB UDP socket buffers.
+- Voice settings show diagnostics for frame rate, bitrate, packet loss, RTT, jitter buffer, encoding time, and quality limitation reasons, with hints (see section 6 of `docs/runbooks/diagnostics.md`).
+
+## [0.3.1] — 2026-10-28
+
+This is the first release under the Cirvo name built from the public repository. There are no functional changes since 0.3.0.
+
+### Changed
+
+- The project was renamed from RuCord to Cirvo. Environment variables (`RUCORD_*` → `CIRVO_*`), the Go module path, the client name, and the client identifier (`com.cirvo.desktop`) were renamed.
+- Services still accept `RUCORD_*` and log a warning. Compose files use the new names exclusively. When updating, run `sed -i 's/^RUCORD_/CIRVO_/' deploy/.env` (see the update section in `docs/runbooks/single-node.md`).
+- The Postgres database and user, MinIO bucket, default TURN credentials, and local Docker image names were kept for compatibility with existing data.
+- The new identifier makes the client a separate application. Uninstall the old version and use the new installer, since automatic updates from the old version will fail. You will need to enter your sign-in tokens and local settings again.
+
+## [0.3.0] — 2026-10-10
+
+- A compact profile card opens next to members, message authors, friends, and call participants. You can edit your own profile, manage your status, and navigate with the keyboard.
+- Presence is consistent across panels, friends, and DMs. Invisible status syncs privately between your devices. Presence handles multiple connections and preserves manually selected statuses when automatic Idle would normally activate.
+- Voice has a responsive stage, controls along the bottom, a connection panel above the profile, and shared microphone and headphone state. Status updates preserve video and the position in message history.
+- Settings fixes include clipped profiles and role editors, permission table layout on window resize, keyboard input for dropdowns, and focus trapping within dialogs. Color and date pickers now match the app’s style.
+- The client explicitly requests microphone permission, refreshes the device list when devices or permissions change, and shows disconnected devices. Closing Settings stops test streams, including ones that arrive after it closes.
+- Tauri delivers system notifications without asking for permission at sign-in. Notification history and recipients are filtered by current access. Migration 000042 fixes `@everyone` delivery.
+- The server uses a unified permission check. Clients update after role or restriction changes. Private events are filtered when broadcasting and reconnecting, and SFU access is rechecked. Search, unread messages, and attachment links honor effective channel access. Child threads require access to the parent channel, and voice signaling checks current permissions and participating sessions.
+- The documentation clarifies the current version, update delivery, and the differences among TLS, update signatures, and Authenticode.
+
+## [0.2.0] — 2026-10-09
+
+- Calls process SDP and ICE in the order received. Answering quickly waits for the offer, and cancelling releases that wait. Turning on the camera no longer sends an active call back to the connecting state. Denied microphone access no longer leaves an unfinished call entry.
+
+### Added
+
+- Windows stores sessions in the OS Credential Manager, opens external HTTP(S) links in
+  the system browser, and uses a restrictive CSP.
+- Signed updates are served from a self-hosted HTTPS server with Cirvo authorization.
+  The GitHub repository is used to build and distribute releases.
+- The history API supports `around`, `after`, and a cursor with a UUID to distinguish identical timestamps.
+- Repeatable benchmarks and browser checks cover the composer, history, settings, video,
+  layout, RNNoise, and MediaPipe.
+
+### Changed
+
+- The interface is split into modules for state, screens, settings, and actions.
+- The DOM renders a window of 200 messages. Message events update the affected rows,
+  and presence and voice update their own areas. Drafts, focus, scroll position,
+  and video elements are preserved.
+- Realtime and SFU WebSockets accept only single-use tickets. URLs exclude long-lived
+  tokens, and ticket requests retry with backoff.
+- Backup and restore support explicit paths to env, Compose, and override files.
+- Call video appears when a video track is available and leaves the composer accessible.
+  Mentions are legible in the light theme.
+
+
+## [0.1.1] — 2026-10-08
+
+The first version for testing with a small group. It provides reliable connections
+to your own server, lets admins create users, and runs voice without external services.
+
+### Added
+
+- The update signing public key is stored in `tauri.conf.json`.
+- Added `windows-client.md` for installation and connection, and rewrote the
+  `diagnostics.md` and `desktop-release.md` runbooks.
+- Added issue and PR templates, `SECURITY.md`, Dependabot, and `CODEOWNERS`.
+- Administrators can create users through `POST /api/v1/server/users`. It issues a
+  temporary password, adds the user to a workspace, and records the action in the
+  audit log. Users must change their password first. Until they do, the API returns
+  `403 password_change_required` except when changing the password, calling
+  `GET /users/me`, or signing out. The same restriction applies to realtime and
+  SFU WebSockets. Changing a temporary password revokes the user’s other sessions.
+  Passwords longer than 72 bytes are rejected. This previously returned 500 on
+  password change. These changes use migration `000041`.
+- The unauthenticated `GET /api/v1/server/public-config` endpoint reports whether
+  registration is open.
+- The client’s Server tab lets you set the address, check connectivity, and switch
+  servers. The “Server unavailable” screen offers a “Retry” button. The client
+  warns about insecure `http://` connections.
+- Client tests cover `HttpClient` timeouts, network errors, token refresh, and `serverConfig`.
+- The admin panel’s “Create User” form shows the temporary password once. The client
+  prompts users to change a temporary password and hides the Registration tab when
+  server registration is closed.
+
+### Changed
+
+- The shared `accountrules` package defines email, username, and password rules
+  previously duplicated in `auth` and `bootstrap`.
+- The admin panel accepts attachment limits and storage quotas in megabytes
+  where it previously used bytes. The “Open registration” label sits next to its checkbox.
+- Server requests time out after 15 seconds, with 120 seconds for uploads. The
+  client retries a GET once when the server is unavailable.
+- Network failures or 5xx server errors on startup no longer sign the user out.
+  Sessions are cleared only after a 401 or 403 response. Refreshing a token preserves
+  tokens when the network or server fails.
+- The connection screen verifies that `/readyz` at the supplied address returns
+  `ready`. It times out after 8 seconds and displays distinct
+  messages for a timeout, network outage, unexpected response code, or a server
+  that is not running Cirvo.
+- Removed internal task codes and the “Advanced” placeholder from the client.
+- The active call panel leaves the composer and user panel accessible. The usable
+  window height during a call is reduced by the height of the panel.
+- Relative SFU addresses such as `/sfu/ws` resolve against the server address.
+- The client shows clear messages when microphone access is denied, when a device
+  cannot be found, or when it is busy. The denial previously appeared as “Permission denied (0)”.
+- Invitations can expire after one hour, one day, seven days, or 30 days. The list
+  shows the expiration time and marks expired invitations. An empty list displays
+  a message when all invitations have been revoked.
+- The session list labels sessions “Windows · Edge / WebView2” or “Cirvo app”
+  in place of the raw User-Agent.
+- Enter creates a channel in the channel creation dialog, and the title changes
+  with the channel type. Esc closes the pinned messages dialog, which no longer flickers.
+- Fixed extra button padding that clipped the name in the user panel. The left
+  sidebar and call panel now follow the light theme.
+- Updated client, Rust shell, Go service, and GitHub Actions dependencies.
+  TypeScript 7 uses relative paths without `baseUrl`. The Go workspace and Docker
+  builds require Go 1.26+.
+- CI checks the Windows Tauri build without publishing a release or signing the installer.
+- `desktop-release.yml` builds Windows by default. It supports manually selecting
+  a platform, verifies that the version matches the tag, and includes installation
+  instructions in the release notes.
+- Corrected the documentation to show that Go services run in containers. Added
+  the SFU and TURN variables, CORS for the Windows client, and update and backup procedures.
+- Removed three unused variables from `deploy/.env.example`.
+  They were `CIRVO_UPSTREAM_HOST`, `CIRVO_API_BASE_URL`, and `CIRVO_REALTIME_URL`.
+- Replaced the public IP address and domain in the documentation with placeholders.
+- Removed the unsupported `internet-facing` profile, including the
+  `deploy/internet-facing` directory, environment constant and type, and runbook.
+  `single-node.md` covers public deployments.
+- `deploy/single-node` no longer forwards `443/udp`. HTTP/3 is disabled in the Caddyfile.
+- All modules use Go 1.26, and `.gitattributes` specifies LF line endings.
+- `desktop-check` also runs `tsc` and client tests. `smoke` uses Node 22.
+- `desktop-release` skips automatic builds for tags with a suffix such as `v0.1.1-test`.
+  The first step rejects empty or nonexistent tags.
+- Dependabot excludes major updates for npm, Cargo, and Go modules.
+- Voice channels and calls no longer contact Google’s public STUN service. When
+  `ICE_STUN_URLS` is empty, `core-api` derives the STUN address from `ICE_TURN_URLS`,
+  so the same coturn instance answers. If the server does not provide
+  `/api/v1/media/config`, the client shows “Voice unavailable” and does not fall
+  back to an external server.
+- MinIO and mc are built from source with `deploy/minio/Dockerfile` and the commits
+  pinned in `MINIO_REF` and `MC_REF` for `deploy/local` and `deploy/single-node`.
+  Public images are no longer downloaded. CI builds the same commit and caches
+  the binary. The separate `minio-image` workflow verifies the image builds.
+
+## [0.1.0]
+
+The first working version includes authentication and sessions, workspaces, roles
+and permissions, text channels with attachments and reactions, threads and a forum,
+direct messages, friends, invitations, an audit log, an admin panel, voice channels
+(mesh and SFU), video, screen sharing, noise suppression, and a Tauri desktop client
+for Windows. Single-node deployment runs in Docker with Caddy and coturn.
+
+---
+
 # История изменений
+
+[English](#changelog) | Русский
 
 Журнал следует [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/) и
 [SemVer](https://semver.org/lang/ru/). Версия приложения хранится в трёх файлах
