@@ -100,7 +100,10 @@ pub fn run() {
                 }
             }
         })
-        .on_page_load(|webview, _payload| {
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                screen_audio::webview_loading();
+            }
             webview_tweaks::install(webview);
         });
 

@@ -12,7 +12,7 @@ import tempfile
 import time
 
 import music_providers
-from music_audio import convert, file_signature, metadata
+from music_audio import convert, file_signature, metadata, recording_duration
 
 
 MANIFEST = ".rucord-music.json"
@@ -76,10 +76,10 @@ def import_library(source, library, ffmpeg, probe):
                 if prior.get("signature") == signature:
                     current += 1
                     continue
-            title, artist, _ = metadata(probe, track)
+            title, artist, duration = metadata(probe, track)
             target.parent.mkdir(parents=True, exist_ok=True)
             convert(ffmpeg, track, target)
-            entries[key] = {"path": key, "title": title, "artist": artist, "source": name, "signature": signature}
+            entries[key] = {"path": key, "title": title, "artist": artist, "source": name, "signature": signature, "durationMs": round(recording_duration(duration)*1000)}
             converted += 1
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             print(f"{name}: {error}", file=sys.stderr)
@@ -145,11 +145,10 @@ def import_in_place(library, ffmpeg, probe):
 
             attempted += 1
             title, artist, duration = metadata(probe, track)
-            if duration is None or not 0 < float(duration) <= 1500:
-                raise ValueError("unsupported duration, use recordings up to 25 minutes")
+            recording_duration(duration)
             convert(ffmpeg, track, output, source_signature=signature, output_signature=old_output)
             entries[key] = {"path": key, "title": title, "artist": artist, "source": name,
-                            "signature": signature, "outputSignature": file_signature(output)}
+                            "durationMs": round(recording_duration(duration)*1000), "signature": signature, "outputSignature": file_signature(output)}
             catalog_changed = True
             converted += 1
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -189,16 +188,11 @@ def import_track(track_id, library, ffmpeg, probe):
     with tempfile.TemporaryDirectory(prefix="rucord-music-") as workdir:
         incoming = Path(workdir, "recording")
         music_providers.download_commons(track, incoming)
-        length = subprocess.run(
-            [probe, "-v", "error", "-protocol_whitelist", "file", "-show_entries", "format=duration",
-             "-of", "default=noprint_wrappers=1:nokey=1", str(incoming)], check=True,
-            capture_output=True, text=True,
-        )
-        if not 0 < float(length.stdout.strip()) <= 1500:
-            raise ValueError("unsupported duration, use recordings up to 25 minutes")
+        _, _, duration = metadata(probe, incoming)
+        recording_duration(duration)
         convert(ffmpeg, incoming, target, {"artist": track.artist, "title": track.title, "comment": credits})
     entries[key] = {"path": key, "title": track.title, "artist": track.artist, "source": source,
-                    "sourcePage": track.page, "license": track.license, "credit": track.credit}
+                    "durationMs": round(recording_duration(duration)*1000), "sourcePage": track.page, "license": track.license, "credit": track.credit}
     save_catalog(index, entries)
     print(f"Imported: {track.title} · {track.page} · {track.license}")
 

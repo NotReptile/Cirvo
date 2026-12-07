@@ -57,10 +57,30 @@ func searchText(text string) string {
 		}
 		return ' '
 	}, text)
-	return strings.Join(strings.Fields(normalized), " ")
+	words := strings.Fields(normalized)
+	for i, word := range words {
+		if number, found := numberedParts[word]; found {
+			words[i] = number
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// Multi-letter Roman numerals commonly label parts of a recording.
+// Leave standalone letters alone (e.g. "I" in an English song title).
+var numberedParts = map[string]string{
+	"ii": "2", "iii": "3", "iv": "4", "vi": "6", "vii": "7", "viii": "8",
+	"ix": "9", "xi": "11", "xii": "12", "xiii": "13", "xiv": "14", "xv": "15",
+	"xvi": "16", "xvii": "17", "xviii": "18", "xix": "19", "xx": "20",
 }
 
 func scoreTitle(title, query string, terms []string) int {
+	titleWords := strings.Fields(title)
+	for _, term := range terms {
+		if strings.Trim(term, "0123456789") == "" && !slices.Contains(titleWords, term) {
+			return -1
+		}
+	}
 	switch {
 	case title == query, query == "":
 		return 0
@@ -71,9 +91,11 @@ func scoreTitle(title, query string, terms []string) int {
 	case len(terms) > 12:
 		return -1
 	}
-	titleWords := strings.Fields(title)
 	score := 3
 	for _, term := range terms {
+		if term == "the" && len(terms) > 1 {
+			continue
+		}
 		runes := []rune(term)
 		limit := 0
 		if len(runes) >= 3 {

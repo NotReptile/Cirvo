@@ -4,7 +4,10 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
+RUN install -d -o 65532 -g 65532 -m 0700 /var/lib/cirvo-music-work
+RUN pip install --no-cache-dir 'yt-dlp==2026.12.06' 'Pillow>=11.3,<14'
+
 WORKDIR /app
-COPY deploy/import-music.py deploy/music_audio.py deploy/music_providers.py deploy/music_catalog_server.py ./
+COPY deploy/import-music.py deploy/music_audio.py deploy/music_providers.py deploy/music_catalog_server.py deploy/music_archive.py deploy/music_library_cache.py deploy/music_video.py deploy/music_live.py deploy/music_artwork.py ./
 ENV PYTHONDONTWRITEBYTECODE=1
 ENTRYPOINT ["python3", "/app/import-music.py"]

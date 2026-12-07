@@ -3,6 +3,7 @@ import { VoiceChannelManager } from "../call/voiceChannelManager";
 import { HttpClient } from "../network/httpClient";
 import { RealtimeClient } from "../realtime/realtimeClient";
 import { renderOnboarding } from "./onboarding";
+import { t } from "./i18n";
 import { deriveRealtimeUrl, getStoredServerUrl, isProductionShell } from "./serverConfig";
 import { renderApp } from "./ui";
 import { setTransientStatus } from "./ui/helpers";
@@ -40,7 +41,7 @@ function startApp(container: HTMLElement, apiBaseUrl: string, realtimeUrl: strin
   void startAppAsync(container, apiBaseUrl, realtimeUrl).catch(() => {
     container.replaceChildren();
     const message = document.createElement("p");
-    message.textContent = "Не удалось открыть хранилище сессии. Перезапустите Cirvo.";
+    message.textContent = t("setup.session");
     container.append(message);
   });
 }

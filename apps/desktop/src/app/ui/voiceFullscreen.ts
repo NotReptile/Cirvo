@@ -13,6 +13,7 @@ interface FullscreenView {
   track: MediaStreamTrack | null;
   timer: number | undefined;
   native: boolean;
+  updateControls: () => void;
 }
 
 let active: FullscreenView | null = null;
@@ -61,7 +62,7 @@ function setStream(view: FullscreenView, stream: MediaStream): void {
 export function syncVoiceFullscreen(): void {
   if (!active) return;
   const stream = liveStream(findTile(active.root, active.key));
-  if (stream) setStream(active, stream);
+  if (stream) { setStream(active, stream); active.updateControls(); }
   else closeVoiceFullscreen(false);
 }
 
@@ -85,16 +86,58 @@ export function openVoiceFullscreen(root: HTMLElement, tile: HTMLElement): boole
   exit.type = "button";
   exit.className = "voice-fullscreen-exit";
   exit.setAttribute("data-voice-fs-exit", "");
-  const label = document.createElement("span");
-  label.textContent = t("voice.stage.exit_fullscreen");
+  exit.setAttribute("aria-label", t("voice.stage.exit_fullscreen"));
   exit.innerHTML = icon("minimize", { size: 18 });
-  exit.append(label);
-  panel.append(video, exit);
+  const dock = document.createElement("div");
+  dock.className = "voice-fullscreen-dock";
+  const people = document.createElement("div");
+  people.className = "voice-fullscreen-people";
+  people.id = "voice-fullscreen-people";
+  people.setAttribute("role", "list");
+  people.hidden = true;
+  const peopleButton = document.createElement("button");
+  peopleButton.type = "button";
+  peopleButton.setAttribute("aria-controls", people.id);
+  peopleButton.innerHTML = icon("users");
+  const audioControls = (["mute", "deafen"] as const).map(action => {
+    const button = document.createElement("button");
+    button.type = "button";
+    const original = () => root.querySelector<HTMLButtonElement>(`[data-voice-action="${action}"]`);
+    button.onclick = () => original()?.click();
+    dock.append(button);
+    return () => {
+      const source = original();
+      button.hidden = !source;
+      if (!source) return;
+      button.setAttribute("aria-label", source.getAttribute("aria-label") ?? "");
+      button.setAttribute("aria-pressed", source.getAttribute("aria-pressed") ?? "false");
+      button.disabled = source.disabled;
+      if (button.innerHTML !== source.innerHTML) button.innerHTML = source.innerHTML;
+    };
+  });
+  function updateControls() {
+    audioControls.forEach(update => update());
+    peopleButton.setAttribute("aria-expanded", String(!people.hidden));
+    peopleButton.setAttribute("aria-label", t(people.hidden ? "voice.stage.show_people" : "voice.stage.hide_people"));
+    if (people.hidden) return;
+    const chips = Array.from(root.querySelectorAll<HTMLElement>(".voice-room [data-voice-tile]"), tile => {
+      const chip = document.createElement("span");
+      chip.setAttribute("role", "listitem");
+      const avatar = tile.querySelector(".avatar-pic");
+      if (avatar) chip.append(avatar.cloneNode(true));
+      chip.append(tile.querySelector(".voice-name")?.textContent ?? "");
+      return chip;
+    });
+    people.replaceChildren(...chips);
+  }
+  peopleButton.onclick = () => { people.hidden = !people.hidden; updateControls(); };
+  dock.append(peopleButton);
+  panel.append(video, people, dock, exit);
   dialog.append(panel);
   document.body.append(dialog);
 
   const view: FullscreenView = {
-    key, root, dialog, panel, video, events: new AbortController(), track: null, timer: undefined, native: false,
+    key, root, dialog, panel, video, events: new AbortController(), track: null, timer: undefined, native: false, updateControls,
   };
   active = view;
   const signal = view.events.signal;
@@ -102,12 +145,13 @@ export function openVoiceFullscreen(root: HTMLElement, tile: HTMLElement): boole
   dialog.showModal();
   dialog.focus({ preventScroll: true });
   setStream(view, stream);
+  updateControls();
 
   const wake = () => {
     dialog.classList.remove("idle");
     window.clearTimeout(view.timer);
     view.timer = window.setTimeout(() => {
-      if (document.activeElement === exit) dialog.focus({ preventScroll: true });
+      if (panel.contains(document.activeElement)) dialog.focus({ preventScroll: true });
       dialog.classList.add("idle");
     }, IDLE_MS);
   };
@@ -126,7 +170,10 @@ export function openVoiceFullscreen(root: HTMLElement, tile: HTMLElement): boole
     if (event.key === "Tab") {
       event.preventDefault();
       event.stopImmediatePropagation();
-      exit.focus({ preventScroll: true });
+      const buttons = [exit, ...dock.querySelectorAll<HTMLButtonElement>("button:not([hidden]):not(:disabled)")];
+      const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      const next = index < 0 ? (event.shiftKey ? buttons.length - 1 : 0) : (index + (event.shiftKey ? -1 : 1) + buttons.length) % buttons.length;
+      buttons[next].focus({ preventScroll: true });
     }
   }, { capture: true, signal });
   dialog.addEventListener("cancel", event => {

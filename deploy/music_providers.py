@@ -5,13 +5,15 @@ from html.parser import HTMLParser
 import json
 import os
 import re
+import time
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from music_audio import MAX_SOURCE_BYTES
 
 
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 JAMENDO_API = "https://api.jamendo.com/v3.0/tracks/"
-MAX_AUDIO_BYTES = 32 * 1024 * 1024
 MAX_JSON_BYTES = 2 * 1024 * 1024
 LICENSE_PATH = re.compile(r"/(?:licenses/(?:by|by-sa)|publicdomain/(?:zero|mark))/[0-9.]+/?")
 USER_AGENT = "RuCord-MusicImport/1.0 (server operator)"
@@ -26,6 +28,9 @@ class Track:
     page: str
     license: str
     credit: str = ""
+    album: str = ""
+    thumbnail: str = ""
+    duration_ms: int = 0
 
 
 class CreditText(HTMLParser):
@@ -44,6 +49,8 @@ def plain(text):
 
 
 def allowed_license(url, name=""):
+    if not isinstance(url, str):
+        return ""
     u = urlsplit(url)
     if u.scheme in ("https", "http") and u.hostname == "creativecommons.org" and LICENSE_PATH.fullmatch(u.path):
         return "https://creativecommons.org" + u.path
@@ -59,7 +66,7 @@ def allowed_host(url, hosts):
     )
 
 
-def open_url(url, hosts):
+def open_url(url, hosts, timeout=15):
     if not allowed_host(url, hosts):
         raise ValueError("provider returned a URL outside its HTTPS hosts")
 
@@ -70,12 +77,13 @@ def open_url(url, hosts):
             return super().redirect_request(req, fp, code, msg, headers, new_url)
 
     req = Request(url, headers={"User-Agent": USER_AGENT})
-    return build_opener(Redirects()).open(req, timeout=15)
+    return build_opener(Redirects()).open(req, timeout=timeout)
 
 
-def fetch_json(endpoint, params):
+def fetch_json(endpoint, params, timeout=15):
     try:
-        with open_url(endpoint + "?" + urlencode(params), (urlsplit(endpoint).hostname,)) as response:
+        with open_url(endpoint + "?" + urlencode(params, doseq=True),
+                      (urlsplit(endpoint).hostname,), timeout=timeout) as response:
             data = response.read(MAX_JSON_BYTES + 1)
     except OSError as error:
         # A provider exception may contain a URL with the operator's client ID.
@@ -85,14 +93,14 @@ def fetch_json(endpoint, params):
     return json.loads(data)
 
 
-def commons_tracks(search, track_id):
+def commons_tracks(search, track_id, timeout=15):
     params = {"action": "query", "format": "json", "formatversion": 2, "prop": "imageinfo",
               "iiprop": "url|mime|size|extmetadata"}
     if track_id:
         params["pageids"] = track_id
     else:
         params.update(generator="search", gsrsearch="filetype:audio " + search, gsrnamespace=6, gsrlimit=20)
-    data = fetch_json(COMMONS_API, params)
+    data = fetch_json(COMMONS_API, params, timeout=timeout)
     if data.get("error"):
         raise ValueError("Wikimedia Commons rejected the request")
     pages = sorted(data.get("query", {}).get("pages", []), key=lambda page: page.get("index", 0))
@@ -101,7 +109,7 @@ def commons_tracks(search, track_id):
             continue
         info = page["imageinfo"][0]
         if (not info["mime"].startswith("audio/") and info["mime"] != "application/ogg") or (
-            info["mime"] in ("audio/midi", "audio/x-midi") or info.get("size", 0) > MAX_AUDIO_BYTES
+            info["mime"] in ("audio/midi", "audio/x-midi") or info.get("size", 0) > MAX_SOURCE_BYTES
         ):
             continue
         fields = info.get("extmetadata", {})
@@ -137,13 +145,13 @@ def jamendo_tracks(search):
                     "https://www.jamendo.com/track/" + str(item["id"]), license)
 
 
-def tracks(provider, search=None, track_id=None):
+def tracks(provider, search=None, track_id=None, timeout=15):
     if track_id and (not track_id.isascii() or not track_id.isdecimal() or len(track_id) > 16):
         raise ValueError("track ID must be the numeric ID shown in results")
     if search is not None and (not search.strip() or len(search) > 160):
         raise ValueError("enter a track or artist name up to 160 characters")
     if provider == "commons":
-        result = commons_tracks(search, track_id)
+        result = commons_tracks(search, track_id, timeout=timeout)
     elif provider == "jamendo" and search is not None:
         result = jamendo_tracks(search)
     else:
@@ -152,16 +160,25 @@ def tracks(provider, search=None, track_id=None):
 
 
 def download_commons(track, target):
+    download_audio(track, target, ("upload.wikimedia.org",))
+
+
+def download_audio(track, target, hosts):
+    deadline = time.monotonic() + 180
     try:
-        with open_url(track.audio, ("upload.wikimedia.org",)) as response, target.open("wb") as file:
+        with open_url(track.audio, hosts) as response, target.open("wb") as file:
             media_type = response.headers.get_content_type()
             if not (media_type.startswith("audio/") or media_type in ("application/ogg", "application/octet-stream")):
                 raise ValueError("provider did not return an audio file")
-            remaining = MAX_AUDIO_BYTES
-            while chunk := response.read(64 * 1024):
+            if response.length is not None and response.length > MAX_SOURCE_BYTES:
+                raise ValueError("recording exceeds the 1 GiB import limit")
+            remaining = MAX_SOURCE_BYTES
+            while chunk := response.read1(min(64 * 1024, remaining + 1)):
+                if time.monotonic() >= deadline:
+                    raise ValueError("audio transfer timed out")
                 remaining -= len(chunk)
                 if remaining < 0:
-                    raise ValueError("recording exceeds the 32 MiB import limit")
+                    raise ValueError("recording exceeds the 1 GiB import limit")
                 file.write(chunk)
     except OSError as error:
         raise ValueError(f"audio transfer failed ({type(error).__name__})") from None

@@ -3,14 +3,19 @@
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
-use tauri::{Emitter, Webview};
+use tauri::{Emitter, Manager, Webview};
 use wasapi::{AudioClient, Direction, SampleType, StreamMode, WaveFormat};
+use windows_sys::Win32::Foundation::WAIT_TIMEOUT;
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+};
+use windows_sys::Win32::System::Threading::{
+    OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
 
@@ -34,11 +39,28 @@ struct PcmPayload<'a> {
 struct Capture {
     session: String,
     stopped: AtomicBool,
+    playback: Option<(OwnedHandle, u64)>,
+}
+
+impl Capture {
+    fn running(&self) -> bool {
+        !self.stopped.load(Ordering::Acquire)
+            && self.playback.as_ref().is_none_or(|(process, generation)| {
+                *generation == PLAYBACK_GENERATION.load(Ordering::Acquire)
+                    && unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } == WAIT_TIMEOUT
+            })
+    }
 }
 
 fn active() -> &'static Mutex<Option<Arc<Capture>>> {
     static ACTIVE: OnceLock<Mutex<Option<Arc<Capture>>>> = OnceLock::new();
     ACTIVE.get_or_init(|| Mutex::new(None))
+}
+
+static PLAYBACK_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn webview_loading() {
+    PLAYBACK_GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 
 pub fn window_pid(hwnd: u32) -> Option<u32> {
@@ -105,7 +127,10 @@ fn select_target(
         return Err("Не удалось изолировать звук Cirvo".into());
     }
     match window {
-        None => Ok(Target::Exclude(own)),
+        // Chromium renders through the browser's audio-service utilities.
+        // Windows process loopback can omit that subtree from the Tauri
+        // host's audio tree even when Toolhelp lists it as a child.
+        None => Ok(Target::Exclude(browser)),
         Some(pid)
             if parents.contains_key(&pid)
                 && !in_tree(pid, own, parents)
@@ -124,9 +149,13 @@ pub async fn screen_audio_start(
     expected_pid: Option<u32>,
     session: String,
 ) -> Result<AudioStartInfo, String> {
-    let (pid_tx, pid_rx) = mpsc::sync_channel(1);
-    webview
-        .with_webview(move |platform| unsafe {
+    let generation = PLAYBACK_GENERATION.load(Ordering::Acquire);
+    let views = webview.app_handle().webview_windows();
+    let view_count = views.len();
+    let (pid_tx, pid_rx) = mpsc::channel();
+    for view in views.values() {
+        let pid_tx = pid_tx.clone();
+        view.with_webview(move |platform| unsafe {
             let mut pid = 0;
             let result = platform
                 .controller()
@@ -136,10 +165,21 @@ pub async fn screen_audio_start(
             let _ = pid_tx.send(result.map_err(|e| e.to_string()));
         })
         .map_err(|e| e.to_string())?;
+    }
+    drop(pid_tx);
     tauri::async_runtime::spawn_blocking(move || {
-        let browser = pid_rx
-            .recv_timeout(Duration::from_secs(3))
-            .map_err(|e| e.to_string())??;
+        let mut roots = std::collections::HashSet::new();
+        for _ in 0..view_count {
+            roots.insert(
+                pid_rx
+                    .recv_timeout(Duration::from_secs(3))
+                    .map_err(|e| e.to_string())??,
+            );
+        }
+        if roots.len() != 1 || generation != PLAYBACK_GENERATION.load(Ordering::Acquire) {
+            return Err("Не удалось изолировать звук всех окон Cirvo".into());
+        }
+        let browser = *roots.iter().next().unwrap();
         let window = if source_id == "monitor" || source_id.starts_with("monitor:") {
             None
         } else {
@@ -154,9 +194,19 @@ pub async fn screen_audio_start(
             Some(pid)
         };
         let target = select_target(std::process::id(), browser, window, &process_parents()?)?;
+        let playback = if matches!(target, Target::Exclude(_)) {
+            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, browser) };
+            if handle.is_null() {
+                return Err("Не удалось проверить процесс воспроизведения Cirvo".into());
+            }
+            Some((unsafe { OwnedHandle::from_raw_handle(handle) }, generation))
+        } else {
+            None
+        };
         let capture = Arc::new(Capture {
             session,
             stopped: AtomicBool::new(false),
+            playback,
         });
         let mut slot = active().lock().map_err(|_| "audio lock poisoned")?;
         if let Some(old) = slot.replace(capture.clone()) {
@@ -181,6 +231,13 @@ pub async fn screen_audio_start(
                     };
                     let _ = webview.emit_to(webview.label(), "screen-audio:pcm", payload);
                 });
+                if !worker.stopped.load(Ordering::Acquire) && (run.is_err() || !worker.running()) {
+                    let _ = webview.emit_to(
+                        webview.label(),
+                        "screen-audio:pcm",
+                        serde_json::json!({"session":worker.session,"ended":true}),
+                    );
+                }
                 if let Err(e) = run {
                     let _ = ready.try_send(Err(e.to_string()));
                 }
@@ -240,18 +297,18 @@ fn capture_pcm(
     let _ = ready.send(Ok(()));
     let mut bytes = Vec::new();
     let mut frames = 0u64;
-    while !capture.stopped.load(Ordering::Acquire) {
+    while capture.running() {
         if event.wait_for_event(50).is_err() {
             continue;
         }
-        while !capture.stopped.load(Ordering::Acquire) {
+        while capture.running() {
             let count = reader.get_next_packet_size()?.unwrap_or(0) as usize;
             if count == 0 {
                 break;
             }
             bytes.resize(count * FRAME_BYTES, 0);
             let (read, _) = reader.read_from_device(&mut bytes)?;
-            if read == 0 {
+            if read == 0 || !capture.running() {
                 break;
             }
             emit(
@@ -287,6 +344,7 @@ mod tests {
         let capture = Arc::new(Capture {
             session: "test".into(),
             stopped: AtomicBool::new(false),
+            playback: None,
         });
         let mut workers = Vec::new();
         let pid = std::process::id();
@@ -352,7 +410,7 @@ winsound.PlaySound(buf.getvalue(), winsound.SND_MEMORY)
         let parents = HashMap::from([(1, 0), (10, 1), (12, 10), (13, 12), (20, 1), (21, 20)]);
         assert_eq!(
             select_target(10, 12, None, &parents),
-            Ok(Target::Exclude(10))
+            Ok(Target::Exclude(12))
         );
         assert_eq!(
             select_target(10, 12, Some(20), &parents),

@@ -1,6 +1,7 @@
 package music
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -34,7 +35,7 @@ type request struct {
 	channelID, membershipID, id uuid.UUID
 	track                       musicbot.Track
 	catalog                     string
-	position                    int
+	position                    int64
 }
 
 type playback struct {
@@ -108,11 +109,7 @@ func (p *Player) Run(ctx context.Context) {
 				if _, busy := active[channelID]; busy || !p.manager.HasPeers(channelID) {
 					continue
 				}
-				playWindow := 25 * time.Minute
-				if req.track.Source == musicbot.Remote && musicbot.IsSearchCatalog(req.catalog) {
-					playWindow += 90 * time.Second
-				}
-				playCtx, stop := context.WithTimeout(ctx, playWindow)
+				playCtx, stop := context.WithCancel(ctx)
 				done := make(chan struct{})
 				progress := &atomic.Int64{}
 				progress.Store(-1)
@@ -194,7 +191,7 @@ func (p *Player) runRequest(ctx context.Context, req request, progress *atomic.I
 		// A move, pause, seek or empty room has already invalidated this
 		// run. If it was only an SFU disconnect, retain the last packet.
 		_, _ = p.db.Exec(cleanup, `update voice_music_playback set
-			position_ms = case when $3::integer >= 0 then $3 else position_ms end,
+			position_ms = case when $3::bigint >= 0 then $3 else position_ms end,
 			checkpoint_ms = null, active_since = null, requested_at = clock_timestamp()
 			where channel_id = $1 and request_id = $2`, req.channelID, req.id, progress.Load())
 		return
@@ -210,24 +207,12 @@ func (p *Player) runRequest(ctx context.Context, req request, progress *atomic.I
 }
 
 func (p *Player) play(ctx context.Context, req request, progress *atomic.Int64) error {
-	startWindow := 15 * time.Second
-	if req.track.Source == musicbot.Remote && musicbot.IsSearchCatalog(req.catalog) {
-		startWindow = 90 * time.Second
-	}
-	startCtx, cancel := context.WithTimeout(ctx, startWindow)
-	defer cancel()
-	// The stream body inherits the full playback context. Cancel an opening
-	// request that exceeds the startup budget without shortening playback.
-	streamCtx, stopStream := context.WithCancel(ctx)
-	defer stopStream()
-	stopAtDeadline := context.AfterFunc(startCtx, stopStream)
-	defer stopAtDeadline()
-	audio, err := musicbot.Open(streamCtx, p.dir, req.catalog, req.track)
+	audio, err := musicbot.Open(ctx, p.dir, req.catalog, req.track)
 	if err != nil {
 		return err
 	}
 	defer audio.Close()
-	opus, err := newOpusStream(audio)
+	opus, err := newOpusStream(bufio.NewReaderSize(audio, 64<<10))
 	if err != nil {
 		return err
 	}
@@ -238,6 +223,9 @@ func (p *Player) play(ctx context.Context, req request, progress *atomic.Int64) 
 	if _, err := opusSamples(first); err != nil {
 		return err
 	}
+	// Limit the SDP negotiation independently of reading and seeking the source.
+	startCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	local, err := webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{
 		MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2,
 		SDPFmtpLine: "minptime=10;useinbandfec=1",
@@ -268,7 +256,6 @@ func (p *Player) play(ctx context.Context, req request, progress *atomic.Int64) 
 	if tag.RowsAffected() == 0 {
 		return errors.New("music run was replaced")
 	}
-	stopAtDeadline()
 	cancel()
 	return streamOpus(ctx, opus, first, position, progress, track.WriteRTP)
 }
@@ -312,7 +299,7 @@ func streamOpus(ctx context.Context, opus *opusStream, packet []byte, position t
 		timestamp += samples
 		duration := packetDuration(samples)
 		position += duration
-		progress.Store(min(1500000, position.Milliseconds()))
+		progress.Store(position.Milliseconds())
 		next = next.Add(duration)
 		// Keep the last packet published for its full duration at EOF.
 		packet, err = opus.packet()

@@ -7,6 +7,14 @@ This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) and must match the release tag.
 
+## [0.5.0]
+
+- The floating voice-channel player has one search for local and online tracks, a scrollable queue with cover art, individual removal, and a Play now action. The optional online cache reuses audio and album artwork on the server.
+- Long recordings can play past 25 minutes. The layout leaves room for the song title at the smallest desktop player size.
+- Choose English or Russian before connecting to a server. Screen sharing on Windows reuses capture buffers and excludes the client's audio from system loopback where supported.
+
+Server operators upgrading from 0.4.1 should apply migrations through `000054` and rebuild the API, SFU and optional music catalog. See the [deployment guide](docs/runbooks/single-node.md).
+
 ## [0.4.1]
 
 To update the server, apply migrations through `000052` and rebuild the server
@@ -234,6 +242,14 @@ for Windows. Single-node deployment runs in Docker with Caddy and coturn.
 [SemVer](https://semver.org/lang/ru/). Версия приложения хранится в трёх файлах
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) и должна совпадать с тегом релиза.
+
+## [0.5.0]
+
+- В плавающем плеере один поиск по локальным и внешним трекам. В очереди появились обложки, удаление отдельных записей и действие «Воспроизвести сейчас». При настроенном кэше сервер повторно использует аудио и обложку альбома.
+- Длинные записи продолжают играть после 25 минут. При сжатии плеера для названия остаётся место.
+- Русский или английский можно выбрать до подключения к серверу. Захват экрана в Windows переиспользует буферы и исключает звук клиента из системного аудиопотока на поддерживаемых конфигурациях.
+
+При обновлении с 0.4.1 примените миграции по `000054` и пересоберите API, SFU и подключённый музыкальный каталог. См. [порядок обновления](docs/runbooks/single-node.md).
 
 ## [0.4.1]
 

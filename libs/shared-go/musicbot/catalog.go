@@ -24,11 +24,19 @@ const (
 	Local             = "local"
 	Remote            = "remote"
 	maxCatalogEntries = 10000
-	maxAudioBytes     = 32 << 20
+	maxAudioBytes     = 256 << 20
+	remoteReadIdle    = 30 * time.Second
 	localManifest     = ".rucord-music.json"
 )
 
+// MaxPositionMS is the largest millisecond offset representable by time.Duration.
+const MaxPositionMS = int64(1<<63-1) / int64(time.Millisecond)
+
 type Track struct {
+	Artwork    string `json:"artwork,omitempty"`
+	CoverPath  string `json:"-"`
+	DurationMS int64  `json:"durationMs,omitempty"`
+	EntryID    string `json:"entryId,omitempty"`
 	ID         string `json:"id"`
 	Title      string `json:"title"`
 	Source     string `json:"source"`
@@ -36,6 +44,11 @@ type Track struct {
 	Provider   string `json:"provider,omitempty"`
 	SourcePage string `json:"sourcePage,omitempty"`
 	License    string `json:"license,omitempty"`
+}
+
+type CatalogSearch struct {
+	Tracks           []Track
+	AudioUnavailable bool
 }
 
 // IsSearchCatalog identifies the optional sidecar fixed by the deployment.
@@ -79,17 +92,33 @@ func ListLocal(rootDir, folder string) ([]Track, error) {
 		}
 		title := strings.TrimSuffix(path.Base(name), path.Ext(name))
 		if imported, ok := metadata[name]; ok {
-			title = imported
+			title = imported.Title
 		}
 		if validTitle(title) {
-			tracks = append(tracks, newTrack(Local, name, title))
+			track := newTrack(Local, name, title)
+			track.DurationMS = metadata[name].DurationMS
+			readOnlineAttribution(root, &track)
+			for _, cover := range []string{path.Join(path.Dir(name), "cover.webp"), name + ".webp"} {
+				if info, err := root.Lstat(cover); err == nil && info.Mode().IsRegular() && info.Size() > 0 && info.Size() <= 128<<10 {
+					digest := sha256.Sum256([]byte(cover))
+					track.Artwork = "library:" + hex.EncodeToString(digest[:])
+					track.CoverPath = cover
+					break
+				}
+			}
+			tracks = append(tracks, track)
 		}
 		return nil
 	})
 	return tracks, err
 }
 
-func localMetadata(root *os.Root) map[string]string {
+type localDisplay struct {
+	Title      string
+	DurationMS int64
+}
+
+func localMetadata(root *os.Root) map[string]localDisplay {
 	file, err := root.Open(localManifest)
 	if err != nil {
 		return nil
@@ -97,60 +126,73 @@ func localMetadata(root *os.Root) map[string]string {
 	defer file.Close()
 	var manifest struct {
 		Items []struct {
-			Path   string `json:"path"`
-			Title  string `json:"title"`
-			Artist string `json:"artist"`
+			Path       string `json:"path"`
+			Title      string `json:"title"`
+			Artist     string `json:"artist"`
+			DurationMS int64  `json:"durationMs"`
 		} `json:"items"`
 	}
 	if err := json.NewDecoder(io.LimitReader(file, 4<<20)).Decode(&manifest); err != nil || len(manifest.Items) > maxCatalogEntries {
 		return nil
 	}
-	names := make(map[string]string, len(manifest.Items))
+	names := make(map[string]localDisplay, len(manifest.Items))
 	for _, entry := range manifest.Items {
 		name := strings.TrimSpace(entry.Title)
 		if artist := strings.TrimSpace(entry.Artist); artist != "" && name != "" {
 			name = artist + " — " + name
 		}
 		if validLocation(entry.Path) && validTitle(name) {
-			names[entry.Path] = name
+			var duration int64
+			if entry.DurationMS > 0 && entry.DurationMS <= MaxPositionMS {
+				duration = entry.DurationMS
+			}
+			names[entry.Path] = localDisplay{name, duration}
 		}
 	}
 	return names
 }
 
 func ListRemote(ctx context.Context, endpoint, query string) ([]Track, error) {
+	result, err := SearchRemote(ctx, endpoint, query)
+	return result.Tracks, err
+}
+
+func SearchRemote(ctx context.Context, endpoint, query string) (CatalogSearch, error) {
 	if endpoint == "" {
-		return nil, nil
+		return CatalogSearch{}, nil
 	}
 	catalog, err := parseCatalogURL(endpoint)
 	if err != nil {
-		return nil, err
+		return CatalogSearch{}, err
 	}
 	dynamic := IsSearchCatalog(endpoint)
 	if dynamic {
 		if query == "" {
-			return nil, nil
+			return CatalogSearch{}, nil
 		}
 		catalog.RawQuery = url.Values{"query": {query}}.Encode()
 	}
 	resp, err := openRemote(ctx, catalog, 4*time.Second)
 	if err != nil {
-		return nil, err
+		return CatalogSearch{}, err
 	}
 	defer resp.Body.Close()
 	var manifest struct {
 		Items []struct {
 			Path       string `json:"path"`
+			Artwork    string `json:"artwork"`
+			DurationMS int64  `json:"durationMs"`
 			Title      string `json:"title"`
 			SourcePage string `json:"sourcePage"`
 			License    string `json:"license"`
 		} `json:"items"`
+		AudioUnavailable bool `json:"audioUnavailable"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&manifest); err != nil {
-		return nil, err
+		return CatalogSearch{}, err
 	}
 	if len(manifest.Items) > maxCatalogEntries {
-		return nil, errors.New("music catalog is too large")
+		return CatalogSearch{}, errors.New("music catalog is too large")
 	}
 	tracks := make([]Track, 0, len(manifest.Items))
 	seen := make(map[string]bool)
@@ -161,16 +203,26 @@ func ListRemote(ctx context.Context, endpoint, query string) ([]Track, error) {
 		seen[entry.Path] = true
 		track := newTrack(Remote, entry.Path, entry.Title)
 		if dynamic {
-			if !commonsMediaPath(entry.Path) || !commonsSourcePage(entry.SourcePage) {
+			track.Provider = onlineProvider(entry.Path, entry.SourcePage)
+			if track.Provider == "" {
 				continue
 			}
-			track.Provider = "Wikimedia Commons"
 			track.SourcePage = entry.SourcePage
+			if validThumbnail(track.Provider, entry.Artwork) {
+				track.Artwork = "video:" + strings.Replace(strings.TrimSuffix(track.Location, ".opus"), "/", ":", 1)
+			}
+			if entry.DurationMS > 0 && entry.DurationMS <= MaxPositionMS {
+				track.DurationMS = entry.DurationMS
+			}
 			track.License = entry.License
 		}
 		tracks = append(tracks, track)
 	}
-	return tracks, nil
+	result := CatalogSearch{Tracks: tracks}
+	if dynamic {
+		result.AudioUnavailable = manifest.AudioUnavailable
+	}
+	return result, nil
 }
 
 func Open(ctx context.Context, rootDir, endpoint string, track Track) (io.ReadCloser, error) {
@@ -199,31 +251,37 @@ func Open(ctx context.Context, rootDir, endpoint string, track Track) (io.ReadCl
 			_ = file.Close()
 			return nil, errors.New("unsupported music file")
 		}
-		return audioReader{Reader: io.LimitReader(file, maxAudioBytes), Closer: file}, nil
+		return audioReader{Reader: &boundedAudio{ctx: ctx, reader: file, remaining: maxAudioBytes}, Closer: file}, nil
 	case Remote:
 		catalog, err := parseCatalogURL(endpoint)
 		if err != nil {
 			return nil, err
 		}
-		if IsSearchCatalog(endpoint) && !commonsMediaPath(track.Location) {
-			return nil, errors.New("unsupported Commons recording ID")
+		if IsSearchCatalog(endpoint) && !supportedOnlineMedia(track.Location) {
+			return nil, errors.New("unsupported online recording ID")
 		}
 		catalog.Path = path.Join(path.Dir(catalog.Path), track.Location)
 		catalog.RawPath = ""
-		streamTimeout := 25 * time.Minute
+		headerWindow := 30 * time.Second
 		if IsSearchCatalog(endpoint) {
-			streamTimeout += 90 * time.Second
+			// The private catalog can fetch and encode a recording before sending headers.
+			headerWindow = 8 * time.Minute
 		}
-		resp, err := openRemote(ctx, catalog, streamTimeout)
+		streamCtx, cancel := context.WithCancel(ctx)
+		startup := time.AfterFunc(headerWindow, cancel)
+		resp, err := openRemote(streamCtx, catalog, 0)
+		startup.Stop()
 		if err != nil {
+			cancel()
 			return nil, err
 		}
+		body := &remoteAudio{ReadCloser: resp.Body, cancel: cancel, idle: remoteReadIdle}
 		mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 		if (mediaType != "audio/ogg" && mediaType != "application/ogg" && mediaType != "audio/opus") || resp.ContentLength > maxAudioBytes {
-			_ = resp.Body.Close()
+			_ = body.Close()
 			return nil, errors.New("unsupported music media")
 		}
-		return audioReader{Reader: io.LimitReader(resp.Body, maxAudioBytes), Closer: resp.Body}, nil
+		return audioReader{Reader: &boundedAudio{ctx: streamCtx, reader: body, remaining: maxAudioBytes}, Closer: body}, nil
 	default:
 		return nil, errors.New("unknown music source")
 	}
@@ -363,4 +421,52 @@ func newTrack(source, location, title string) Track {
 type audioReader struct {
 	io.Reader
 	io.Closer
+}
+
+var errAudioLimit = errors.New("music media exceeds byte limit")
+
+type boundedAudio struct {
+	ctx       context.Context
+	reader    io.Reader
+	remaining int64
+}
+
+func (r *boundedAudio) Read(buffer []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	if len(buffer) == 0 {
+		return 0, nil
+	}
+	if r.remaining == 0 {
+		n, err := r.reader.Read(buffer[:1])
+		if n != 0 {
+			return 0, errAudioLimit
+		}
+		return 0, err
+	}
+	n, err := r.reader.Read(buffer[:min(int64(len(buffer)), r.remaining)])
+	r.remaining -= int64(n)
+	return n, err
+}
+
+type remoteAudio struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+	idle   time.Duration
+}
+
+func (r *remoteAudio) Read(buffer []byte) (int, error) {
+	// Pause the watchdog between reads because the SFU paces packets in real time.
+	timer := time.AfterFunc(r.idle, r.cancel)
+	n, err := r.ReadCloser.Read(buffer)
+	if !timer.Stop() {
+		return n, context.DeadlineExceeded
+	}
+	return n, err
+}
+
+func (r *remoteAudio) Close() error {
+	r.cancel()
+	return r.ReadCloser.Close()
 }

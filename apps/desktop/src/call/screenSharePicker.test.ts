@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { acquireScreenShareStream, isScreenShareCancelled } from "./screenSharePicker";
+import { acquireScreenShareStream, isScreenShareCancelled, watchScreenAudio } from "./screenSharePicker";
 import { isAvailable, listSources } from "./tauriScreenCapture";
 import { startScreenAudio } from "./screenAudio";
 
@@ -26,6 +26,18 @@ beforeEach(() => {
   vi.mocked(startScreenAudio).mockResolvedValue(isolatedTrack);
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it("reports a stopped screen audio track once, including a stop during startup", () => {
+  const live = Object.assign(new EventTarget(), { readyState: "live" }) as MediaStreamTrack;
+  const notify = vi.fn();
+  watchScreenAudio(live, notify);
+  live.dispatchEvent(new Event("ended"));
+  live.dispatchEvent(new Event("ended"));
+  expect(notify).toHaveBeenCalledOnce();
+  expect(notify.mock.calls[0][0]).toContain("без звука");
+  watchScreenAudio({ readyState: "ended" } as MediaStreamTrack, notify);
+  expect(notify).toHaveBeenCalledTimes(2);
+});
 
 it("replaces a consented monitor mix with a process-isolated track", async () => {
   const stream = media("monitor");

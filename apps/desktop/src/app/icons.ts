@@ -34,6 +34,14 @@ export type IconName =
   | "send"
   | "panel"
   | "music"
+  | "play"
+  | "pause"
+  | "track-next"
+  | "queue-track"
+  | "check"
+  | "rewind"
+  | "forward"
+  | "minus"
   | "assistant"
   | "chevron-down"
   | "reply"
@@ -55,6 +63,14 @@ export type IconName =
   | "minimize";
 
 const ICONS: Record<IconName, string> = {
+  "queue-track": '<path d="M3 5h16M3 10h10M3 15h6"/><path d="m15 13 6 4-6 4z"/>',
+  check: '<path d="m5 12 4 4L19 6"/>',
+  play: '<path d="m8 5 11 7-11 7z"/>',
+  pause: '<path d="M8 5v14m8-14v14" stroke-width="3"/>',
+  "track-next": '<path d="m5 5 10 7-10 7zM19 5v14"/>',
+  rewind: '<path d="M4 10a8 8 0 1 1 1 8M4 4v6h6"/>',
+  forward: '<path d="M20 10a8 8 0 1 0-1 8m1-14v6h-6"/>',
+  minus: '<path d="M5 12h14"/>',
   pip: '<rect x="3" y="4" width="18" height="16" rx="2"/><rect x="12" y="11" width="6" height="5" rx="1"/>',
   assistant: '<path d="m12 3 2.7 6.3L21 12l-6.3 2.7L12 21l-2.7-6.3L3 12l6.3-2.7Z"/><path d="m18.5 2 .8 1.7L21 4.5l-1.7.8-.8 1.7-.8-1.7-1.7-.8 1.7-.8Z"/>',
   send: '<path d="m3 4 18 8-18 8 3-8-3-8Z"/><path d="M6 12h15"/>',

@@ -3,7 +3,7 @@ import type { RealtimeClient, RealtimeEvent } from "../realtime/realtimeClient";
 import { buildAudioConstraints, buildVideoConstraints } from "./voiceSettings";
 import {
   acquireScreenShareStream,
-  releaseScreenShare, isScreenShareCancelled,
+  releaseScreenShare, isScreenShareCancelled, watchScreenAudio,
 } from "./screenSharePicker";
 import { wrapMicStream, type MicPipeline } from "./denoiser";
 import { wrapCameraTrack, type CameraPipeline } from "./videoEffects";
@@ -464,6 +464,17 @@ export class CallManager {
           /* ignore */
         }
         await this.renegotiate();
+        watchScreenAudio(audioTrack, (notice) => {
+          if (this.screenAudioTrack !== audioTrack) return;
+          this.screenAudioTrack = null;
+          this.localStream?.removeTrack(audioTrack);
+          const sender = this.pc?.getSenders().find((item) => item.track === audioTrack);
+          if (sender && this.pc) {
+            this.pc.removeTrack(sender);
+            void this.renegotiate();
+          }
+          this.notify?.(notice);
+        });
       }
       this.update({ screenSharing: true, cameraOn: false });
       if (audioNotice) this.notify?.(audioNotice);

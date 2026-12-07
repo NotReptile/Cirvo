@@ -9,7 +9,6 @@ import { requestRender as render } from "../runtime";
 import {
   checkServerReachable,
   getStoredServerUrl,
-  INSECURE_SERVER_WARNING,
   isInsecureServerUrl,
   isProductionShell,
   ServerCheckError,
@@ -40,7 +39,7 @@ export function renderSettingsServerTab(): string {
       <h3>${t("sv.title")}</h3>
       <small class="settings-hint">${production ? t("sv.hint") : t("sv.hint.dev")}</small>
       <div class="settings-server-url"><code>${escapeHtml(serverUrl)}</code></div>
-      ${production && isInsecureServerUrl(serverUrl) ? `<div class="settings-server-warning" role="status">${escapeHtml(INSECURE_SERVER_WARNING)}</div>` : ""}
+      ${production && isInsecureServerUrl(serverUrl) ? `<div class="settings-server-warning" role="status">${t("setup.insecure")}</div>` : ""}
       ${checkResult}
       ${
         production
