@@ -119,6 +119,12 @@ export function releaseScreenShare(video: MediaStreamTrack | null, audio: MediaS
   if (audio) void stopScreenAudio(audio);
 }
 
+export function watchScreenAudio(track: MediaStreamTrack, onLost: (notice: string) => void): void {
+  const ended = () => onLost("Демонстрация продолжается без звука. Выбери источник ещё раз, чтобы включить звук.");
+  if (track.readyState === "ended") ended();
+  else track.addEventListener("ended", ended, { once: true });
+}
+
 function presetToJpegQuality(height: number): number {
   if (height <= 540) return 50;
   if (height <= 720) return 60;

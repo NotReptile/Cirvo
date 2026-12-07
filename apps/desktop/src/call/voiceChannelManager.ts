@@ -9,7 +9,7 @@ import {
   type ScreenShareOptions,
 } from "./screenShareTuning";
 import { VideoStatsCollector, type VideoStatsSnapshot } from "./videoStats";
-import { acquireScreenShareStream, isScreenShareCancelled, releaseScreenShare } from "./screenSharePicker";
+import { acquireScreenShareStream, isScreenShareCancelled, releaseScreenShare, watchScreenAudio } from "./screenSharePicker";
 import { wrapMicStream, type MicPipeline } from "./denoiser";
 import { wrapCameraTrack, type CameraPipeline } from "./videoEffects";
 import { SfuSession } from "./sfuSession";
@@ -658,6 +658,14 @@ export class VoiceChannelManager {
       if (audioTrack) {
         this.localStream.addTrack(audioTrack);
         this.mediaAddTrack(audioTrack);
+        watchScreenAudio(audioTrack, (notice) => {
+          if (this.screenAudioTrack !== audioTrack) return;
+          this.screenAudioTrack = null;
+          this.localStream?.removeTrack(audioTrack);
+          this.mediaRemoveTrack(audioTrack);
+          this.broadcastState();
+          this.notify?.(notice);
+        });
       }
       this.update({ screenSharing: true, error: null });
       if (audioNotice) this.notify?.(audioNotice);

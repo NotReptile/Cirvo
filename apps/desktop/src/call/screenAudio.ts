@@ -14,6 +14,7 @@
 
 interface PcmPayload {
   session: string;
+  ended?: boolean;
   pcm: string;       // base64 f32 LE interleaved
   timestamp: number; // µs от старта capture
 }
@@ -161,7 +162,10 @@ export async function startScreenAudio(sourceId: string, expectedPid?: number | 
   const session = crypto.randomUUID();
   let feeder: ReturnType<typeof createPcmFeeder> | undefined;
   let unlisten: (() => void) | undefined;
+  let stopped = false;
   const stop = async (): Promise<void> => {
+    if (stopped) return;
+    stopped = true;
     feeder = undefined;
     unlisten?.();
     trackGen.stop();
@@ -171,9 +175,16 @@ export async function startScreenAudio(sourceId: string, expectedPid?: number | 
   try {
     unlisten = await tauri.listen("screen-audio:pcm", ({ payload }) => {
       const chunk = payload as PcmPayload;
-      if (chunk.session === session && feeder) feeder.push(decodePcmBase64(chunk.pcm), chunk.timestamp);
+      if (chunk.session !== session) return;
+      if (chunk.ended) {
+        void stop();
+        trackGen.dispatchEvent(new Event("ended"));
+      } else if (feeder) {
+        feeder.push(decodePcmBase64(chunk.pcm), chunk.timestamp);
+      }
     });
     const info = await tauri.invoke("screen_audio_start", { sourceId, expectedPid, session }) as AudioStartInfo;
+    if (stopped) throw new Error("Сеанс изолированного звука завершён");
     feeder = createPcmFeeder({
       sampleRate: info.sample_rate,
       channels: info.channels,

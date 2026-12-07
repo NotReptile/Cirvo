@@ -116,24 +116,34 @@
 .voice-fullscreen-exit {
   position: absolute;
   z-index: 1;
-  inset-inline: 16px;
+  inset-inline-end: max(16px, env(safe-area-inset-right));
   inset-block-end: max(16px, env(safe-area-inset-bottom));
-  width: max-content;
-  margin-inline: auto;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 44px;
-  max-width: calc(100% - 32px);
-  padding: 8px 12px;
+  width: 40px;
+  height: 40px;
+  display: grid;
+  place-items: center;
+  padding: 0;
   border: 1px solid #ffffff36;
   border-radius: 9px;
   color: #f4f6ff;
-  background: #171922;
+  background: #151722db;
   font-size: 13px;
   font-weight: 650;
   cursor: pointer;
 }
+.voice-fullscreen-dock,.voice-fullscreen-people {position:absolute;z-index:1;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:4px;padding:4px;border:1px solid #ffffff36;border-radius:12px;background:#151722eb;color:#f4f6ff;}
+.voice-fullscreen-dock {bottom:max(16px,env(safe-area-inset-bottom));}
+.voice-fullscreen-dock button {position:relative;display:grid;place-items:center;width:34px;height:32px;padding:0;background:transparent;color:inherit;border:0;border-radius:7px;}
+.voice-fullscreen-dock button:hover,.voice-fullscreen-dock button[aria-expanded=true] {background:#ffffff21;}
+.voice-fullscreen-dock button[aria-pressed=true] {color:#ff9797;}
+.voice-fullscreen-dock button:focus-visible {outline:2px solid #aebeff;}
+.voice-fullscreen-people {bottom:calc(max(16px,env(safe-area-inset-bottom)) + 52px);max-width:85%;overflow:auto;gap:12px;padding:8px 12px;}
+.voice-fullscreen-people > span {display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px;}
+.voice-fullscreen-people .avatar-pic {width:24px!important;height:24px!important;font-size:12px!important;}
+.voice-fullscreen-panel [hidden] {display:none;}
+.voice-fullscreen-panel button:is(:hover,:focus-visible)::before {content:attr(aria-label);position:absolute;bottom:calc(100% + 6px);white-space:nowrap;background:#13141bf7;color:white;padding:5px 8px;border-radius:6px;font-size:12px;pointer-events:none;}
+.voice-fullscreen-exit::before {right:0;}
+.voice-fullscreen.idle :is(.voice-fullscreen-people,.voice-fullscreen-dock) {visibility:hidden;}
 
 .voice-fullscreen-exit:hover { background: #2a2e3b; }
 .voice-fullscreen-exit:focus-visible { outline: 2px solid #aebeff; }

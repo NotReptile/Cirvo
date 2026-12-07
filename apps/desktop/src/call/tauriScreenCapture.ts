@@ -1,6 +1,6 @@
-// K.5/K.9: своя screen-share pipeline через Tauri commands. Запрос кадров
-// через `invoke("screen_capture_frame")`, JPEG (ArrayBuffer) → Blob → ImageBitmap
-// → VideoFrame → MediaStreamTrackGenerator → MediaStream. Браузер не видит
+// Запрос кадров через Tauri возвращает JPEG. WebCodecs декодирует его в
+// VideoFrame для MediaStreamTrackGenerator. При недоступном ImageDecoder
+// используем ImageBitmap. Браузер не видит
 // это как getDisplayMedia — баннер «сайт делает демонстрацию» не появляется
 // (K.9).
 //
@@ -87,26 +87,37 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65): Pr
 
   let stopped = false;
   let presenting = false;
+  let latest: ArrayBuffer | undefined;
   const startTs = performance.now();
+  let useImageDecoder = typeof ImageDecoder === "function";
 
-  // Показ кадра: JPEG → ImageBitmap → VideoFrame → трек. Идёт параллельно
-  // со следующим запросом кадра в Rust (конвейер): пока предыдущий кадр
-  // декодируется, уже готовится следующий. Если декодирование не успевает,
-  // лишние кадры отбрасываются (всегда показываем самый свежий), а не
-  // копятся в очереди и не раздувают задержку.
+  // WebCodecs декодирует JPEG непосредственно в VideoFrame. Пока декодер
+  // работает, следующий запрос IPC обновляет единственный ожидающий кадр.
   const present = async (jpeg: ArrayBuffer): Promise<void> => {
-    const bitmap = await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
-    if (stopped) {
-      bitmap.close();
-      return;
+    let decoded: VideoFrame | ImageBitmap | undefined;
+    if (useImageDecoder) {
+      let decoder: ImageDecoder | undefined;
+      try {
+        decoder = new ImageDecoder({ data: jpeg, type: "image/jpeg" });
+        decoded = (await decoder.decode()).image;
+      } catch {
+        useImageDecoder = false;
+      } finally {
+        decoder?.close();
+      }
     }
-    const timestamp = Math.round((performance.now() - startTs) * 1000); // µs
-    const vf = new VideoFrame(bitmap, { timestamp });
+    decoded ??= await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
     try {
-      await writer.write(vf);
+      if (stopped) return;
+      const timestamp = Math.round((performance.now() - startTs) * 1000);
+      const frame = new VideoFrame(decoded, { timestamp });
+      try {
+        await writer.write(frame);
+      } finally {
+        frame.close();
+      }
     } finally {
-      vf.close();
-      bitmap.close();
+      decoded.close();
     }
   };
 
@@ -116,8 +127,11 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65): Pr
     console.warn("[screen-capture] frame error", err);
     stopped = true;
     trackGen.stop();
+    if (active?.stream === stream) {
+      active = null;
+      void invoke("screen_capture_stop_all").catch(() => {});
+    }
     trackGen.dispatchEvent(new Event("ended"));
-    if (active?.stream === stream) active = null;
     await writer.close().catch(() => {});
   };
 
@@ -135,11 +149,22 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65): Pr
       }
       if (stopped) return;
       if (!(buf instanceof ArrayBuffer) || buf.byteLength === 0) continue;
-      if (presenting) continue; // декодер занят — этот кадр устарел
+      latest = buf;
+      if (presenting) continue;
       presenting = true;
-      void present(buf)
-        .catch((err) => { if (!stopped) void fail(err); })
-        .finally(() => { presenting = false; });
+      void (async () => {
+        try {
+          while (latest && !stopped) {
+            const next = latest;
+            latest = undefined;
+            await present(next);
+          }
+        } catch (err) {
+          if (!stopped) await fail(err);
+        } finally {
+          presenting = false;
+        }
+      })();
     }
   };
 

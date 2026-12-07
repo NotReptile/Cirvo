@@ -1,22 +1,9 @@
-// K.5/K.9: enumerate screen-источников (мониторы + окна) и захват кадров
-// через `xcap`. JS-сторона вызывает `screen_capture_frame` и собирает
-// MediaStream из возвращённых JPEG-байтов через MediaStreamTrackGenerator.
-// Это даёт собственный picker (K.5) и убирает браузерную плашку «сайт делает
-// демонстрацию вашего экрана» (K.9).
-//
-// Устройство (после оптимизации плавности):
-//  * Старт сессии запускает выделенный поток: он один раз находит источник
-//    (раньше `Monitor::all()` / `Window::all()` сканировались на КАЖДЫЙ кадр),
-//    захватывает, кодирует JPEG и кладёт последний кадр в слот с номером.
-//  * Поток выдерживает целевой FPS по дедлайну: время захвата и кодирования
-//    вычитается из паузы, а не прибавляется к ней (раньше фактический FPS был
-//    заметно ниже 15 и не зависел от выбранного пресета).
-//  * `screen_capture_frame` ждёт на Condvar следующий кадр (не отдаёт один и
-//    тот же кадр дважды) и возвращает сырые JPEG-байты бинарным ответом IPC:
-//    без base64 (+33% объёма) и без разбора JSON на стороне WebView.
-//  * Сессия живёт, пока есть чтение; после 5 с простоя поток выходит.
-//
-// Скорость зависит от размера экрана, кодирования JPEG и копирования через IPC.
+// xcap перечисляет источники для выбора окна или монитора. На Windows
+// захват и JPEG-кодирование работают параллельно на двух DIB-поверхностях.
+// Остальные платформы получают кадры через xcap.
+// WebView ждёт на Condvar следующий кадр по номеру и получает бинарный
+// ответ IPC для MediaStreamTrackGenerator. Через 5 с без чтения сессия
+// освобождает ресурсы захвата.
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
@@ -27,6 +14,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+#[cfg(target_os = "windows")]
+#[path = "screen_capture/win_frame.rs"]
+mod win_frame;
 
 #[derive(Serialize)]
 pub struct SourceInfo {
@@ -99,6 +90,7 @@ impl Source {
         }
     }
 
+    #[cfg(not(target_os = "windows"))]
     fn capture(&self) -> Result<ImageBuffer<Rgba<u8>, Vec<u8>>, String> {
         let img = match self {
             Source::Monitor(m) => m.capture_image(),
@@ -257,7 +249,11 @@ fn ensure_session(id: &str, quality: u8, fps: u32) -> Result<Arc<Session>, Strin
         // Разбудить читателя, чтобы он увидел `dead`.
         worker.shared.ready.notify_all();
         if let Ok(mut map) = sessions().lock() {
-            if map.get(&id_owned).map(|s| Arc::ptr_eq(s, &worker)).unwrap_or(false) {
+            if map
+                .get(&id_owned)
+                .map(|s| Arc::ptr_eq(s, &worker))
+                .unwrap_or(false)
+            {
                 map.remove(&id_owned);
             }
         }
@@ -267,57 +263,72 @@ fn ensure_session(id: &str, quality: u8, fps: u32) -> Result<Arc<Session>, Strin
 }
 
 fn capture_loop(id: &str, session: &Session) {
-    let mut source = match Source::resolve(id) {
-        Ok(s) => s,
-        Err(_) => return,
+    let Ok(source) = Source::resolve(id) else {
+        return;
     };
-    let mut seq: u64 = 0;
+    #[cfg(target_os = "windows")]
+    win_frame::stream(source, session);
+    #[cfg(not(target_os = "windows"))]
+    {
+        let mut source = source;
+        capture_at_requested_rate(session, |quality| match source.capture() {
+            Ok(img) => {
+                publish_frame(session, encode_jpeg_bytes(&img, quality));
+                Ok(())
+            }
+            Err(error) => {
+                source = Source::resolve(id)?;
+                Err(error)
+            }
+        });
+    }
+}
+
+fn publish_frame(session: &Session, jpeg: Vec<u8>) {
+    if jpeg.is_empty() {
+        return;
+    }
+    if let Ok(mut slot) = session.shared.frame.lock() {
+        let seq = slot.as_ref().map_or(1, |frame| frame.seq + 1);
+        *slot = Some(FrameSlot {
+            seq,
+            jpeg: Arc::new(jpeg),
+        });
+        session.shared.ready.notify_all();
+    }
+}
+
+fn capture_at_requested_rate(session: &Session, mut capture: impl FnMut(u8) -> Result<(), String>) {
     let mut failures = 0u32;
+    let mut next = Instant::now();
     while !session.stop.load(Ordering::Relaxed) {
         if let Ok(t) = session.last_read.lock() {
             if t.elapsed() > SESSION_IDLE_TIMEOUT {
                 break;
             }
         }
-        let started = Instant::now();
         let fps = session.fps.load(Ordering::Relaxed).clamp(1, 60);
         let quality = session.quality.load(Ordering::Relaxed);
-        match source.capture() {
-            Ok(img) => {
-                failures = 0;
-                let jpeg = encode_jpeg_bytes(&img, quality);
-                if !jpeg.is_empty() {
-                    seq += 1;
-                    if let Ok(mut slot) = session.shared.frame.lock() {
-                        *slot = Some(FrameSlot {
-                            seq,
-                            jpeg: Arc::new(jpeg),
-                        });
-                    }
-                    session.shared.ready.notify_all();
-                }
-            }
+        match capture(quality) {
+            Ok(()) => failures = 0,
             Err(_) => {
-                // Дескриптор мог устареть (смена режима экрана, окно пересоздано):
-                // пробуем найти источник заново, и только после нескольких
-                // неудач считаем, что он пропал.
                 failures += 1;
                 if failures > 5 {
                     break;
                 }
-                match Source::resolve(id) {
-                    Ok(s) => source = s,
-                    Err(_) => break,
-                }
                 std::thread::sleep(Duration::from_millis(50));
+                next = Instant::now();
                 continue;
             }
         }
         // Дедлайн-пейсинг: из паузы вычитаем время, потраченное на кадр.
         let interval = Duration::from_micros(1_000_000 / fps as u64);
-        let spent = started.elapsed();
-        if spent < interval {
-            std::thread::sleep(interval - spent);
+        next += interval;
+        let now = Instant::now();
+        if next > now {
+            std::thread::sleep(next - now);
+        } else if now - next >= interval {
+            next = now;
         }
     }
 }
@@ -338,10 +349,16 @@ pub fn screen_capture_stop_all() -> Result<(), String> {
 // Encode RGBA directly, with runtime SIMD dispatch on supported CPUs.
 fn encode_jpeg_bytes(img: &ImageBuffer<Rgba<u8>, Vec<u8>>, quality: u8) -> Vec<u8> {
     let (w, h) = (img.width(), img.height());
-    let (Ok(width), Ok(height)) = (u16::try_from(w), u16::try_from(h)) else { return Vec::new() };
-    let mut out = Vec::with_capacity((w as usize) * (h as usize) / 8);
+    let (Ok(width), Ok(height)) = (u16::try_from(w), u16::try_from(h)) else {
+        return Vec::new();
+    };
+    encode_pixels(img.as_raw(), width, height, ColorType::Rgba, quality)
+}
+
+fn encode_pixels(pixels: &[u8], width: u16, height: u16, color: ColorType, quality: u8) -> Vec<u8> {
+    let mut out = Vec::with_capacity(usize::from(width) * usize::from(height) / 8);
     if Encoder::new(&mut out, quality)
-        .encode(img.as_raw(), width, height, ColorType::Rgba)
+        .encode(pixels, width, height, color)
         .is_err()
     {
         return Vec::new();

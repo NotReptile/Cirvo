@@ -40,6 +40,7 @@ func NewModule(db *postgres.Pool) *Module {
 func (m *Module) RegisterRoutes(router routing.Router) {
 	router.Protected("GET /api/v1/music/config", m.handleConfig)
 	router.Protected("GET /api/v1/channels/{channelId}/music", m.handleSearch)
+	router.Protected("GET /api/v1/channels/{channelId}/music/covers/{key}", m.handleCover)
 	router.Protected("PUT /api/v1/channels/{channelId}/music", m.handlePlay)
 	router.Protected("PATCH /api/v1/channels/{channelId}/music", m.handleControl)
 	router.Protected("DELETE /api/v1/channels/{channelId}/music", m.handleStop)
@@ -92,6 +93,51 @@ func (m *Module) authorize(w http.ResponseWriter, r *http.Request) (uuid.UUID, u
 	return channelID, sessionID, cfg, true
 }
 
+func (m *Module) handleCover(w http.ResponseWriter, r *http.Request) {
+	_, _, cfg, ok := m.authorize(w, r)
+	if !ok {
+		return
+	}
+	key := r.PathValue("key")
+	if video, ok := strings.CutPrefix(key, "video:"); ok {
+		data, err := musicbot.ReadVideoCover(r.Context(), cfg.MusicCatalogURL, video)
+		if err != nil {
+			missing(w, r)
+			return
+		}
+		writeCover(w, data)
+		return
+	}
+	if len(key) != 64 {
+		missing(w, r)
+		return
+	}
+	tracks, err := m.catalog(r.Context(), cfg)
+	if err != nil {
+		unavailable(w, r)
+		return
+	}
+	for _, track := range tracks {
+		if track.Source != musicbot.Local || track.Artwork != "library:"+key {
+			continue
+		}
+		data, err := musicbot.ReadCover(m.localDir, track.CoverPath)
+		if err != nil {
+			break
+		}
+		writeCover(w, data)
+		return
+	}
+	missing(w, r)
+}
+
+func writeCover(w http.ResponseWriter, data []byte) {
+	w.Header().Set("Content-Type", "image/webp")
+	w.Header().Set("Cache-Control", "private, max-age=300")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	_, _ = w.Write(data)
+}
+
 func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 	channelID, _, cfg, ok := m.authorize(w, r)
 	if !ok {
@@ -112,23 +158,23 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		online, err := m.searchOnline(r.Context(), cfg.MusicCatalogURL, query)
-		onlineUnavailable = err != nil
-		if len(online) > 0 {
+		onlineUnavailable = err != nil || online.AudioUnavailable
+		if len(online.Tracks) > 0 {
 			// The catalog cache may be shared by concurrent requests.
-			tracks = append(append([]musicbot.Track(nil), tracks...), online...)
+			tracks = append(append([]musicbot.Track(nil), tracks...), online.Tracks...)
 		}
 	}
 	type currentTrack struct {
 		musicbot.Track
-		Position int        `json:"positionMs"`
+		Position int64      `json:"positionMs"`
 		Started  *time.Time `json:"startedAt,omitempty"`
 		State    string     `json:"state"`
 	}
 	var current currentTrack
-	err := m.db.QueryRow(r.Context(), `select track_id, title, source, position_ms, active_since,
+	err := m.db.QueryRow(r.Context(), `select track_id, title, source, artwork, duration_ms, request_id::text, position_ms, active_since,
 		case when paused then 'paused' when active_since is null then 'loading' else 'playing' end
 		from voice_music_playback where channel_id = $1`, channelID).
-		Scan(&current.ID, &current.Title, &current.Source, &current.Position, &current.Started, &current.State)
+		Scan(&current.ID, &current.Title, &current.Source, &current.Artwork, &current.DurationMS, &current.EntryID, &current.Position, &current.Started, &current.State)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		unavailable(w, r)
 		return
@@ -141,7 +187,7 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}{Items: musicbot.Search(tracks, query, 40), Queue: make([]musicbot.Track, 0), OnlineUnavailable: onlineUnavailable}
 	if err == nil {
 		result.Playing = &current
-		rows, err := m.db.Query(r.Context(), `select track_id, title, source from voice_music_queue
+		rows, err := m.db.Query(r.Context(), `select track_id, title, source, artwork, duration_ms, request_id::text from voice_music_queue
 			where channel_id = $1 order by sequence`, channelID)
 		if err != nil {
 			unavailable(w, r)
@@ -150,7 +196,7 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 		defer rows.Close()
 		for rows.Next() {
 			var track musicbot.Track
-			if err := rows.Scan(&track.ID, &track.Title, &track.Source); err != nil {
+			if err := rows.Scan(&track.ID, &track.Title, &track.Source, &track.Artwork, &track.DurationMS, &track.EntryID); err != nil {
 				unavailable(w, r)
 				return
 			}
@@ -190,11 +236,11 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	online, err := m.searchOnline(r.Context(), cfg.MusicCatalogURL, strings.ToLower(strings.TrimSpace(req.Query)))
-	if err != nil {
+	if err != nil || online.AudioUnavailable {
 		unavailable(w, r)
 		return
 	}
-	for _, track := range online {
+	for _, track := range online.Tracks {
 		if track.ID == req.ID {
 			m.queueTrack(w, r, channelID, sessionID, cfg, track)
 			return
@@ -203,16 +249,16 @@ func (m *Module) handlePlay(w http.ResponseWriter, r *http.Request) {
 	missing(w, r)
 }
 
-func (m *Module) searchOnline(ctx context.Context, endpoint, query string) ([]musicbot.Track, error) {
+func (m *Module) searchOnline(ctx context.Context, endpoint, query string) (musicbot.CatalogSearch, error) {
 	if !musicbot.IsSearchCatalog(endpoint) || len([]rune(query)) < 2 {
-		return nil, nil
+		return musicbot.CatalogSearch{}, nil
 	}
 	select {
 	case m.remoteSlots <- struct{}{}:
 		defer func() { <-m.remoteSlots }()
-		return musicbot.ListRemote(ctx, endpoint, query)
+		return musicbot.SearchRemote(ctx, endpoint, query)
 	default:
-		return nil, errors.New("online music search is busy")
+		return musicbot.CatalogSearch{}, errors.New("online music search is busy")
 	}
 }
 
@@ -262,9 +308,9 @@ func (m *Module) queueTrack(w http.ResponseWriter, r *http.Request, channelID, s
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		_, err = tx.Exec(ctx, `insert into voice_music_playback
-		(channel_id, request_id, requester_session_id, track_id, title, source, location)
-		values ($1, $2, $3, $4, $5, $6, $7)`,
-			channelID, uuid.New(), sessionID, track.ID, track.Title, track.Source, track.Location)
+		(channel_id, request_id, requester_session_id, track_id, title, source, location, artwork, duration_ms)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			channelID, uuid.New(), sessionID, track.ID, track.Title, track.Source, track.Location, track.Artwork, track.DurationMS)
 	case err == nil:
 		var count int
 		if err := tx.QueryRow(ctx, `select count(*) from voice_music_queue where channel_id = $1`, channelID).Scan(&count); err != nil {
@@ -276,9 +322,9 @@ func (m *Module) queueTrack(w http.ResponseWriter, r *http.Request, channelID, s
 			return
 		}
 		_, err = tx.Exec(ctx, `insert into voice_music_queue
-			(channel_id, request_id, requester_session_id, track_id, title, source, location)
-			values ($1, $2, $3, $4, $5, $6, $7)`,
-			channelID, uuid.New(), sessionID, track.ID, track.Title, track.Source, track.Location)
+			(channel_id, request_id, requester_session_id, track_id, title, source, location, artwork, duration_ms)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+			channelID, uuid.New(), sessionID, track.ID, track.Title, track.Source, track.Location, track.Artwork, track.DurationMS)
 	}
 	if err != nil {
 		unavailable(w, r)
@@ -297,8 +343,9 @@ func (m *Module) handleControl(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Action   string `json:"action"`
-		Position *int   `json:"positionMs,omitempty"`
+		Action   string    `json:"action"`
+		EntryID  uuid.UUID `json:"entryId,omitempty"`
+		Position *int64    `json:"positionMs,omitempty"`
 	}
 	if err := sharedhttp.ReadJSON(w, r, &req); err != nil {
 		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid music control")
@@ -307,10 +354,35 @@ func (m *Module) handleControl(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var err error
 	switch req.Action {
+	case "remove":
+		if req.EntryID == uuid.Nil {
+			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "missing queue entry")
+			return
+		}
+		_, err = m.db.Exec(ctx, `delete from voice_music_queue where channel_id=$1 and request_id=$2`, channelID, req.EntryID)
+	case "remove_current", "play_now":
+		if req.EntryID == uuid.Nil {
+			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "missing playback entry")
+			return
+		}
+		tx, beginErr := m.db.Begin(ctx)
+		if beginErr != nil {
+			unavailable(w, r)
+			return
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		if req.Action == "play_now" {
+			err = musicbot.PlayQueued(ctx, tx, channelID, req.EntryID)
+		} else {
+			err = musicbot.Advance(ctx, tx, channelID, req.EntryID)
+		}
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
 	case "pause":
 		_, err = m.db.Exec(ctx, `update voice_music_playback
 			set paused = true, request_id = $2,
-				position_ms = voice_music_position(position_ms, active_since, clock_timestamp()),
+				position_ms = coalesce(checkpoint_ms, voice_music_position(position_ms, active_since, clock_timestamp())),
 				active_since = null, checkpoint_ms = null
 			where channel_id = $1 and not paused`, channelID, uuid.New())
 	case "resume":
@@ -318,7 +390,7 @@ func (m *Module) handleControl(w http.ResponseWriter, r *http.Request) {
 			set paused = false, requested_at = now()
 			where channel_id = $1 and paused`, channelID)
 	case "seek":
-		if req.Position == nil || *req.Position < 0 || *req.Position > 1500000 {
+		if req.Position == nil || *req.Position < 0 || *req.Position > musicbot.MaxPositionMS {
 			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid music position")
 			return
 		}

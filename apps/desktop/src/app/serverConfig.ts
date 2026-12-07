@@ -1,4 +1,5 @@
 import { FetchTimeoutError, fetchWithTimeout } from "../network/fetchWithTimeout";
+import { t } from "./i18n";
 
 const STORAGE_KEY = "cirvo:server-url";
 
@@ -69,9 +70,6 @@ export function isProductionShell(): boolean {
   return !import.meta.env.DEV;
 }
 
-export const INSECURE_SERVER_WARNING =
-  "Соединение не защищено (http): пароль и сообщения передаются открытым текстом. Используй адрес с https, если сервер его поддерживает.";
-
 // HTTP без TLS: пароль и сообщения идут открытым текстом. Локальный адрес
 // (localhost, loopback) безопасен по определению и предупреждения не требует.
 export function isInsecureServerUrl(raw: string): boolean {
@@ -110,7 +108,7 @@ export async function checkServerReachable(
   try {
     new URL(base);
   } catch {
-    throw new ServerCheckError("invalid-url", "Адрес указан неверно. Пример: chat.example.com");
+    throw new ServerCheckError("invalid-url", t("setup.invalid"));
   }
 
   let response: Response;
@@ -119,16 +117,16 @@ export async function checkServerReachable(
   } catch (err) {
     if (signal?.aborted) throw err;
     if (err instanceof FetchTimeoutError) {
-      throw new ServerCheckError("timeout", `Сервер не ответил за ${Math.round(timeoutMs / 1000)} с`);
+      throw new ServerCheckError("timeout", t("setup.timeout", { n: Math.round(timeoutMs / 1000) }));
     }
     throw new ServerCheckError(
       "network",
-      "Нет связи с сервером. Проверь адрес, интернет, сертификат сервера и настройки CORS"
+      t("setup.network")
     );
   }
 
   if (!response.ok) {
-    throw new ServerCheckError("http", `Сервер ответил кодом ${response.status}`, response.status);
+    throw new ServerCheckError("http", t("setup.http", { n: response.status }), response.status);
   }
 
   let payload: unknown = null;
@@ -136,12 +134,12 @@ export async function checkServerReachable(
     payload = await readJsonWithin(response, timeoutMs);
   } catch (err) {
     if (err instanceof FetchTimeoutError) {
-      throw new ServerCheckError("timeout", `Сервер не ответил за ${Math.round(timeoutMs / 1000)} с`);
+      throw new ServerCheckError("timeout", t("setup.timeout", { n: Math.round(timeoutMs / 1000) }));
     }
     /* тело не JSON */
   }
   if (!isReadyPayload(payload)) {
-    throw new ServerCheckError("not-cirvo", "Это не сервер Cirvo: ответ на /readyz не распознан");
+    throw new ServerCheckError("not-cirvo", t("setup.notCirvo"));
   }
 }
 

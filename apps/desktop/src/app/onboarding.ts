@@ -1,5 +1,4 @@
 import {
-  INSECURE_SERVER_WARNING,
   ServerCheckError,
   checkServerReachable,
   isInsecureServerUrl,
@@ -7,11 +6,14 @@ import {
   setStoredServerUrl
 } from "./serverConfig";
 import { CIRVO_MARK, CIRVO_TAGLINE } from "./brand";
+import { bindSetupLanguage, setupLanguagePicker, setupText } from "./setupLanguage";
+import { t } from "./i18n";
 
 export function renderOnboarding(container: HTMLElement, onDone: (url: string) => void): void {
   container.innerHTML = `
     <div class="onboarding-screen">
       <div class="onboarding-card">
+        ${setupLanguagePicker()}
         <div class="brand-lockup">
           ${CIRVO_MARK}
           <div class="brand-text">
@@ -19,19 +21,19 @@ export function renderOnboarding(container: HTMLElement, onDone: (url: string) =
             <div class="brand-tagline">${CIRVO_TAGLINE}</div>
           </div>
         </div>
-        <h1>Подключение к серверу</h1>
+        <h1>${setupText("title")}</h1>
         <p class="onboarding-hint">
-          Введи адрес своего Cirvo-сервера. Если своего нет, спроси его у администратора сообщества.
+          ${setupText("hint")}
         </p>
         <form id="onboarding-form" class="onboarding-form" autocomplete="off">
-          <label for="onboarding-url">Адрес сервера</label>
-          <input id="onboarding-url" name="url" placeholder="chat.example.com или 203.0.113.10" spellcheck="false" required />
+          <label for="onboarding-url">${setupText("address")}</label>
+          <input id="onboarding-url" name="url" placeholder="chat.example.com" spellcheck="false" required />
           <div class="onboarding-warning" id="onboarding-warning" role="status" hidden></div>
           <div class="onboarding-error" id="onboarding-error" role="alert" aria-live="polite" hidden></div>
-          <button type="submit" class="primary" id="onboarding-submit">Подключиться</button>
+          <button type="submit" class="primary" id="onboarding-submit">${t("setup.connect")}</button>
         </form>
         <div class="onboarding-footer">
-          <span>Адрес сохранится локально. Сменить его можно в настройках (раздел «Сервер») или на экране входа.</span>
+          ${setupText("footer")}
         </div>
       </div>
     </div>
@@ -46,11 +48,17 @@ export function renderOnboarding(container: HTMLElement, onDone: (url: string) =
   input.focus();
 
   // Предупреждение о http показывается сразу, пока адрес набирается.
-  input.addEventListener("input", () => {
+  const updateWarning = () => {
     const raw = input.value.trim();
     const insecure = raw !== "" && isInsecureServerUrl(raw);
-    warningEl.textContent = insecure ? INSECURE_SERVER_WARNING : "";
+    warningEl.textContent = insecure ? t("setup.insecure") : "";
     warningEl.hidden = !insecure;
+  };
+  input.addEventListener("input", updateWarning);
+  bindSetupLanguage(container, () => {
+    updateWarning();
+    errorEl.hidden = true;
+    submit.textContent = t(submit.disabled ? "setup.checking" : "setup.connect");
   });
 
   form.addEventListener("submit", async (event) => {
@@ -60,7 +68,7 @@ export function renderOnboarding(container: HTMLElement, onDone: (url: string) =
     const url = normalizeServerUrl(raw);
     errorEl.hidden = true;
     submit.disabled = true;
-    submit.textContent = "Проверка…";
+    submit.textContent = t("setup.checking");
     try {
       await checkServerReachable(url);
       setStoredServerUrl(url);
@@ -68,10 +76,10 @@ export function renderOnboarding(container: HTMLElement, onDone: (url: string) =
     } catch (err) {
       errorEl.textContent = err instanceof ServerCheckError
         ? err.message
-        : "Не удалось подключиться к серверу. Проверь адрес и попробуй ещё раз.";
+        : t("setup.error");
       errorEl.hidden = false;
       submit.disabled = false;
-      submit.textContent = "Подключиться";
+      submit.textContent = t("setup.connect");
     }
   });
 }

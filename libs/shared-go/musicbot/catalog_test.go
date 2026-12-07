@@ -2,10 +2,16 @@ package musicbot
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestSearchPrioritizesLocalAndToleratesTransposedLetters(t *testing.T) {
@@ -16,6 +22,44 @@ func TestSearchPrioritizesLocalAndToleratesTransposedLetters(t *testing.T) {
 	got := Search([]Track{remoteDuplicate, remoteLive, unrelated, local}, "Nrothbound monring lights", 10)
 	if !reflect.DeepEqual(got, []Track{local, remoteLive}) {
 		t.Fatalf("got %#v, want the local copy followed by the remote live version", got)
+	}
+}
+
+func TestBoundedAudioReportsOverflow(t *testing.T) {
+	for _, data := range []string{"opus", "opus-extra"} {
+		r := &boundedAudio{ctx: context.Background(), reader: strings.NewReader(data), remaining: 4}
+		body, err := io.ReadAll(r)
+		if string(body) != "opus" || (data == "opus" && err != nil) || (data != "opus" && !errors.Is(err, errAudioLimit)) {
+			t.Errorf("input %q: body = %q, err = %v", data, body, err)
+		}
+	}
+}
+
+func TestRemoteAudioWatchdogRunsOnlyWhileReading(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const idle = 30 * time.Millisecond
+	reader := &remoteAudio{ReadCloser: resp.Body, cancel: cancel, idle: idle}
+	defer reader.Close()
+	time.Sleep(2 * idle)
+	if ctx.Err() != nil {
+		t.Fatal("playback pacing triggered the remote watchdog")
+	}
+	if _, err := reader.Read(make([]byte, 1)); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("stalled read error = %v", err)
 	}
 }
 

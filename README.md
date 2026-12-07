@@ -14,6 +14,10 @@ Cirvo is in early development. See the [changelog](CHANGELOG.md#changelog) for r
 
 ![Cirvo chat over a mountain lake in the Prism theme](docs/images/prism-chat.png)
 
+![A shared screen above two cameras, with the floating music player and its queue](docs/images/voice-studio.webp)
+
+The listening room shows the same queue to everyone. Select a queued track and press **Play now** to hear it immediately. The other tracks keep their places.
+
 The demo workspace uses Prism with a custom background, 25% panel opacity and no blur. New installations start with Eclipse.
 
 <details>
@@ -32,7 +36,7 @@ The demo workspace uses Prism with a custom background, 25% panel opacity and no
 - **Server administration.** Channel access, roles, expiring invitations, an audit log, attachment limits, storage quotas and administrator-created accounts with temporary passwords.
 - **Windows desktop.** Profiles, presence, keyboard shortcuts and signed application updates provided by the server operator.
 
-Version 0.4.1 adds themes with local image and video backgrounds, profile presets, paste-to-attach in chat and direct messages, and code blocks you can fold, copy or save. It also adds two optional bots. The text assistant replies to `@assistant:` in text channels, and the music bot plays a shared queue from a library configured by the server owner. See the [Windows client guide](docs/runbooks/windows-client.md) and [bot setup](docs/runbooks/single-node.md#боты).
+You can use an image or video as your background, customize your profile, paste attachments into chat, and fold, copy or save code blocks. The owner can enable two bots. Mention `@assistant:` in a text channel to ask the assistant a question. In a voice channel, open **Music** to search the library and any online catalogs enabled by the owner. See the [Windows client guide](docs/runbooks/windows-client.md) and [bot setup](docs/runbooks/single-node.md#боты).
 
 ## Privacy and hosting
 
@@ -177,6 +181,10 @@ Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 
 ![Чат Cirvo на фоне горного озера в теме «Призма»](docs/images/prism-chat.png)
 
+![Демонстрация экрана, две камеры и плавающий плеер с очередью в голосовом канале](docs/images/voice-studio.webp)
+
+У всех в голосовом канале общая очередь. Чтобы сразу послушать выбранный трек, нажмите **Воспроизвести сейчас** на его карточке. Остальные треки сохранят свои места.
+
 В демонстрационном пространстве выбрана «Призма» с личным фоном. Непрозрачность панелей — 25%, размытие — 0 пикселей. При первом запуске выбрана тема «Затмение».
 
 <details>
@@ -195,7 +203,7 @@ Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 - **Управление сервером.** Роли и права доступа к каналам, приглашения со сроком действия, журнал аудита, ограничения на вложения и хранилище, создание учётных записей с временным паролем.
 - **Клиент Windows.** Профили, статусы, горячие клавиши и подписанные обновления, которые размещает оператор сервера.
 
-В версии 0.4.1 появились темы с локальными изображениями и видео для фона, наборы оформления профиля, вставка вложений из буфера обмена и блоки кода со сворачиванием, копированием и скачиванием. Владелец может включить двух ботов. Ассистент отвечает на `@assistant:` в текстовом канале. Музыкальный бот играет общую очередь из настроенной медиатеки. Подробнее об этом в [руководстве по клиенту Windows](docs/runbooks/windows-client.md) и [настройке ботов](docs/runbooks/single-node.md#боты).
+Можно поставить изображение или видео на фон, настроить профиль, вставить вложение из буфера обмена и свернуть, скопировать или скачать блок кода. Владелец может включить двух ботов. Для вопроса ассистенту напишите `@assistant:` в текстовом канале. Для поиска по медиатеке и подключённым внешним каталогам откройте **Музыку** в голосовом канале. Подробнее в [руководстве по клиенту Windows](docs/runbooks/windows-client.md) и [настройке ботов](docs/runbooks/single-node.md#боты).
 
 ## Хранение данных и приватность
 

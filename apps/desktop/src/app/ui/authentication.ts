@@ -3,6 +3,8 @@ import { CIRVO_MARK, CIRVO_TAGLINE } from "../brand";
 import { confirmDialog } from "../dialogs";
 import { bindEvent } from "../dom";
 import { describeError } from "../errors";
+import { t } from "../i18n";
+import { bindSetupLanguage, setupLanguagePicker, setupText } from "../setupLanguage";
 import {
   clearStoredServerUrl,
   getStoredServerUrl,
@@ -18,9 +20,10 @@ import { polishNativeControls } from "./shell";
 // экрана «Сервер недоступен» и вкладки настроек «Сервер».
 export async function switchServer(): Promise<void> {
   const ok = await confirmDialog({
-    title: "Сменить сервер",
-    body: "Отключиться от текущего сервера и ввести новый адрес? Локальные токены будут удалены.",
-    confirmLabel: "Сменить",
+    title: t("setup.switchTitle"),
+    body: t("setup.switchHint"),
+    confirmLabel: t("setup.switch"),
+    cancelLabel: t("common.cancel"),
     danger: true,
   });
   if (!ok) return;
@@ -58,26 +61,26 @@ export function renderForcedPasswordChange(): void {
   uiContext.rootEl.innerHTML = `
     <div class="auth-screen">
       <div class="auth-card">
-        <h1>Смена пароля</h1>
+        <h1>${t("setup.changePassword")}</h1>
         <p class="onboarding-hint">
-          Администратор выдал тебе временный пароль. Задай свой, чтобы продолжить.
+          ${t("setup.tempHint")}
         </p>
         <form id="forced-password-form" class="auth-form">
-          <label>Временный пароль
+          <label>${t("setup.temporary")}
             <input name="current" type="password" autocomplete="current-password" required />
           </label>
-          <label>Новый пароль
+          <label>${t("setup.newPassword")}
             <input name="next" type="password" autocomplete="new-password" required minlength="8" />
           </label>
-          <label>Повтори новый пароль
+          <label>${t("setup.repeat")}
             <input name="repeat" type="password" autocomplete="new-password" required minlength="8" />
           </label>
           <div class="auth-error" id="forced-password-error" role="alert" aria-live="polite" hidden></div>
-          <button type="submit" class="primary" id="forced-password-submit">Сохранить пароль</button>
+          <button type="submit" class="primary" id="forced-password-submit">${t("setup.savePassword")}</button>
         </form>
         <div class="auth-server-strip">
-          <span>Вход выполнен как <code>${escapeHtml(username)}</code></span>
-          <button type="button" class="ghost" id="forced-password-logout">Выйти</button>
+          <span>${t("setup.signedIn")} <code>${escapeHtml(username)}</code></span>
+          <button type="button" class="ghost" id="forced-password-logout">${t("setup.logout")}</button>
         </div>
       </div>
     </div>
@@ -121,10 +124,10 @@ export function renderForcedPasswordChange(): void {
             submit.disabled = false;
           };
           if (next.length < 8)
-            return fail("Новый пароль должен быть не короче 8 знаков");
-          if (next !== repeat) return fail("Пароли не совпадают");
+            return fail(t("setup.short"));
+          if (next !== repeat) return fail(t("setup.mismatch"));
           if (next === current)
-            return fail("Новый пароль должен отличаться от временного");
+            return fail(t("setup.same"));
           errorEl.hidden = true;
           submit.disabled = true;
           try {
@@ -153,7 +156,7 @@ export function describeForcedPasswordError(err: unknown): string {
     api.status === 403 &&
     api.code === "authorization_denied"
   ) {
-    return "Временный пароль введён неверно";
+    return t("setup.incorrect");
   }
   return describeError(err);
 }
@@ -164,15 +167,14 @@ export function renderConnectionLost(): void {
   uiContext.rootEl.innerHTML = `
     <div class="auth-screen">
       <div class="auth-card">
-        <h1>Сервер недоступен</h1>
+        <h1>${t("setup.offline")}</h1>
         <p class="onboarding-hint">
-          Не удалось связаться с сервером${serverUrl ? ` <code>${escapeHtml(serverUrl)}</code>` : ""}.
-          Ты не вышел из аккаунта: как только связь вернётся, нажми «Повторить».
+          ${serverUrl ? `<code>${escapeHtml(serverUrl)}</code> · ` : ""}${t("setup.offlineHint")}
         </p>
         <div class="auth-error" role="alert">${escapeHtml(uiContext.state.bootError ?? "")}</div>
         <div class="connection-lost-actions">
-          <button type="button" class="primary" id="connection-retry">Повторить</button>
-          ${isProductionShell() ? `<button type="button" class="ghost" id="connection-switch">Сменить сервер</button>` : ""}
+          <button type="button" class="primary" id="connection-retry">${t("common.retry")}</button>
+          ${isProductionShell() ? `<button type="button" class="ghost" id="connection-switch">${t("setup.switchTitle")}</button>` : ""}
         </div>
       </div>
     </div>
@@ -204,6 +206,7 @@ export function renderAuth(): void {
   uiContext.rootEl.innerHTML = `
     <div class="auth-screen">
       <div class="auth-card">
+        ${setupLanguagePicker()}
         <div class="brand-lockup">
           ${CIRVO_MARK}
           <div class="brand-text">
@@ -212,37 +215,37 @@ export function renderAuth(): void {
           </div>
         </div>
         <p class="onboarding-hint auth-closed-note" hidden>
-          Регистрация на этом сервере закрыта. Попроси администратора создать для тебя аккаунт.
+          ${setupText("closed")}
         </p>
         <div class="auth-tabs">
-          <button type="button" data-tab="login" class="auth-tab active" aria-pressed="true">Войти</button>
-          <button type="button" data-tab="register" class="auth-tab" aria-pressed="false">Регистрация</button>
+          <button type="button" data-tab="login" class="auth-tab active" aria-pressed="true">${setupText("login")}</button>
+          <button type="button" data-tab="register" class="auth-tab" aria-pressed="false">${setupText("register")}</button>
         </div>
         <form id="auth-form" class="auth-form" data-mode="login">
-          <label data-only="login">Логин или email
+          <label data-only="login">${setupText("identity")}
             <input name="login" autocomplete="username" />
           </label>
           <label data-only="register">Email
             <input name="email" type="email" autocomplete="email" />
           </label>
-          <label data-only="register">Имя пользователя
-            <input name="username" minlength="3" maxlength="32" data-tooltip="строчные a-z, 0-9, нижнее подчёркивание; 3-32 символа" placeholder="username" />
+          <label data-only="register">${setupText("username")}
+            <input name="username" minlength="3" maxlength="32" data-tooltip="${t("setup.usernameHint")}" placeholder="username" />
           </label>
-          <label data-only="register">Отображаемое имя
+          <label data-only="register">${setupText("name")}
             <input name="displayName" />
           </label>
-          <label>Пароль
+          <label>${setupText("password")}
             <input name="password" type="password" autocomplete="current-password" required minlength="8" />
           </label>
           <div class="auth-error" role="alert"${uiContext.state.authError ? "" : " hidden"}>${escapeHtml(uiContext.state.authError ?? "")}</div>
-          <button type="submit" class="primary">Продолжить</button>
+          <button type="submit" class="primary">${setupText("next")}</button>
         </form>
         ${
           isProductionShell() && getStoredServerUrl()
             ? `
           <div class="auth-server-strip">
-            <span>Сервер: <code>${escapeHtml(getStoredServerUrl() ?? "")}</code></span>
-            <button type="button" class="ghost auth-switch-server">Сменить</button>
+            <span>${setupText("server")} <code>${escapeHtml(getStoredServerUrl() ?? "")}</code></span>
+            <button type="button" class="ghost auth-switch-server">${setupText("switch")}</button>
           </div>
         `
             : ""
@@ -276,6 +279,11 @@ export function renderAuth(): void {
   };
   updateAuthVisibility(form, "login");
   updateRegistrationAvailability(form);
+  bindSetupLanguage(uiContext.rootEl, () => {
+    showError(null);
+    const username = form.querySelector<HTMLInputElement>("[name=username]");
+    if (username) username.dataset.tooltip = t("setup.usernameHint");
+  });
   tabs.forEach((tab) => {
     bindEvent(
       tab,
@@ -310,7 +318,7 @@ export function renderAuth(): void {
             .toLowerCase();
           const username = rawUsername.replace(/[^a-z0-9_]/g, "_");
           if (!/^[a-z0-9_]{3,32}$/.test(username)) {
-            showError("Имя пользователя: 3–32 символа, только a–z, 0–9, _");
+            showError(t("setup.usernameHint"));
             return;
           }
           await uiContext.httpClient.register({

@@ -153,21 +153,26 @@ test("the CSS fullscreen fallback covers the app and wakes its only control on i
     return { opacity: Number(style.opacity), transition: Number.parseFloat(style.transitionDuration) };
   });
   await expect(view).toBeVisible();
-  await expect(view.getByRole("button")).toHaveCount(1);
+  const people = view.getByRole("button", {name: "Список участников"});
+  await people.click();
+  await expect(view.getByRole("listitem")).toHaveCount(2);
+  await view.getByRole("button", {name: "Скрыть участников"}).hover();
+  await page.screenshot({ path: testInfo.outputPath("fullscreen-people.png") });
+  await view.getByRole("button", {name: "Скрыть участников"}).click();
   const cover = await view.evaluate(dialog => {
     const bounds = dialog.getBoundingClientRect();
     const covers = [[1, 1], [innerWidth - 2, 1], [1, innerHeight - 2], [innerWidth - 2, innerHeight - 2]]
       .every(([x, y]) => dialog.contains(document.elementFromPoint(x, y)));
-    const button = dialog.querySelector("button")!.getBoundingClientRect();
+    const button = dialog.querySelector("[data-voice-fs-exit]")!.getBoundingClientRect();
     return {
       bounds: [bounds.x, bounds.y, bounds.width, bounds.height],
       clear: getComputedStyle(dialog).backgroundColor === "rgb(0, 0, 0)",
       covers,
-      exitOffset: [Math.round((button.left + button.right - innerWidth) / 2), innerHeight - button.bottom],
+      exitOffset: [innerWidth - button.right, innerHeight - button.bottom],
       native: document.fullscreenElement !== null,
     };
   });
-  expect(cover).toEqual({ bounds: [0, 0, 800, 600], clear: true, covers: true, exitOffset: [0, 16], native: false });
+  expect(cover).toEqual({ bounds: [0, 0, 800, 600], clear: true, covers: true, exitOffset: [16, 16], native: false });
   await expect.poll(() => view.locator("video").evaluate(video => (video as HTMLVideoElement).readyState)).toBeGreaterThan(1);
   await expect.poll(shade).toEqual({ opacity: 0.28, transition: 0.16 });
   await expect(exit).toBeHidden({ timeout: 4200 });

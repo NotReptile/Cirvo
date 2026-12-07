@@ -91,20 +91,46 @@ test("notification inbox marks visible rows on screen, keeps unseen rows unread 
   await expect.poll(() => reads.has("n27")).toBe(true);
 });
 
-test("channel player uses shared commands and retains the local search during state refresh", async ({ page }) => {
+test("channel player uses shared commands and retains the local search during state refresh", async ({ page }, testInfo) => {
   await page.route("**/api/v1/music/config", r => r.fulfill({ json: { enabled: true } }));
-  const track = { id: "fixture", title: "Тестовая запись", source: "local" };
-  let paused = false, seek = 0, queued = false;
+  const track = { id: "fixture", title: "Тестовая запись — Четвёртая часть", source: "local", provider: "RUTUBE", sourcePage: "https://rutube.ru/video/00000000000000000000000000000000/" };
+  const onlineTrack = { id: "remote-fixture", title: "Тестовая запись · live", source: "remote" };
+  const added: string[] = [];
+  const queueNames = ["Маяк", "Тихая вода", "До рассвета", "Пятый причал", "Полярный круг"];
+  const longQueue = Array.from({length: 20}, (_, i) => ({
+    ...track, id: "queued-" + i, entryId: "occurrence-" + i, title: i === 0 ? track.title : queueNames[i % queueNames.length] + " · " + (1 + Math.floor(i / 5)),
+  }));
+  let releaseSearch!: () => void;
+  const pendingSearch = new Promise<void>(resolve => { releaseSearch = resolve; });
+  let releaseAdd!: () => void;
+  const pendingAdd = new Promise<void>(resolve => { releaseAdd = resolve; });
+  let paused = false, seek = 0, queued = false, preparing = false;
+  let current = track;
+  let catalogAvailable = false;
   await page.route("**/channels/qa-voice/music*", async r => {
     const req = r.request(), query = new URL(req.url()).searchParams;
-    if (req.method() === "GET") return r.fulfill({ json: { items: query.has("query") ? [track] : [], queue: queued ? [track] : [], playing: { ...track, state: paused ? "paused" : "playing", positionMs: seek } } });
-    if (req.method() === "PUT") queued = true;
+    if (req.method() === "GET" && query.has("query") && !catalogAvailable) {
+      return r.fulfill({ status: 503, json: { code: "internal_error", message: "music is unavailable" } });
+    }
+    if (req.method() === "GET" && query.get("query") === "Тестовая") await pendingSearch;
+    if (req.method() === "GET") return r.fulfill({ json: {
+      items: query.has("query") ? [track, onlineTrack] : [],
+      queue: queued ? longQueue : [], playing: queued ? { ...current, state: preparing ? "loading" : paused ? "paused" : "playing", positionMs: seek } : undefined
+    } });
+    if (req.method() === "PUT") { added.push(req.postDataJSON().id); await pendingAdd; queued = true; }
     if (req.method() === "PATCH") {
       const body = req.postDataJSON();
       if (body.action === "pause") paused = true;
       if (body.action === "resume") paused = false;
       if (body.action === "seek") seek = body.positionMs;
       if (body.action === "clear") queued = false;
+      if (body.action === "remove" || body.action === "play_now") {
+        const index = longQueue.findIndex(track => track.entryId === body.entryId);
+        if (index >= 0) {
+          const [selected] = longQueue.splice(index, 1);
+          if (body.action === "play_now") current = selected!;
+        }
+      }
     }
     return r.fulfill({ status: 204 });
   });
@@ -113,7 +139,7 @@ test("channel player uses shared commands and retains the local search during st
     s.voiceSnapshot = { state: "active", channelId: "qa-voice", selfSessionId: "qa-self", participants: [], muted: false, cameraOn: false, screenSharing: false };
     qa.render();
   });
-  const music = page.getByRole("button", { name: "Музыка канала", exact: true });
+  const music = page.getByRole("button", { name: "Музыка", exact: true });
   const leaveButton = page.locator('.voice-strip [data-voice-action="leave"]');
   const panelColor = await page.locator(".ch-panel").evaluate(el => getComputedStyle(el).backgroundColor);
   await expect(music).toHaveCSS("background-color", panelColor);
@@ -121,15 +147,134 @@ test("channel player uses shared commands and retains the local search during st
   await expect(leaveButton).toHaveCSS("width", "34px");
   for (const width of [800, 1366]) {
     await page.setViewportSize({ width, height: 800 });
-    await expect(music).toHaveText("Музыка канала");
+    await expect(music).toHaveText("Музыка");
     const leave = (await leaveButton.boundingBox())!;
     const row = (await music.boundingBox())!;
     expect(row.y).toBeGreaterThanOrEqual(leave.y + leave.height);
     expect(row.width).toBeGreaterThan(140);
   }
   await music.click();
+  const player = page.getByRole("dialog", { name: "Музыка" });
+  await expect(player.getByText("Не удалось открыть каталог музыки.")).toBeVisible();
+  await expect(player.getByText("Ничего не найдено")).toHaveCount(0);
+  catalogAvailable = true;
+  await player.getByRole("button", { name: "Повторить" }).click();
+  await expect(player.locator(".music-feedback")).toBeHidden();
+  await page.locator("#send-form textarea").fill("Текст во время воспроизведения");
+  await page.keyboard.press("Escape");
+  await expect(player).toBeVisible();
+  expect(await player.evaluate(el => el.matches(":modal"))).toBe(false);
+  const grip = (await player.locator("[data-grip]").boundingBox())!;
+  await expect(player.locator("[data-grip]")).not.toHaveAttribute("title", /.+/);
+  await page.mouse.move(grip.x + 12, grip.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(grip.x - 100, grip.y - 44, { steps: 4 });
+  await page.mouse.up();
+  expect((await player.locator("[data-grip]").boundingBox())!.x).toBeLessThan(grip.x - 80);
+  const expanded = (await player.boundingBox())!;
+  await page.mouse.move(expanded.x + expanded.width - 8, expanded.y + expanded.height - 8);
+  await page.mouse.down();
+  await page.mouse.move(expanded.x + expanded.width - 54, expanded.y + expanded.height - 28, {steps: 4});
+  await page.mouse.up();
+  expect((await player.boundingBox())!.width).toBeLessThan(expanded.width - 25);
+  const smaller = (await player.boundingBox())!;
+  await page.mouse.move(smaller.x + smaller.width - 8, smaller.y + smaller.height - 8);
+  await page.mouse.down();
+  await page.mouse.move(smaller.x + expanded.width - 4, smaller.y + expanded.height + 70, {steps: 4});
+  await page.mouse.up();
+  await expect(player.locator("[data-source]")).toHaveCount(0);
+  await player.getByRole("searchbox").fill("Тестовая");
+  await expect(player.getByRole("status").filter({hasText:"Ищем треки"})).toBeVisible();
+  await expect(player.locator(".music-results")).toBeHidden();
+  releaseSearch();
+  await expect(player.locator(".music-origin.local")).toHaveText("На сервере");
+  await expect(player.locator(".music-origin.online")).toHaveText("Онлайн");
+  await expect(player.locator(".music-result-meta").first()).toHaveText("На сервере");
+  await player.locator("[data-add=remote-fixture]").click();
+  await expect(player.locator("[data-add=remote-fixture]")).toHaveText("Добавляем…");
+  await expect(player.locator("[data-state]").first()).toHaveText("Добавляем…");
+  await expect.poll(() => added).toEqual(["remote-fixture"]);
+  preparing = true;
+  releaseAdd();
+  await expect(player.locator("[data-add=remote-fixture]")).toHaveText("Добавлено");
+  await expect(player.locator(".music-track-info [data-state]")).toHaveText("Подготовка аудио…");
+  preparing = false;
   await page.locator("[data-add=fixture]").click();
+  await expect.poll(() => added).toEqual(["remote-fixture", "fixture"]);
   await expect(page.locator(".music-queue ol")).toContainText(track.title);
+  const queue = player.locator(".music-queue ol");
+  await expect(queue.locator("li")).toHaveCount(20);
+  await expect(player.locator("[data-count]")).toHaveText("20");
+  expect(await queue.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+  await queue.locator("li").last().scrollIntoViewIfNeeded();
+  await expect(queue.locator("li").last()).toBeInViewport();
+  await expect(player.getByRole("searchbox")).toBeInViewport();
+  await queue.evaluate(el => el.scrollTop = 0);
+  const wheelBox = (await queue.boundingBox())!;
+  await page.mouse.move(wheelBox.x + 55, wheelBox.y + wheelBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(wheelBox.x + 55, wheelBox.y + wheelBox.height / 2 - 12, {steps: 4});
+  const partial = await queue.evaluate(el => el.scrollTop);
+  expect(partial).toBeGreaterThan(0);
+  expect(partial).toBeLessThan(34);
+  await page.mouse.move(wheelBox.x + 55, wheelBox.y + wheelBox.height / 2 - 62, {steps: 4});
+  await page.mouse.up();
+  await queue.press("Home");
+  await expect.poll(() => queue.evaluate(el => el.scrollTop)).toBe(0);
+  await queue.press("End");
+  await expect(queue.locator("li[data-center]")).toHaveCount(1);
+  await expect.poll(() => queue.evaluate(el => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThan(2);
+  expect(await queue.evaluate(el => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(8);
+  await queue.press("Home");
+  await expect.poll(() => queue.evaluate(el => el.scrollTop)).toBe(0);
+  expect(await queue.evaluate(el => el.firstElementChild!.getBoundingClientRect().top - el.getBoundingClientRect().top)).toBeLessThan(8);
+  await queue.evaluate(el => el.scrollTo({top: 9 / (el.children.length - 1) * (el.scrollHeight - el.clientHeight), behavior: "instant"}));
+  const promote = queue.locator('[data-play-now="occurrence-9"]');
+  await expect(queue.locator("li[data-center] [data-play-now]")).toHaveAttribute("data-play-now", "occurrence-9");
+  const chosenTitle = longQueue[9]!.title;
+  const promoted = page.waitForRequest(req => req.method() === "PATCH" && req.postDataJSON()?.action === "play_now");
+  await promote.click();
+  expect((await promoted).postDataJSON().entryId).toBe("occurrence-9");
+  await expect(player.locator("[data-playing]")).toHaveText(chosenTitle);
+  await expect(queue.locator("li")).toHaveCount(19);
+  await queue.press("Home");
+  await expect.poll(() => queue.evaluate(el => el.scrollTop)).toBe(0);
+  const remove = queue.locator('[data-remove="occurrence-0"]');
+  await remove.click();
+  await expect(queue.locator("li")).toHaveCount(18);
+  await player.evaluate(el => el.style.setProperty("--music-full-width", "275px"));
+  expect((await player.boundingBox())!.width).toBeGreaterThanOrEqual(414);
+  await expect(player.locator("[data-playing]")).toHaveCSS("white-space","nowrap");
+  await player.evaluate(el => el.style.removeProperty("--music-full-width"));
+  const beforeTall = (await player.boundingBox())!;
+  await player.locator("[data-resize=n]").hover();
+  await page.mouse.down();
+  await page.mouse.move(beforeTall.x + beforeTall.width / 2, beforeTall.y - 140, {steps: 4});
+  await page.mouse.up();
+  expect((await player.boundingBox())!.height).toBeGreaterThan(beforeTall.height + 40);
+  await player.locator(".music-window-body").evaluate(el => el.scrollTop = 0);
+  await expect(player.locator("[data-add=remote-fixture]")).toHaveText("В очередь");
+  await player.screenshot({path:testInfo.outputPath("player-full.png")});
+  await player.getByRole("button", {name: "Свернуть плеер"}).click();
+  await expect(player.getByRole("searchbox")).toBeHidden();
+  await expect(player.locator("[data-up-next]")).toContainText(longQueue[0].title);
+  const compact = (await player.boundingBox())!;
+  const west = player.locator("[data-resize=w]");
+  await expect(west).toHaveCSS("cursor","ew-resize");
+  await west.hover();
+  await page.mouse.down();
+  await page.mouse.move(compact.x - 100, compact.y + compact.height / 2, {steps: 4});
+  await page.mouse.up();
+  const wide = (await player.boundingBox())!;
+  expect(wide.width).toBeGreaterThan(compact.width + 80);
+  expect(Math.abs(wide.x + wide.width - compact.x - compact.width)).toBeLessThan(2);
+  expect((await player.boundingBox())!.height).toBeLessThan(110);
+  await player.screenshot({path:testInfo.outputPath("player-compact.png")});
+  await player.getByRole("button", {name: "Развернуть плеер"}).click();
+  await player.getByRole("button", {name: "Свернуть плеер"}).click();
+  expect((await player.boundingBox())!.width).toBe(wide.width);
+  await player.getByRole("button", {name: "Развернуть плеер"}).click();
+  await expect(player.getByRole("searchbox")).toHaveValue("Тестовая");
   await page.locator("[data-action=pause]").click();
   await expect(page.locator("[data-action=resume]")).toBeVisible();
   await page.locator(".music-seek input").fill("0:24");
@@ -138,13 +283,13 @@ test("channel player uses shared commands and retains the local search during st
   await page.locator("[data-action=resume]").click();
   await expect(page.locator("[data-action=pause]")).toBeVisible();
   await page.locator("[data-action=clear]").click();
-  await expect(page.locator(".music-queue ol")).toContainText("пуста");
+  await expect(page.locator(".music-queue [data-empty]")).toBeVisible();
   await expect(page.locator("[data-add=fixture]")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator(".music-dialog")).toHaveCount(0);
   await page.locator('[data-ch="qa-voice"]').click();
   await page.locator("#rail-channels").click();
-  await expect(page.locator(".channel-header").getByRole("button", { name: "Музыка канала" })).toBeVisible();
+  await expect(page.locator(".channel-header").getByRole("button", { name: "Музыка" })).toBeVisible();
   await music.click();
   await expect(page.locator(".music-dialog")).toBeVisible();
 });

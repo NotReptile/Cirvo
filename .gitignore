@@ -31,3 +31,4 @@ backups/
 # Инструкции для ИИ-агентов: только локально
 AGENTS.md
 CLAUDE.md
+__pycache__/

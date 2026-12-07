@@ -26,8 +26,13 @@ services:
     mem_limit: 384m
     cpus: 0.75
     pids_limit: 64
+    environment:
+      CIRVO_MUSIC_WORK_DIR: /var/lib/cirvo-music-work
+      CIRVO_MUSIC_VIDEO_PROVIDERS: ${CIRVO_MUSIC_VIDEO_PROVIDERS:-}
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=192m
+    volumes:
+      - music-search-work:/var/lib/cirvo-music-work
     networks:
       - music-search-internal
       - music-search-egress
@@ -36,3 +41,6 @@ networks:
   music-search-internal:
     internal: true
   music-search-egress: {}
+
+volumes:
+  music-search-work: {}

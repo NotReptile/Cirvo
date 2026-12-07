@@ -56,6 +56,19 @@ func ActiveParticipant(ctx context.Context, db Querier, channelID uuid.UUID) (*P
 // Advance moves the next queued recording into the current slot. The request
 // check prevents a completed player from overwriting a later user action.
 func Advance(ctx context.Context, tx pgx.Tx, channelID, expectedID uuid.UUID) error {
+	return advance(ctx, tx, channelID, expectedID, uuid.Nil)
+}
+
+// PlayQueued replaces the current recording with one specific queued occurrence.
+// A stale selection is harmless, including a retry after a successful promotion.
+func PlayQueued(ctx context.Context, tx pgx.Tx, channelID, entryID uuid.UUID) error {
+	if entryID == uuid.Nil {
+		return errors.New("missing queue entry")
+	}
+	return advance(ctx, tx, channelID, uuid.Nil, entryID)
+}
+
+func advance(ctx context.Context, tx pgx.Tx, channelID, expectedID, entryID uuid.UUID) error {
 	var currentID uuid.UUID
 	err := tx.QueryRow(ctx, `select request_id from voice_music_playback
 		where channel_id = $1 for update`, channelID).Scan(&currentID)
@@ -65,17 +78,22 @@ func Advance(ctx context.Context, tx pgx.Tx, channelID, expectedID uuid.UUID) er
 	if err != nil {
 		return err
 	}
+	var selected *uuid.UUID
+	if entryID != uuid.Nil {
+		selected = &entryID
+	}
 	tag, err := tx.Exec(ctx, `with next as (
 			delete from voice_music_queue where channel_id = $1 and sequence = (
-				select sequence from voice_music_queue where channel_id = $1 order by sequence limit 1
-			) returning request_id, requester_session_id, track_id, title, source, location
+				select sequence from voice_music_queue where channel_id = $1
+				  and ($2::uuid is null or request_id = $2) order by sequence limit 1
+			) returning request_id, requester_session_id, track_id, title, source, location, artwork, duration_ms
 		)
 		update voice_music_playback p set request_id = next.request_id,
 			requester_session_id = next.requester_session_id, track_id = next.track_id,
-			title = next.title, source = next.source, location = next.location,
+			title = next.title, source = next.source, location = next.location, artwork = next.artwork, duration_ms = next.duration_ms,
 			requested_at = now(), active_since = null, checkpoint_ms = null, position_ms = 0, paused = false
-		from next where p.channel_id = $1`, channelID)
-	if err != nil || tag.RowsAffected() != 0 {
+		from next where p.channel_id = $1`, channelID, selected)
+	if err != nil || tag.RowsAffected() != 0 || selected != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `delete from voice_music_playback where channel_id = $1`, channelID)
