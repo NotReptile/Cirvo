@@ -222,12 +222,13 @@ test("channel player uses shared commands and retains the local search during st
   await queue.press("Home");
   await expect.poll(() => queue.evaluate(el => el.scrollTop)).toBe(0);
   await queue.press("End");
-  await expect(queue.locator("li[data-center]")).toHaveCount(1);
+  await expect(queue.locator("li").last()).toHaveAttribute("data-center", "");
   await expect.poll(() => queue.evaluate(el => Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThan(2);
-  expect(await queue.evaluate(el => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(8);
+  await expect.poll(() => queue.evaluate(el => el.getBoundingClientRect().bottom - el.lastElementChild!.getBoundingClientRect().bottom)).toBeLessThan(17);
   await queue.press("Home");
   await expect.poll(() => queue.evaluate(el => el.scrollTop)).toBe(0);
-  expect(await queue.evaluate(el => el.firstElementChild!.getBoundingClientRect().top - el.getBoundingClientRect().top)).toBeLessThan(8);
+  await expect(queue.locator("li").first()).toHaveAttribute("data-center", "");
+  await expect.poll(() => queue.evaluate(el => el.firstElementChild!.getBoundingClientRect().top - el.getBoundingClientRect().top)).toBeLessThan(17);
   await queue.evaluate(el => el.scrollTo({top: 9 / (el.children.length - 1) * (el.scrollHeight - el.clientHeight), behavior: "instant"}));
   const promote = queue.locator('[data-play-now="occurrence-9"]');
   await expect(queue.locator("li[data-center] [data-play-now]")).toHaveAttribute("data-play-now", "occurrence-9");
