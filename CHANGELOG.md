@@ -9,9 +9,12 @@ This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [0.6.0]
 
-- Share a monitor from the Cirvo picker on Windows. Desktop Duplication supplies frames to the existing WebRTC connection. The SFU now requests screen keyframes when viewers join or need recovery.
-- Channel visibility can be limited to selected roles and people. Server role management enforces role hierarchy and has its own permission.
-- Added server emoji, profile customization, notification sounds and improvements to the floating player and voice controls.
+- **Joining voice channels.** Fixed a missed join event that could leave an existing participant unable to see someone who had just connected. Cirvo now checks the member list against the server and restores the missing participant without a manual rejoin. Muting the microphone before joining also carries into the call.
+- **Screen sharing on Windows.** Pick a monitor inside Cirvo and share it through native DXGI capture. For 1440p60, the client adjusts playback buffering and asks WebRTC to preserve resolution. The voice server now requests a fresh screen frame when a viewer joins or needs to recover, avoiding periodic interruptions on healthy streams. Sender and viewer statistics are available in **Voice & Video**.
+- **Server settings and admin panel.** Channel settings and the admin panel keep their size while tabs load. The welcome channel is set in **Overview**. Channel access has a single audience selector for roles and people. Administrators can delegate role management for lower-ranking roles. The admin panel also shows online status and music library disk usage.
+- **Profiles and chat.** Send a direct message or edit a private note from a member’s profile. Cropped GIF avatars retain their animation. Assistant messages now support replies, reactions and pins, and quotes update when the original message is deleted.
+- **Notifications and emoji.** Personal alerts appear on the direct messages icon, and channel mentions appear on the relevant server icon. Choose separate sounds for messages and incoming calls. Custom server emoji, including GIFs, can be used in messages and reactions.
+- **Music player.** The progress bar resets when a track starts and its fill follows the playhead, including after leaving the voice channel or disconnecting the bot.
 
 Server operators upgrading from 0.5.0 should apply migrations through `000060` and rebuild the services using the [deployment guide](docs/runbooks/single-node.md).
 
@@ -253,9 +256,12 @@ for Windows. Single-node deployment runs in Docker with Caddy and coturn.
 
 ## [0.6.0]
 
-- На Windows можно выбрать монитор в Cirvo. Кадры Desktop Duplication передаются через действующее соединение WebRTC. Голосовой сервер запрашивает опорный кадр экрана при подключении зрителя и при восстановлении изображения.
-- Видимость канала можно ограничить выбранными ролями и участниками. Управление ролями получило отдельное право с проверкой иерархии на сервере.
-- Добавлены эмодзи сервера, настройки оформления профиля и звуков уведомлений. Обновлены плавающий плеер и элементы управления голосом.
+- **Подключение к голосу.** Исправили случай, когда участник уже был в канале, но не видел того, кто вошёл следом. Клиент сверяет список с сервером и восстанавливает пропущенного участника без повторного входа. Если выключить микрофон до подключения, он останется выключенным и в звонке.
+- **Демонстрация экрана в Windows.** Монитор можно выбрать прямо в Cirvo. Для захвата используется DXGI. При 1440p60 клиент настраивает буфер у зрителя и запрашивает сохранение разрешения. Голосовой сервер запрашивает опорный кадр при подключении зрителя или потере изображения. Это устраняет один из источников периодических рывков. Статистика отправителя и зрителя доступна в разделе «Голос и видео».
+- **Настройки сервера и админ-панель.** Окна настроек канала и админ-панели сохраняют размер при загрузке вкладок. Канал приветствия выбирается в «Обзоре». В правах доступа можно выбрать роли и конкретных людей, которым виден канал. Управление нижестоящими ролями можно делегировать. В админ-панели видны сетевой статус участника и размер музыкальной библиотеки на диске.
+- **Профили и чат.** Из карточки участника можно отправить личное сообщение и отредактировать приватную заметку. GIF-аватар сохраняет анимацию после кадрирования. На сообщения ассистента можно отвечать и ставить реакции, их можно закреплять. При удалении исходного сообщения цитата обновляется сразу.
+- **Уведомления и эмодзи.** Личные уведомления отображаются на значке личных сообщений, а упоминания в канале — на значке соответствующего сервера. Для сообщений и звонков можно выбрать разные звуки. Собственные эмодзи сервера, включая GIF, доступны в сообщениях и реакциях.
+- **Музыкальный плеер.** При новом запуске трека шкала начинается с нуля, а заливка заканчивается у ползунка. Это работает и после выхода из голосового канала или отключения бота.
 
 При обновлении с 0.5.0 примените миграции по `000060` включительно и пересоберите службы по [инструкции](docs/runbooks/single-node.md).
 
