@@ -8,12 +8,15 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type { MemberMenuState } from "../types";
 import { insertMention } from "./composer";
-import { applyPttModeToActiveSessions, manualToggleMute, openDMWith, toggleDeafen } from "./loaders";
+import { applyPttModeToActiveSessions, manualToggleMute, openDMWith, sendProfileMessage, toggleDeafen } from "./loaders";
 import { memberContext, positionMemberSubmenu } from "./memberContextMenu";
 import { openUserProfile } from "./profile";
 import { moveVoiceTarget } from "./voiceParticipantActions";
 import { applyVoiceModerationToPeek } from "./voicePeeks";
 import { syncRemoteAudio } from "./voiceView";
+import { assignableRolesFor } from "./workspaceRoles";
+
+const profileDrafts = new Map<string, {body: string; id: string; pending?: boolean; status?: string}>();
 
 const memberAnchors = ".member-sidebar-item[data-member-user], #open-self-profile, [data-voice-channel][data-voice-user]";
 const mainSelector = "#member-context-main";
@@ -337,20 +340,80 @@ export function attachMemberMenuRegion(): void {
     "delegate-446893",
   );
 
-  uiContext.rootEl.querySelector<HTMLButtonElement>(".user-profile-dm")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(".user-profile-dm"),
-        "click",
-        (ev) => {
-          const userId = (ev.currentTarget as HTMLButtonElement).dataset.userId;
-          if (!userId) return;
-          uiContext.state.modal = null;
-          uiContext.state.userProfileTarget = null;
-          void openDMWith({ userId });
-        },
-        "bind-448332",
-      )
-    : undefined;
+  const messageForm = rootEl.querySelector<HTMLFormElement>("[data-profile-message]");
+  if (messageForm?.dataset.profileMessage) {
+    const userId = messageForm.dataset.profileMessage;
+    const input = messageForm.querySelector<HTMLInputElement>("input")!;
+    const button = messageForm.querySelector<HTMLButtonElement>("button")!;
+    const status = messageForm.querySelector<HTMLElement>("[role=status]")!;
+    const sessionId = uiContext.httpClient.getTokens()?.sessionId;
+    const key = `${sessionId ?? state.me?.id ?? ""}:${userId}`;
+    const existing = profileDrafts.get(key);
+    input.value = existing?.body ?? "";
+    status.textContent = existing?.status ?? "";
+    input.disabled = button.disabled = !!existing?.pending;
+    bindEvent(input, "input", () => {
+      if (input.value) profileDrafts.set(key, {body: input.value, id: crypto.randomUUID()});
+      else profileDrafts.delete(key);
+      status.textContent = "";
+    }, "profile-message-draft");
+    bindEvent(messageForm, "submit", async (event) => {
+      event.preventDefault();
+      const body = input.value.trim();
+      if (!body || profileDrafts.get(key)?.pending) return;
+      const draft = profileDrafts.get(key) ?? {body, id: crypto.randomUUID()};
+      profileDrafts.set(key, draft);
+      draft.pending = true;
+      draft.status = "";
+      input.disabled = button.disabled = true;
+      try {
+        await sendProfileMessage(userId, body, draft.id);
+        draft.body = "";
+        draft.status = "Сообщение отправлено";
+        draft.id = crypto.randomUUID();
+      } catch (error) {
+        draft.status = describeError(error);
+      } finally {
+        draft.pending = false;
+        const fresh = rootEl.querySelector<HTMLFormElement>(`[data-profile-message="${CSS.escape(userId)}"]`);
+        if (fresh && uiContext.httpClient.getTokens()?.sessionId === sessionId) {
+          const currentInput = fresh.querySelector("input")!;
+          currentInput.value = draft.body;
+          currentInput.disabled = fresh.querySelector("button")!.disabled = false;
+          fresh.querySelector<HTMLElement>("[role=status]")!.textContent = draft.status ?? "";
+          currentInput.focus({preventScroll: true});
+        }
+      }
+    }, "profile-message-send");
+  }
+  delegate<HTMLInputElement, "change">(rootEl, "[data-profile-role]", "change", async (_event, input) => {
+    const list = input.closest<HTMLElement>("[data-profile-role-list]");
+    const userId = list?.dataset.profileRoleList;
+    const workspaceId = state.selectedWorkspaceId;
+    if (!userId || !workspaceId || !list) return;
+    const role = assignableRolesFor(userId, workspaceId).find((item) => item.id === input.dataset.profileRole);
+    if (!role) { input.checked = !input.checked; return; }
+    const client = uiContext.httpClient;
+    const sessionId = client.getTokens()?.sessionId;
+    const checked = input.checked;
+    const path = `/api/v1/workspaces/${workspaceId}/roles/${role.id}/members/${userId}`;
+    input.disabled = true;
+    try {
+      if (checked) await client.post(path);
+      else await client.del(path);
+      if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId || state.selectedWorkspaceId !== workspaceId) return;
+      state.wsRoles = state.wsRoles.map((item) => item.id !== role.id ? item : {
+        ...item, memberUserIds: checked ? [...new Set([...item.memberUserIds, userId])] : item.memberUserIds.filter((id) => id !== userId),
+      });
+      uiContext.userColorCache = null;
+      render();
+    } catch (error) {
+      input.checked = !checked;
+      list.querySelector<HTMLElement>("[role=status]")!.textContent = describeError(error);
+    } finally {
+      input.disabled = false;
+    }
+  }, "profile-roles-toggle");
 
   uiContext.rootEl.querySelector<HTMLButtonElement>(".user-profile-call")
     ? bindEvent(

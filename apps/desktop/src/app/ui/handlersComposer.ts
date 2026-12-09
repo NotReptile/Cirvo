@@ -28,6 +28,7 @@ import {
   updateSlashPopup,
 } from "./loaders";
 import { uploadFiles } from "./voiceView";
+import { channelEmojiLibrary } from "./channelEmojis";
 
 export function attachComposerRegion(): void {
   // mention-автокомплит: ловим `@<prefix>` перед каретой и показываем
@@ -64,6 +65,7 @@ export function attachComposerRegion(): void {
             const anchor = ev.currentTarget as HTMLElement;
             openEmojiPicker({
               anchor,
+              library: channelEmojiLibrary(),
               onPick: (emoji) => {
                 const start =
                   composerInput.selectionStart ?? composerInput.value.length;

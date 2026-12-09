@@ -56,7 +56,6 @@ export function renderSettingsModal(): string {
   `;
 
   return `
-    <input id="profile-avatar-input" type="file" accept="image/*" hidden />
     <div class="settings-modal" data-modal-close role="dialog">
       ${sidebar}
       ${content}

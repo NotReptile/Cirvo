@@ -6,7 +6,6 @@ import { escapeHtml } from "../util/html";
 import { permDraftToList } from "../util/permissions";
 import {
   renderAuditModal,
-  renderNotificationsModal,
   renderSearchModal,
 } from "./activity";
 import { renderAdminModal } from "./admin";
@@ -24,10 +23,7 @@ import { setTransientStatus } from "./helpers";
 import { renderMembersModal } from "./members";
 import { renderUserProfilePopup } from "./profile";
 import { renderSettingsModal } from "./settings";
-import {
-  renderWelcomeChannelModal,
-  renderWorkspaceRolesModal,
-} from "./workspaceRoles";
+import { renderWorkspaceRolesModal } from "./workspaceRoles";
 import { renderWorkspaceSettingsModal } from "./workspaceSettings";
 import { canWorkspace, unavailablePermissionsModal } from "./capabilities";
 
@@ -37,15 +33,11 @@ export function renderModal(): string {
   if (uiContext.state.modal === "members") return renderMembersModal();
   if (uiContext.state.modal === "audit") return renderAuditModal();
   if (uiContext.state.modal === "search") return renderSearchModal();
-  if (uiContext.state.modal === "notifications")
-    return renderNotificationsModal();
   if (uiContext.state.modal === "admin") return renderAdminModal();
   if (uiContext.state.modal === "channelSettings")
     return renderChannelSettingsModal();
   if (uiContext.state.modal === "workspaceRoles")
     return renderWorkspaceRolesModal();
-  if (uiContext.state.modal === "welcomeChannel")
-    return renderWelcomeChannelModal();
   if (uiContext.state.modal === "createChannel")
     return renderCreateChannelModal();
   if (uiContext.state.modal === "createForumPost")

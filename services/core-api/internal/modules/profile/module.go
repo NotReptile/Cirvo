@@ -484,7 +484,7 @@ func (m *Module) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	if req.MessageCard != nil {
 		preset := *req.MessageCard
 		switch preset {
-		case "", "outline", "glass":
+		case "", "outline", "glass", "ribbon", "paper":
 		default:
 			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "unknown message card preset")
 			return

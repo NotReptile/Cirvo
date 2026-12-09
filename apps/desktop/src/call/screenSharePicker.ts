@@ -14,6 +14,7 @@ import {
   listSources,
   startCapture,
   stopCapture,
+  updateNativeCapture,
   type ScreenSource
 } from "./tauriScreenCapture";
 import {
@@ -58,40 +59,28 @@ export async function acquireScreenShareStream(
   if (!desktop || options.capture === "native") {
     return acquireDisplayMedia(quality, desktop && await isScreenAudioAvailable());
   }
-  return acquireTauriCapture(quality, options.capture === "auto");
+  return acquireTauriCapture(quality);
 }
 
 export function isScreenShareCancelled(err: unknown): boolean {
   return err instanceof Error && ["AbortError", "NotAllowedError"].includes(err.name);
 }
 
-async function acquireTauriCapture(quality: ScreenShareQuality | undefined, allowFallback: boolean): Promise<AcquireResult> {
-  let sources: ScreenSource[];
-  try {
-    sources = await listSources();
-  } catch (err) {
-    if (!allowFallback) throw err;
-    return acquireDisplayMedia(quality, await isScreenAudioAvailable());
-  }
+async function acquireTauriCapture(quality: ScreenShareQuality | undefined): Promise<AcquireResult> {
+  const sources = await listSources();
   if (sources.length === 0) {
-    if (!allowFallback) throw new DOMException("Нет доступных источников", "NotFoundError");
-    return acquireDisplayMedia(quality, await isScreenAudioAvailable());
+    throw new DOMException("Нет доступных источников", "NotFoundError");
   }
   const audioAvailable = await isScreenAudioAvailable();
   const picked = await showPicker(sources, audioAvailable);
   if (!picked) {
     throw new DOMException("Выбор источника отменён", "AbortError");
   }
-  // K.5(a): quality preset → fps + JPEG quality. Resolution = native размер
-  // источника (в sender'е он приводится к пресету через scaleResolutionDownBy),
-  // frameRate и JPEG-качество подстраиваются под выбранный пресет:
-  //   SD (≤540p) — quality 50, низкая нагрузка
-  //   HD (≤720p) — quality 60
-  //   FHD (≤1080p) — quality 70 (default)
-  //   4K (>1080p) — quality 80, для статичных скринов
+  // The transport scales the native source to the selected preset. The
+  // compatibility backend also uses that preset for its intermediate JPEG.
   const fps = quality?.frameRate ?? 15;
   const jpegQuality = quality ? presetToJpegQuality(quality.height) : 65;
-  const stream = await startCapture(picked.source.id, fps, jpegQuality);
+  const stream = await startCapture(picked.source.id, fps, jpegQuality, picked.source);
   let hasSystemAudio = false;
   let audioNotice: string | undefined;
   if (picked.includeAudio) {
@@ -132,15 +121,26 @@ function presetToJpegQuality(height: number): number {
   return 80;
 }
 
+function captureConstraints(quality: ScreenShareQuality): MediaTrackConstraints {
+  return {
+    width: { ideal: quality.width, max: quality.width },
+    height: { ideal: quality.height, max: quality.height },
+    frameRate: { ideal: quality.frameRate, max: quality.frameRate }
+  };
+}
+
+export async function updateScreenCaptureQuality(track: MediaStreamTrack, quality: ScreenShareQuality): Promise<void> {
+  if (updateNativeCapture(track, quality.frameRate, presetToJpegQuality(quality.height))) return;
+  await track.applyConstraints({ ...track.getConstraints(), ...captureConstraints(quality) });
+}
+
 async function acquireDisplayMedia(quality?: ScreenShareQuality, isolatedAudio = false): Promise<AcquireResult> {
   // frameRate: ideal просит нужный FPS, max не даёт драйверу захвата
   // выдавать лишнее (на 144 Гц мониторе иначе кодер получал бы 144 кадра/с).
   // cursor: курсор рисуется в кадре, а не отдельным слоем.
   const videoConstraints: MediaTrackConstraints & { cursor?: string } = quality
     ? {
-        width: { ideal: quality.width, max: quality.width },
-        height: { ideal: quality.height, max: quality.height },
-        frameRate: { ideal: quality.frameRate, max: quality.frameRate },
+        ...captureConstraints(quality),
         cursor: "always"
       }
     : {};

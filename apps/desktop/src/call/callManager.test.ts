@@ -116,6 +116,14 @@ describe("call signaling order", () => {
     );
     f.manager.dispose();
   });
+  it("keeps a microphone muted before a call when the actual input opens", async () => {
+    const f = fixture();
+    f.manager.setMute(true);
+    f.ice.resolve({ iceServers: [] });
+    await f.manager.placeCall("peer");
+    expect(f.manager.getLocalStream()!.getAudioTracks()[0].enabled).toBe(false);
+    f.manager.dispose();
+  });
   it("deafen gates the real mic, retaining the manual mute and PTT states", async () => {
     const f = fixture();
     f.ice.resolve({ iceServers: [] });

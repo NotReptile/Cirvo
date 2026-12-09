@@ -37,12 +37,12 @@ test("mesh publishes both independent videos to a late peer and stops the exact 
     const dispatch = (target: string, event: object) => queueMicrotask(() => sinks.get(target)?.(event));
     const manager = (id: string) => new VoiceChannelManager({
       baseUrl: "",
-      get: async () => ({ iceServers: [] }),
+      get: async (url: string) => url.endsWith("/participants") ? { items: [...roster] } : { iceServers: [] },
       post: async (_url: string, body: { leaseOwner?: string }) => {
         const self = { userId: id, sessionId: id, membershipId: `${id}-membership`, username: id, joinedAt: new Date().toISOString() };
         const others = [...roster];
         roster.push(self);
-        for (const { sessionId } of others) dispatch(sessionId, { event: "voice.joined", channelId, payload: { ...self, channelId } });
+        // Drop the join notification: the first peer must still discover the late viewer.
         return { channelId, self, others, leaseOwner: body.leaseOwner };
       },
       del: async () => {},

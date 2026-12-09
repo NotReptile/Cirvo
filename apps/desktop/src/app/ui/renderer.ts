@@ -6,6 +6,7 @@ import { getAppearance, updateAppearance } from "../appearance";
 import { bindEvent, patchChildren, patchElement } from "../dom";
 import { canWorkspace } from "./capabilities";
 import { t } from "../i18n";
+import { resolveUserPresence } from "../presence";
 import { icon } from "../icons";
 import { polishListboxes } from "../listbox";
 import { polishInputControls } from "../inputControls";
@@ -23,7 +24,6 @@ import {
 import { renderCallOverlay, renderActiveCallAudioControls } from "./callView";
 import { polishProfilePopover } from "./profile";
 import {
-  renderBellButton,
   renderChannelView,
   renderChannelsBlock,
   renderDMChannelView,
@@ -43,6 +43,7 @@ import { attachSidebarRegion } from "./handlersSidebar";
 import { attachWorkspaceCreateRegion } from "./handlersWorkspaceCreate";
 import { armStatusAutoClear } from "./helpers";
 import {
+  notificationWorkspace,
   renderUpdateBanner,
   renderPinsPopup,
   updatePttIndicator,
@@ -73,13 +74,12 @@ import { renderVoiceOverlays, syncVoiceStageContext } from "./voiceStageMedia";
 
 export function renderUserStrip(): string {
   const me = uiContext.state.me;
-  const audio = renderActiveVoiceAudioControls() || renderActiveCallAudioControls();
-  return `<footer class="user-strip${audio ? " with-audio" : ""}">
+  const audio = renderActiveCallAudioControls() || renderActiveVoiceAudioControls(true);
+  return `<footer class="user-strip">
     <button id="open-self-profile" class="user user-btn" data-tooltip="Открыть профиль" aria-label="Открыть мой профиль" aria-haspopup="dialog" aria-expanded="${uiContext.state.modal === "userProfile" && uiContext.state.userProfileTarget === me?.id}">
       ${renderAccountIdentity(me?.id ?? "", "strip")}
     </button>
-    <div class="user-strip-actions">${audio || renderBellButton()}
-      ${!audio && me?.isRoot ? `<button id="open-admin" class="ghost" data-tooltip="Админ-панель" aria-label="Админ-панель">${icon("shield")}</button>` : ""}
+    <div class="user-strip-actions">${audio}
       <button id="open-profile" class="ghost" data-tooltip="Настройки" aria-label="Настройки">${icon("settings")}</button>
     </div></footer>`;
 }
@@ -186,12 +186,26 @@ export function renderShell(): void {
   const dmMode = uiContext.state.dmMode;
   // member-sidebar только для workspace-каналов
   const showMembers =
-    !!selectedChannel && uiContext.state.memberSidebarOpen && !dmMode;
+    !!selectedChannel && selectedChannel.kind !== "voice" && uiContext.state.memberSidebarOpen && !dmMode;
 
-  const dmBadge =
-    uiContext.state.dmUnreadTotal > 0
-      ? `<span class="ws-rail-badge">${uiContext.state.dmUnreadTotal > 99 ? "99+" : uiContext.state.dmUnreadTotal}</span>`
-      : "";
+  const counts = new Map<string, number>();
+  const dmMentions = new Map<string, number>();
+  let personal = uiContext.state.dmUnreadTotal;
+  for (const item of uiContext.state.notifications) {
+    if (item.readAt) continue;
+    const workspace = notificationWorkspace(item);
+    if (workspace) counts.set(workspace, (counts.get(workspace) ?? 0) + 1);
+    else if (item.payload.channelId && ["reply","mention","mention_everyone"].includes(item.kind)) {
+      const channel = item.payload.channelId;
+      dmMentions.set(channel, (dmMentions.get(channel) ?? 0) + 1);
+    } else personal++;
+  }
+  for (const [channel, count] of dmMentions) {
+    const unread = uiContext.state.dms.find(dm => dm.channelId === channel)?.unreadCount ?? 0;
+    personal += Math.max(0, count - unread);
+  }
+  const badge = (count: number) => count > 0
+    ? `<span class="ws-rail-badge">${count > 99 ? "99+" : count}</span>` : "";
 
   patchChildren(
     uiContext.rootEl,
@@ -211,7 +225,7 @@ export function renderShell(): void {
       <aside class="ws-rail">
         <button id="ws-rail-dm" class="ws-rail-icon ws-rail-home${dmMode ? " active" : ""}" data-tooltip="Личные сообщения" aria-label="Личные сообщения">
           ${icon("users")}
-          ${dmBadge}
+          ${badge(personal)}
         </button>
         <div class="ws-rail-divider"></div>
         ${uiContext.state.workspaces
@@ -225,7 +239,7 @@ export function renderShell(): void {
               : "";
             return `
           <button class="ws-rail-icon${active}" data-ws="${ws.id}"${mediaAttr} data-tooltip="${escapeHtml(ws.name)}" aria-label="${escapeHtml(ws.name)}">
-            <span class="ws-rail-letter">${escapeHtml(ws.name.charAt(0).toUpperCase())}</span>
+            <span class="ws-rail-letter">${escapeHtml(ws.name.charAt(0).toUpperCase())}</span>${badge(counts.get(ws.id) ?? 0)}
           </button>
         `;
           })
@@ -310,6 +324,13 @@ export function renderRegions(regions: ReadonlySet<RenderRegion>): void {
     if (el) patchChildren(el, html);
   };
   if (regions.has("presence")) {
+    for (const badge of uiContext.rootEl.querySelectorAll<HTMLElement>("[data-admin-presence]")) {
+      const user = uiContext.state.admin.users.find(u => u.id === badge.dataset.adminPresence);
+      if (!user) continue;
+      const status = resolveUserPresence(user.id, user.presenceMode ? user : uiContext.state.members.find(m => m.userId === user.id));
+      badge.textContent = t("presence.mode." + status.mode);
+      badge.classList.toggle("active", status.online);
+    }
     updateVoicePresence();
     const strip = uiContext.rootEl.querySelector<HTMLElement>(".user-strip");
     if (strip) patchElement(strip, renderUserStrip());

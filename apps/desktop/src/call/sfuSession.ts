@@ -38,7 +38,7 @@ interface SfuSessionOptions {
   getScreenEncoding?: (track: MediaStreamTrack) => ScreenEncoding | undefined;
   // Дёргается при любом изменении набора remote-треков — менеджер
   // транслирует это в emit() для UI-ререндера.
-  onRemoteChange: () => void;
+  onRemoteChange: (sessionId?: string) => void;
   onStateChange?: (state: "connected" | "reconnecting", error?: string) => void;
 }
 
@@ -137,6 +137,7 @@ export class SfuSession {
       if (this.closed || (pc !== this.pub && pc !== this.sub)) return;
       const state = pc.connectionState;
       if (state === "connected") {
+        if (pub.connectionState === "disconnected" || sub.connectionState === "disconnected") return;
         if (this.disconnectTimer) clearTimeout(this.disconnectTimer);
         this.disconnectTimer = null;
         return;
@@ -146,7 +147,7 @@ export class SfuSession {
       } else if (state === "disconnected" && !this.disconnectTimer) {
         this.disconnectTimer = setTimeout(() => {
           this.disconnectTimer = null;
-          if (pc.connectionState === "disconnected") this.scheduleReconnect("peer connection disconnected");
+          if (pub.connectionState === "disconnected" || sub.connectionState === "disconnected") this.scheduleReconnect("peer connection disconnected");
         }, 5_000);
       }
     };
@@ -379,7 +380,7 @@ export class SfuSession {
         if (!payload?.sessionId || !payload.slots || !Number.isSafeInteger(payload.revision) ||
             payload.revision <= (this.remoteSlots.get(payload.sessionId)?.revision ?? 0)) break;
         this.remoteSlots.set(payload.sessionId, payload);
-        this.opts.onRemoteChange();
+        this.opts.onRemoteChange(payload.sessionId);
         break;
       }
     }
@@ -482,9 +483,9 @@ export class SfuSession {
     // трек через renegotiation → трек переходит в ended.
     evt.track.addEventListener("ended", () => {
       rs.removeTrack(evt.track);
-      if (this.remotes.get(sessionId) === rs) this.opts.onRemoteChange();
+      if (this.remotes.get(sessionId) === rs) this.opts.onRemoteChange(sessionId);
     }, { once: true });
-    this.opts.onRemoteChange();
+    this.opts.onRemoteChange(sessionId);
   }
 
   private send(event: string, payload: unknown): void {

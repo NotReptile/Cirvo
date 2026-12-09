@@ -20,7 +20,7 @@ vi.mock("../notificationSettings", () => ({
 vi.mock("./loaders", () => ({ requestBrowserNotificationPermission: fixtures.request }));
 vi.mock("../state", () => ({ uiContext: {
   state: { modal: "settings", settings: { tab: "notifications" } },
-  rootEl: { querySelector: (selector: string) => ({ selector }) },
+  rootEl: { querySelector: (selector: string) => ({ selector }), querySelectorAll: () => [] },
 } }));
 vi.mock("../runtime", () => ({ requestRender: fixtures.render }));
 vi.mock("../i18n", () => ({ t: (key: string) => key }));

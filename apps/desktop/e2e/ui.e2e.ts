@@ -14,6 +14,23 @@ test.beforeEach(async ({ page }) => {
   await page.evaluate(() => (window as any).__CIRVO_QA__.seed(3000));
 });
 
+test("idle audio controls keep a single row and both headers align", async ({page}) => {
+  const strip = page.locator(".user-strip-actions");
+  await expect(strip.locator("button")).toHaveCount(3);
+  const mute = strip.locator('[data-voice-action="mute"]'), deafen = strip.locator('[data-voice-action="deafen"]');
+  await mute.click();
+  await expect(mute).toHaveAttribute("aria-pressed","true");
+  await deafen.click();
+  await expect(deafen).toHaveAttribute("aria-pressed","true");
+  await expect(mute).toBeDisabled();
+  await deafen.click();
+  await expect(mute).toHaveAttribute("aria-pressed","true");
+  const heights = await page.locator(".ch-panel-header,.content > .channel-header").evaluateAll(els =>
+    els.map(el => el.getBoundingClientRect().bottom));
+  expect(heights).toHaveLength(2);
+  expect(Math.abs(heights[0]-heights[1])).toBeLessThan(1);
+});
+
 test("presence and typing leave composer, message nodes and scroll intact", async ({
   page,
 }) => {
@@ -444,13 +461,14 @@ test("a notification for the already selected workspace leaves direct-message mo
   const message = { id: "qa-mentioned", channelId: "qa-chat", authorId: "qa-user-1", body: "Упоминание на сервере", createdAt };
   await page.route("**/api/v1/channels/qa-chat/capabilities", (route) => route.fulfill({ json: { actions: ["channel.view", "message.write"] } }));
   await page.route("**/api/v1/channels/qa-chat/messages?limit=50", (route) => route.fulfill({ json: { items: [message] } }));
-  await page.route("**/api/v1/notifications?limit=30", (route) => route.fulfill({
-    json: { items: [{ id: "qa-notification", kind: "mention", payload: { workspaceId: "qa-ws", channelId: "qa-chat", messageId: message.id }, createdAt }] },
-  }));
   await page.locator("#ws-rail-dm").click();
   await expect(page.locator(".dm-home")).toBeVisible();
-  await page.locator("#open-notifications").click();
-  await page.locator("[data-open-notif=qa-notification]").click();
+  await page.evaluate(({messageId,createdAt}) => (window as any).__CIRVO_QA__.event({
+    event:"notification.created", payload:{ id:"qa-notification", kind:"mention", createdAt,
+      payload:{workspaceId:"qa-ws",channelId:"qa-chat",messageId} }
+  }), {messageId:message.id,createdAt});
+  await expect(page.locator('[data-ws="qa-ws"] .ws-rail-badge')).toHaveText("1");
+  await page.locator('[data-ws="qa-ws"]').click();
   await expect(page.locator(".message[data-id=qa-mentioned]")).toHaveClass(/highlight/);
   await expect(page.locator(".channel-list [data-ch=qa-chat]")).toHaveClass(/active/);
   await expect(page.locator("#ws-rail-dm")).not.toHaveClass(/active/);

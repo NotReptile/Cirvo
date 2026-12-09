@@ -1,5 +1,4 @@
 import { delegate } from "../dom";
-import { icon } from "../icons";
 import { t } from "../i18n";
 import { queueRender } from "../runtime";
 import { uiContext } from "../state";
@@ -129,12 +128,7 @@ function ask(): void {
 export function renderAssistantProfile(): string {
   const role = uiContext.state.wsRoles.find(item => item.bot === "assistant");
   const roleColor = role?.color && /^#[\da-f]{6}$/i.test(role.color) ? ` style="--role-color:${role.color}"` : "";
-  return `<header class="assistant-profile-header">
-      <span class="assistant-avatar assistant-profile-avatar">${icon("assistant", { size: 30 })}<i data-assistant-indicator></i></span>
-      <div class="assistant-profile-identity"><h3>${escapeHtml(assistantName)}</h3><span class="assistant-handle">@assistant</span></div>
-      <button class="ghost" type="button" data-modal-close aria-label="${t("common.close")}">${icon("x")}</button>
-    </header>
-    <div class="assistant-profile-details">
+  return `<div class="assistant-profile-details">
       <div class="assistant-profile-status"><i data-assistant-indicator aria-hidden="true"></i><span data-assistant-state role="status"></span></div>
       <progress data-assistant-progress aria-label="Операция с моделью" hidden></progress>
       <p class="assistant-profile-model" data-assistant-model-label hidden></p>

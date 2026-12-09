@@ -1,4 +1,6 @@
+import {flagMarkup} from "./flags";
 import { highlightCode } from "./codeHighlight";
+import { emojiImage, replaceEmojiTokens } from "./emojiToken";
 import { t } from "./i18n";
 import { icon } from "./icons";
 import { escapeHtml } from "./util/html";
@@ -239,6 +241,9 @@ function renderInlineBody(
       );
     },
   );
+
+  text = text.replace(/\p{Regional_Indicator}{2}/gu, flag => stash(flagMarkup(flag)));
+  text = replaceEmojiTokens(text, (mediaId) => stash(emojiImage(mediaId)));
 
   // 5) Эскейпим всё оставшееся. Плейсхолдеры (N) состоят
   //    только из управляющего символа и цифр — escapeHtml их не трогает.

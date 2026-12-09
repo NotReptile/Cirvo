@@ -65,7 +65,6 @@ export function renderScreenShareSettingsBlock(): string {
         ${radioGroup<ScreenCaptureMethod>("vs-ss-capture", s.screenCaptureMethod, [
           ["auto", t("vs.ss.capture.auto")],
           ["native", t("vs.ss.capture.native")],
-          ["compat", t("vs.ss.capture.compat")],
         ])}
         <small class="settings-hint">${t("vs.ss.capture.hint")}</small>
       </div>

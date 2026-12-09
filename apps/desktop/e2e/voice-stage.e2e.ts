@@ -38,7 +38,7 @@ test.beforeEach(async ({ page }) => {
       getRemoteVideoStream: () => remote,
       getRemoteAudioTracks: () => ({ voice: remote.getAudioTracks()[0] ?? null, screen: null }),
       toggleMute: () => update({ muted: !s.voiceSnapshot.muted }),
-      setMute: (muted: boolean) => update({ muted }),
+      setMute: (muted: boolean) => { if (s.voiceSnapshot) update({ muted }); },
       setDeafened: () => {},
       setPttGate: () => {},
       moveParticipant: async (...args: string[]) => { ((window as any).__moves ??= []).push(args); },
@@ -410,11 +410,11 @@ test("voice avatar and name open the participant profile without replacing video
   await page.locator('[data-voice-tile="peer-0"] .voice-tile-avatar-button').click();
   await expect(page.locator(".user-profile-popup")).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.locator("#open-self-profile").click();
-  await expect(page.locator("#open-notifications")).toHaveCount(1);
-  await expect(page.locator("#open-admin")).toHaveCount(1);
-  await page.locator("#open-notifications").click();
-  await expect.poll(() => page.evaluate(() => (window as any).__CIRVO_QA__.state().modal)).toBe("notifications");
+  await expect(page.locator(".member-sidebar")).toHaveCount(0);
+  await expect(page.locator(".user-strip-actions button")).toHaveCount(3);
+  await page.locator("#open-ws-menu").click();
+  await page.locator("#open-admin").click();
+  await expect(page.locator(".admin-modal")).toBeVisible();
 });
 
 test("switching text channels leaves a compact connection panel and functioning disconnect", async ({ page }) => {
@@ -517,7 +517,12 @@ test("stream tiles can be pinned, unpinned and expanded after switching layouts"
   await page.locator("[data-voice-fs-exit]").click();
   await expect(page.locator("[data-voice-fullscreen]")).toHaveCount(0);
   const quality = page.locator('.voice-room-actions [role="combobox"]');
+  if (await page.evaluate(() => (window as any).__CIRVO_QA__.state().voiceSnapshot.screenSharing)) {
+    await expect(quality).toHaveCount(0);
+    await page.locator('.voice-room-actions [data-voice-action="screen"]').click();
+  }
   const presets = await page.locator(".screen-quality-select option").allTextContents();
+  expect(presets.length).toBeGreaterThan(1);
   for (const preset of presets) {
     await quality.click();
     await page.getByRole("option", { name: preset, exact: true }).click();

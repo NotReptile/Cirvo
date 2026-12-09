@@ -3,6 +3,7 @@ package rtc
 import (
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +19,30 @@ type slotEnvelope struct {
 }
 
 type slotSignal chan slotEnvelope
+
+func TestScreenTrackKeyframePolicyUsesPublisherSlot(t *testing.T) {
+	owner, other := uuid.New(), uuid.New()
+	screen, camera := "desktop", "webcam"
+	room := &Room{slotStates: map[uuid.UUID]slotState{
+		owner: {Slots: PublishedSlots{Screen: &screen, Camera: &camera}},
+	}}
+	if !room.isScreenTrack(owner, screen) || room.isScreenTrack(owner, camera) || room.isScreenTrack(other, screen) {
+		t.Fatal("only the owner's negotiated desktop should use on-demand keyframes")
+	}
+}
+
+// Deliver trickle ICE ahead of the first SDP, as can happen on a fast LAN.
+func signalCandidatesFirst(sdp string, send func(ICEPayload)) string {
+	var description strings.Builder
+	for _, line := range strings.Split(sdp, "\r\n") {
+		if candidate, ok := strings.CutPrefix(line, "a=candidate:"); ok {
+			send(ICEPayload{Candidate: &webrtc.ICECandidateInit{Candidate: "candidate:" + candidate}})
+		} else if line != "" && line != "a=end-of-candidates" {
+			description.WriteString(line + "\r\n")
+		}
+	}
+	return description.String()
+}
 
 func (s slotSignal) Send(event string, payload any) error {
 	s <- slotEnvelope{event, payload}
@@ -101,7 +126,7 @@ func newSlotClient(t *testing.T, manager *Manager, room uuid.UUID) *slotClient {
 					complete := webrtc.GatheringCompletePromise(sub)
 					if sub.SetLocalDescription(answer) == nil {
 						<-complete
-						peer.HandleSubAnswer(SDPPayload{Type: "answer", SDP: sub.LocalDescription().SDP})
+						peer.HandleSubAnswer(SDPPayload{Type: "answer", SDP: signalCandidatesFirst(sub.LocalDescription().SDP, peer.HandleSubICE)})
 					}
 				case "pub.ice", "sub.ice":
 					candidate := frame.payload.(ICEPayload).Candidate
@@ -135,7 +160,7 @@ func (c *slotClient) publish(t *testing.T, slots PublishedSlots) {
 		t.Fatal(err)
 	}
 	<-complete
-	c.peer.HandlePubOffer(SDPPayload{Type: "offer", SDP: c.pub.LocalDescription().SDP, Slots: &slots})
+	c.peer.HandlePubOffer(SDPPayload{Type: "offer", SDP: signalCandidatesFirst(c.pub.LocalDescription().SDP, c.peer.HandlePubICE), Slots: &slots})
 	slotWait(t, func() bool { return c.pub.SignalingState() == webrtc.SignalingStateStable })
 }
 

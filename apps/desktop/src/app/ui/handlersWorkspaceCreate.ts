@@ -21,6 +21,8 @@ import {
 
 const workspaceSlugPattern = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
 
+import { loadAdminTab, newAdminCreate } from "./admin";
+
 export function attachWorkspaceCreateRegion(): void {
   uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-rail-create")
     ? bindEvent(
@@ -163,6 +165,15 @@ export function attachWorkspaceCreateRegion(): void {
       const wsId = uiContext.state.selectedWorkspaceId;
       if (!wsId) return;
       uiContext.state.workspaceMenuOpen = false;
+      if (action === "admin" && uiContext.state.me?.isRoot) {
+        uiContext.state.modal = "admin";
+        uiContext.state.admin.tab = "settings";
+        uiContext.state.admin.error = null;
+        uiContext._adminCreate = newAdminCreate();
+        render();
+        await loadAdminTab("settings");
+        return;
+      }
       if (action === "invite") {
         uiContext.state.modal = "invites";
         render();

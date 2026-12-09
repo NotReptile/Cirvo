@@ -92,10 +92,15 @@ test("Tab and Shift+Tab stay inside an open settings dialog", async ({ page }) =
   expect(await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')))).toBe(true);
 });
 
-test("choosing an avatar survives the settings render and uploads the file", async ({ page }) => {
-  await page.route("**/api/v1/uploads", (route) =>
-    route.fulfill({ json: { id: "qa-avatar-media" } }),
-  );
+test("cropping an animated avatar keeps both frames and their timing", async ({ page }) => {
+  let uploaded: Buffer | undefined;
+  await page.route("**/api/v1/uploads", (route) => {
+    const body = route.request().postDataBuffer()!;
+    const start = body.indexOf("GIF89a");
+    const end = body.indexOf("\r\n--",start);
+    uploaded = body.subarray(start, end);
+    return route.fulfill({ json: { id: "qa-avatar-media" } });
+  });
   await page.route("**/api/v1/users/me/avatar", (route) =>
     route.fulfill({ json: { avatarMediaId: "qa-avatar-media" } }),
   );
@@ -103,9 +108,24 @@ test("choosing an avatar survives the settings render and uploads the file", asy
   const chooser = page.waitForEvent("filechooser");
   await page.locator("#profile-avatar-upload").click();
   await (await chooser).setFiles({
-    name: "avatar.svg",
-    mimeType: "image/svg+xml",
-    buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'),
+    name: "animated.gif", mimeType:"image/gif",
+    buffer:Buffer.from("R0lGODlhDAAIAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQABwAAACwAAAAADAAIAAAIEgABCBxIsKDBgwgTKlzIsGHBgAAh+QQBDAABACwAAAAADAAIAIEAAP8AAAAAAAAAAAAIEgABCBxIsKDBgwgTKlzIsGHBgAA7","base64")
   });
+  await page.locator("dialog.avatar-crop input[name=zoom]").fill("2");
+  await page.locator("dialog.avatar-crop .primary").click();
   await expect(page.locator("#profile-avatar-remove")).toBeAttached();
+  const result = await page.evaluate(async (data) => {
+    const decoder = new ImageDecoder({type:"image/gif",data:Uint8Array.from(atob(data), c => c.charCodeAt(0))});
+    try {
+      await decoder.tracks.ready;
+      const samples = [];
+      for(let i=0;i<decoder.tracks.selectedTrack!.frameCount;i++) {
+        const {image}=await decoder.decode({frameIndex:i});
+        samples.push([image.displayWidth,image.displayHeight,image.duration]);
+        image.close();
+      }
+      return samples;
+    } finally {decoder.close();}
+  }, uploaded!.toString("base64"));
+  expect(result).toEqual([[4,4,70000],[4,4,120000]]);
 });

@@ -79,7 +79,7 @@ it("attaches an addressed server move without issuing a new join and ignores a d
   await manager.join("first");
 
   onEvent({ event: "voice.session_changed", payload: { sessionId: "other-device" } });
-  expect(get).toHaveBeenCalledTimes(1);
+  expect(get).not.toHaveBeenCalledWith("/api/v1/voice/session");
   onEvent({ event: "voice.session_changed", payload: { sessionId: "session" } });
   await vi.waitFor(() => {
     expect(manager.getSnapshot()).toMatchObject({ state: "active", channelId: "second" });
@@ -162,4 +162,35 @@ it("leaves the moved generation only when it belongs to the same client", async 
   await manager.leave();
   expect(del.mock.calls).toEqual([["/api/v1/voice/session?membershipId=first"], ["/api/v1/voice/session?membershipId=moved"]]);
   expect(manager.getSnapshot().state).toBe("idle");
+});
+
+it("recovers a silent late participant and ignores a roster reply after leaving", async () => {
+  vi.useFakeTimers();
+  const self = { userId: "self", sessionId: "one", membershipId: "first", username: "one" };
+  const other = { userId: "peer", sessionId: "two", membershipId: "second", username: "two" };
+  let room = [self];
+  let deferred = false;
+  let complete!: (reply: unknown) => void;
+  const get = vi.fn(async (path: string) => {
+    if (!path.endsWith("/participants")) return { iceServers: [] };
+    if (deferred) return new Promise(resolve => { complete = resolve; });
+    return { items: [...room] };
+  });
+  const manager = new VoiceChannelManager({
+    get, del: async () => {}, post: async () => ({ channelId:"room", self, others:[] }),
+  } as any, {subscribe: () => () => {}} as any);
+  (manager as any).localStream = { getTracks: () => [], getAudioTracks: () => [] };
+  try {
+    await manager.join("room");
+    room = [self, other];
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(manager.getSnapshot().participants.map(p => p.sessionId)).toEqual(["one", "two"]);
+    deferred = true;
+    await vi.advanceTimersByTimeAsync(15000);
+    await manager.leave();
+    complete({ items: room });
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(manager.getSnapshot()).toMatchObject({state:"idle", participants:[]});
+    expect(get.mock.calls.filter(([url]) => url.endsWith("/participants"))).toHaveLength(3);
+  } finally { vi.useRealTimers(); }
 });

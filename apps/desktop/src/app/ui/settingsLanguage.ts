@@ -31,20 +31,9 @@ export function renderSettingsLanguageTab(): string {
     </section>
     <section class="locale-card">
       <div class="locale-clock"><h3 id="clock-format">${escapeHtml(t("settings.timeformat.title"))}</h3><output>${escapeHtml(samplePreview)}</output></div>
-      <div class="settings-radio-group" role="radiogroup" aria-labelledby="clock-format">
-        <label class="settings-radio">
-          <input type="radio" name="settings-time-format" value="auto" ${fmt === "auto" ? "checked" : ""} />
-          <span>${escapeHtml(t("settings.timeformat.option.auto"))}</span>
-        </label>
-        <label class="settings-radio">
-          <input type="radio" name="settings-time-format" value="h24" ${fmt === "h24" ? "checked" : ""} />
-          <span>${escapeHtml(t("settings.timeformat.option.h24"))}</span>
-        </label>
-        <label class="settings-radio">
-          <input type="radio" name="settings-time-format" value="h12" ${fmt === "h12" ? "checked" : ""} />
-          <span>${escapeHtml(t("settings.timeformat.option.h12"))}</span>
-        </label>
-      </div>
+      <select class="settings-select" name="settings-time-format" aria-labelledby="clock-format">
+        ${(["auto", "h24", "h12"] as const).map(v => `<option value="${v}" ${fmt === v ? "selected" : ""}>${escapeHtml(t(`settings.timeformat.option.${v}`))}</option>`).join("")}
+      </select>
     </section></div>
   `;
 }

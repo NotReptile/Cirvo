@@ -15,6 +15,8 @@ import { uiContext } from "../state";
 
 import { escapeHtml } from "../util/html";
 
+let showAllThemes = false;
+
 // I.5: тема, accent, density, группировка, цвета ролей. Все изменения —
 // сразу пишутся через updateAppearance() (которое триггерит applyAppearance()
 // → outline на <html>). Затем render() — чтобы UI таба и весь chat-list
@@ -36,7 +38,9 @@ export function renderSettingsAppearanceTab(): string {
     { id: "plum", label: t("ap.plum"), sub: "" },
     { id: "auto", label: t("ap.theme.auto"), sub: t("ap.theme.auto.sub") },
   ];
+  const quickThemes: ThemeMode[] = ["dark", "light", s.theme === "dark" || s.theme === "light" ? "auto" : s.theme];
   const themeCards = themeOpts
+    .filter((opt) => showAllThemes || quickThemes.includes(opt.id))
     .map(
       (opt) => `
       <label class="theme-tile theme-${opt.id} vs-denoiser-option ${s.theme === opt.id ? "active" : ""}">
@@ -78,10 +82,15 @@ export function renderSettingsAppearanceTab(): string {
   const accentValue = s.accent || "#5865f2";
   const accentDisplay = s.accent || t("ap.accent.default");
 
+  if (showAllThemes) return `<section class="settings-section appearance-catalog">
+    <button class="ghost" id="ap-theme-catalog" aria-expanded="true">‹ ${t("ap.theme.title")}</button>
+    <h3>${t("ap.theme.all")}</h3><div class="theme-grid">${themeCards}</div></section>`;
   return `
     <div class="settings-section">
       <h3>${t("ap.theme.title")}</h3>
-      <div class="theme-grid">${themeCards}</div>
+      <div class="theme-grid">${themeCards}
+        ${!showAllThemes ? `<button type="button" class="theme-tile theme-catalog" id="ap-theme-catalog" aria-expanded="false"><span>${t("ap.theme.all")}</span></button>` : ""}
+      </div>
       ${hasThemeBackdrop(s.theme) ? `<div class="glass-options">
         <div class="wallpaper-preview">
           <div class="wallpaper-backdrop" aria-hidden="true"><canvas id="wallpaper-preview-frame" hidden></canvas></div>
@@ -152,8 +161,13 @@ export function attachSettingsAppearanceHandlers(): void {
     uiContext.state.modal !== "settings" ||
     uiContext.state.settings.tab !== "appearance"
   )
-    return;
+    { showAllThemes = false; return; }
   syncWallpaperPreview();
+  delegate(uiContext.rootEl, "#ap-theme-catalog", "click", () => {
+    showAllThemes = !showAllThemes;
+    render();
+    uiContext.rootEl.querySelector<HTMLButtonElement>("#ap-theme-catalog")?.focus();
+  }, "theme-catalog");
   delegate<HTMLInputElement, "change">(
     uiContext.rootEl,
     'input[name="ap-theme"]',

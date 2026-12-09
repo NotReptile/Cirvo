@@ -13,12 +13,12 @@ describe("normalizeServerUrl", () => {
   });
 
   it("для IPv4 и localhost подставляет http", () => {
-    expect(normalizeServerUrl("10.0.0.5")).toBe("http://10.0.0.5");
+    expect(normalizeServerUrl("192.0.2.10")).toBe("http://192.0.2.10");
     expect(normalizeServerUrl("localhost:8080")).toBe("http://localhost:8080");
   });
 
   it("явную схему сохраняет как введена", () => {
-    expect(normalizeServerUrl("https://10.0.0.5")).toBe("https://10.0.0.5");
+    expect(normalizeServerUrl("https://192.0.2.10")).toBe("https://192.0.2.10");
     expect(normalizeServerUrl("http://chat.example.com")).toBe("http://chat.example.com");
   });
 });
@@ -26,19 +26,19 @@ describe("normalizeServerUrl", () => {
 describe("deriveRealtimeUrl", () => {
   it("https даёт wss, http даёт ws", () => {
     expect(deriveRealtimeUrl("https://chat.example.com")).toBe("wss://chat.example.com/ws");
-    expect(deriveRealtimeUrl("http://10.0.0.5:8080")).toBe("ws://10.0.0.5:8080/ws");
+    expect(deriveRealtimeUrl("http://192.0.2.10:8080")).toBe("ws://192.0.2.10:8080/ws");
   });
 });
 
 describe("isInsecureServerUrl", () => {
   it("http на внешнем адресе небезопасен", () => {
     expect(isInsecureServerUrl("http://chat.example.com")).toBe(true);
-    expect(isInsecureServerUrl("10.0.0.5")).toBe(true);
+    expect(isInsecureServerUrl("192.0.2.10")).toBe(true);
   });
 
   it("https и loopback безопасны", () => {
     expect(isInsecureServerUrl("chat.example.com")).toBe(false);
-    expect(isInsecureServerUrl("https://10.0.0.5")).toBe(false);
+    expect(isInsecureServerUrl("https://192.0.2.10")).toBe(false);
     expect(isInsecureServerUrl("localhost:8080")).toBe(false);
     expect(isInsecureServerUrl("http://127.0.0.1:8080")).toBe(false);
   });

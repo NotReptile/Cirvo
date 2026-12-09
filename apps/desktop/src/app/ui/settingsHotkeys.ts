@@ -24,7 +24,7 @@ import { uiContext } from "../state";
 
 import type { GlobalStatus } from "../tauriHotkeys";
 
-import { getGlobalStatus, isGlobalSupported } from "../tauriHotkeys";
+import { syncGlobalShortcuts, globalRegistrationError, getGlobalStatus, isGlobalSupported } from "../tauriHotkeys";
 
 import { escapeHtml } from "../util/html";
 
@@ -96,7 +96,7 @@ export function renderSettingsHotkeysTab(): string {
     }
     if (failed.length > 0) {
       parts.push(
-        `<div class="settings-hint settings-hint-warn">${t("hk.global.failed", { list: escapeHtml(failed.map(hkLabel).join(", ")) })}</div>`,
+        `<div class="settings-hint settings-hint-warn">${t("hk.global.failed", { list: escapeHtml(failed.map(hkLabel).join(", ")) })} <button type="button" class="ghost" id="hotkey-retry">${t("hk.global.retry")}</button></div>`,
       );
     }
     return parts.join("");
@@ -117,7 +117,7 @@ export function globalStatusBadge(id: ActionId): string {
     return `<span class="hotkeys-global ok" data-tooltip="${t("hk.badge.ok")}">🌐</span>`;
   }
   if (st === "failed") {
-    return `<span class="hotkeys-global fail" data-tooltip="${t("hk.badge.fail")}">🌐✕</span>`;
+    return `<span class="hotkeys-global fail" data-tooltip="${escapeHtml(globalRegistrationError(id) || t("hk.badge.fail"))}">🌐✕</span>`;
   }
   if (st === "bare") {
     return `<span class="hotkeys-global fail" data-tooltip="${t("hk.badge.bare")}">🌐✕</span>`;
@@ -167,6 +167,10 @@ export function renderHotkeyRow(
 }
 
 export function attachSettingsHotkeysHandlers(): void {
+  delegate<HTMLButtonElement, "click">(uiContext.rootEl, "#hotkey-retry", "click", async (_, button) => {
+    button.disabled = true;
+    try { await syncGlobalShortcuts(getHotkeyBinding); } finally { button.disabled = false; }
+  }, "global-hotkeys-retry");
   if (
     uiContext.state.modal !== "settings" ||
     uiContext.state.settings.tab !== "hotkeys"

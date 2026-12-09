@@ -46,28 +46,25 @@ test("role permission changes enable Save immediately and reverting disables it"
 test("late channel permission response cannot overwrite a newly opened editor", async ({ page }) => {
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  await page.route("**/api/v1/channels/qa-chat/permissions", async (route) => {
+  await page.route("**/api/v1/channels/qa-chat/audience", async route => {
     await gate;
-    await route.fulfill({ json: { channelId: "qa-chat", actions: ["message.write"],
-      roles: ["member"], overrides: [] } });
+    await route.fulfill({json:{restricted:false, roles:[], members:[], availableRoles:["member"], legacy:false}});
   });
-  await page.route("**/api/v1/channels/qa-chat/user-permissions", (route) =>
-    route.fulfill({ json: { channelId: "qa-chat", actions: [], overrides: [] } }));
   await page.evaluate(async () => {
     const qa = (window as any).__CIRVO_QA__;
-    qa.state().channelSettings = { channelId: "qa-chat", loading: true, draft: {}, userDraft: {} };
+    qa.state().channelSettings = { channelId: "qa-chat", loading: true, audienceDraft:null };
     (window as any).__permissionLoad = qa.permissions.loadChannelPermissions();
   });
   await expect.poll(() => page.evaluate(() => Boolean((window as any).__permissionLoad))).toBe(true);
   await page.evaluate(() => {
     (window as any).__CIRVO_QA__.state().channelSettings = {
-      channelId: "qa-other", loading: true, draft: { sentinel: {} }, userDraft: {}, data: null,
+      channelId: "qa-other", loading: true, audienceDraft:null, audience:null,
     };
   });
   release();
   await page.evaluate(() => (window as any).__permissionLoad);
   expect(await page.evaluate(() => (window as any).__CIRVO_QA__.state().channelSettings))
-    .toMatchObject({ channelId: "qa-other", loading: true, data: null, draft: { sentinel: {} } });
+    .toMatchObject({ channelId: "qa-other", loading: true, audience:null, audienceDraft:null });
 });
 
 test("saving one role preserves an unsaved draft in another selected role", async ({ page }) => {

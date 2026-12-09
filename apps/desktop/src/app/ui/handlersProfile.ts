@@ -1,3 +1,6 @@
+import {gifStaticCache, mediaBlobCache} from "../mediaCache";
+import {extractFirstFrame} from "./session";
+import {chooseImageFile, chooseAvatarCrop} from "../imageCrop";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
@@ -54,47 +57,37 @@ export function attachProfileRegion(): void {
           "#profile-avatar-upload",
         ),
         "click",
-        () => {
-          uiContext.rootEl
-            .querySelector<HTMLInputElement>("#profile-avatar-input")
-            ?.click();
-        },
-        "bind-439587",
-      )
-    : undefined;
-
-  // H.1: загрузка аватара. Двухступенчато: (1) POST /uploads c image-файлом
-  // через существующий attachment-pipeline → получаем mediaId; (2) PUT
-  // /users/me/avatar c этим mediaId → бэк ставит users.avatar_media_id и
-  // возвращает обновлённую meView. Делаем поэтапно а не одним multipart'ом,
-  // чтобы переиспользовать уже работающую загрузку файлов (квоты, ACL,
-  // MinIO-pipeline).
-  uiContext.rootEl.querySelector<HTMLInputElement>("#profile-avatar-input")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>(
-          "#profile-avatar-input",
-        ),
-        "change",
-        async (e) => {
-          const input = e.currentTarget as HTMLInputElement;
-          const file = input.files?.[0];
-          if (!file) return;
-          if (!file.type.startsWith("image/")) {
-            uiContext.state.status = "Аватар должен быть картинкой";
-            render();
-            return;
-          }
+        async () => {
+          const clientAtOpen = uiContext.httpClient;
+          const sessionAtOpen = clientAtOpen.getTokens()?.sessionId;
+          const editState = uiContext.state.profileEdit;
           try {
-            uiContext.state.status = "Загрузка аватара…";
+            const file = await chooseImageFile();
+            if (!file || clientAtOpen !== uiContext.httpClient || clientAtOpen.getTokens()?.sessionId !== sessionAtOpen) return;
+            editState.mediaStatus = "";
+            const client = uiContext.httpClient;
+            const session = client.getTokens()?.sessionId;
+            const currentSession = () => client === uiContext.httpClient && client.getTokens()?.sessionId === session;
+            const cropped = await chooseAvatarCrop(file);
+            if (!cropped || !currentSession()) return;
+            editState.mediaStatus = "Загрузка аватара…";
             render();
             const uploaded =
-              await uiContext.httpClient.uploadFile<PendingUpload>(
+              await client.uploadFile<PendingUpload>(
                 "/api/v1/uploads",
-                file,
+                cropped,
               );
-            const updated = await uiContext.httpClient.put<
+            if (!currentSession()) return;
+            const updated = await client.put<
               Me & { updatedAt: string }
             >("/api/v1/users/me/avatar", { mediaId: uploaded.id });
+            if (!currentSession()) return;
+            const avatarURL = `/api/v1/media/${uploaded.id}`;
+            const src = URL.createObjectURL(cropped);
+            const still = await extractFirstFrame(cropped,src);
+            if (!currentSession()) {URL.revokeObjectURL(src); if (still) URL.revokeObjectURL(still); return;}
+            mediaBlobCache.set(avatarURL,src);
+            if (still) gifStaticCache.set(avatarURL,still);
             if (uiContext.state.me) {
               uiContext.state.me = {
                 ...uiContext.state.me,
@@ -103,13 +96,12 @@ export function attachProfileRegion(): void {
                   updated.displayName ?? uiContext.state.me.displayName,
               };
             }
-            uiContext.state.status = "Аватар обновлён";
+            editState.mediaStatus = "Аватар обновлён";
             render();
           } catch (err) {
-            uiContext.state.status = describeError(err);
+            editState.mediaStatus = describeError(err);
             render();
-          } finally {
-            input.value = "";
+
           }
         },
         "bind-440169",

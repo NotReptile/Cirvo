@@ -808,16 +808,6 @@ func (m *Module) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, isMember, allowed := permission.Authorize(r.Context(), m.db, workspaceID, actorID, permission.MemberManageRole)
-	if !isMember {
-		sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "workspace not visible")
-		return
-	}
-	if !allowed {
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "only owner or admin can change roles")
-		return
-	}
-
 	var req updateMemberRequest
 	if err := sharedhttp.ReadJSON(w, r, &req); err != nil {
 		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "malformed request body")
@@ -829,34 +819,51 @@ func (m *Module) handleUpdateMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var targetRole string
-	err := m.db.QueryRow(r.Context(),
-		`select role_code from workspace_members where workspace_id = $1 and user_id = $2`,
-		workspaceID, targetID,
-	).Scan(&targetRole)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "member not found")
-			return
-		}
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
-		return
-	}
-	if targetRole == RoleOwner {
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "owner role cannot be changed")
-		return
-	}
-	if targetID == actorID {
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "cannot change your own role")
-		return
-	}
-
 	tx, err := m.db.Begin(r.Context())
 	if err != nil {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
 		return
 	}
 	defer func() { _ = tx.Rollback(r.Context()) }()
+	if err := role.LockHierarchy(r.Context(), tx, workspaceID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "workspace not visible")
+			return
+		}
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+		return
+	}
+	actor, err := role.LoadHierarchy(r.Context(), tx, workspaceID, actorID)
+	if err != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+		return
+	}
+	if !actor.Member() {
+		sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "workspace not visible")
+		return
+	}
+	if !actor.Allows(permission.MemberManageRole) || targetID == actorID {
+		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "cannot change primary role")
+		return
+	}
+	target, err := role.LoadHierarchy(r.Context(), tx, workspaceID, targetID)
+	if err != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+		return
+	}
+	if !target.Member() {
+		sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "member not found")
+		return
+	}
+	allowed, err := actor.CanAssignByCode(r.Context(), tx, workspaceID, req.Role)
+	if err != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+		return
+	}
+	if !allowed || !actor.CanManageTarget(target, false) {
+		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "role or member is outside your authority")
+		return
+	}
 	if _, err := tx.Exec(r.Context(),
 		`update workspace_members set role_code = $1 where workspace_id = $2 and user_id = $3`,
 		req.Role, workspaceID, targetID,

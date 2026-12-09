@@ -17,7 +17,7 @@ import (
 // подписчик, см. keyframe.go). Периодический ключевой кадр при 1440p60 —
 // это всплеск в сотни КБ каждые N секунд, заметный как «дёргание», поэтому
 // интервал большой: он нужен лишь на случай потерянного запроса.
-const pliInterval = 5 * time.Second
+const pliInterval = 30 * time.Second
 const negotiationTimeout = 10 * time.Second
 
 // SDPPayload / ICEPayload — JSON-формы сигналинга (зеркало клиента).
@@ -45,6 +45,9 @@ type Peer struct {
 
 	pub *webrtc.PeerConnection
 	sub *webrtc.PeerConnection
+	// Accessed only by the sequential signaling read loop.
+	pubEarlyICE []webrtc.ICECandidateInit
+	subEarlyICE []webrtc.ICECandidateInit
 
 	mu          sync.Mutex
 	negotiating bool // sub.offer отправлен, ждём sub.answer
@@ -132,6 +135,7 @@ func (p *Peer) HandlePubOffer(desc SDPPayload) {
 	if desc.Slots != nil {
 		p.room.updateSlots(p, *desc.Slots)
 	}
+	p.flushEarlyICE(p.pub, &p.pubEarlyICE)
 	answer, err := p.pub.CreateAnswer(nil)
 	if err != nil {
 		p.logger.Warn("pub answer create failed", "error", err)
@@ -151,6 +155,7 @@ func (p *Peer) HandleSubAnswer(desc SDPPayload) {
 		p.failNegotiation("sub answer rejected")
 		return
 	}
+	p.flushEarlyICE(p.sub, &p.subEarlyICE)
 	p.mu.Lock()
 	if p.negTimer != nil {
 		p.negTimer.Stop()
@@ -166,21 +171,33 @@ func (p *Peer) HandleSubAnswer(desc SDPPayload) {
 }
 
 func (p *Peer) HandlePubICE(payload ICEPayload) {
-	if payload.Candidate == nil {
-		return
-	}
-	if err := p.pub.AddICECandidate(*payload.Candidate); err != nil {
-		p.logger.Debug("pub ice rejected", "error", err)
-	}
+	p.acceptICE(p.pub, &p.pubEarlyICE, payload.Candidate)
 }
 
 func (p *Peer) HandleSubICE(payload ICEPayload) {
-	if payload.Candidate == nil {
+	p.acceptICE(p.sub, &p.subEarlyICE, payload.Candidate)
+}
+
+func (p *Peer) acceptICE(pc *webrtc.PeerConnection, early *[]webrtc.ICECandidateInit, candidate *webrtc.ICECandidateInit) {
+	if candidate == nil {
 		return
 	}
-	if err := p.sub.AddICECandidate(*payload.Candidate); err != nil {
-		p.logger.Debug("sub ice rejected", "error", err)
+	if pc.RemoteDescription() == nil {
+		if len(*early) < 128 {
+			*early = append(*early, *candidate)
+		}
+		return
 	}
+	if err := pc.AddICECandidate(*candidate); err != nil {
+		p.logger.Debug("ICE candidate rejected", "error", err)
+	}
+}
+
+func (p *Peer) flushEarlyICE(pc *webrtc.PeerConnection, early *[]webrtc.ICECandidateInit) {
+	for _, candidate := range *early {
+		p.acceptICE(pc, early, &candidate)
+	}
+	*early = nil
 }
 
 // ---- форвардинг ------------------------------------------------------------
@@ -213,13 +230,17 @@ func (p *Peer) forwardTrack(remote *webrtc.TrackRemote) {
 		keyframe = newKeyframeRequester(minKeyframeInterval, func() error {
 			return p.pub.WriteRTCP([]rtcp.Packet{&rtcp.PictureLossIndication{MediaSSRC: ssrc}})
 		})
-		go p.pliLoop(keyframe, stopPLI)
 	}
 
 	if !p.room.publish(p, remote, local, keyframe) {
 		close(stopPLI)
 		p.removePublished(local)
 		return
+	}
+	// Browsers request a keyframe on join and decoder loss. Forcing a full
+	// desktop keyframe on a timer also stalls viewers on healthy connections.
+	if keyframe != nil && !p.room.isScreenTrack(p.sessionID, remote.ID()) {
+		go p.pliLoop(keyframe, stopPLI)
 	}
 	p.logger.Info("track published", "kind", remote.Kind().String(), "track", remote.ID())
 

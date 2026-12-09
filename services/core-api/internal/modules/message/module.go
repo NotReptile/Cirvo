@@ -1033,6 +1033,7 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 			Action:      auditlog.ActionMessageDeleted,
 			TargetType:  "message",
 			TargetID:    messageID.String(),
+			ChannelID:   channelID,
 		})
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1892,6 +1893,7 @@ func (m *Module) handlePin(w http.ResponseWriter, r *http.Request) {
 			Action:      auditlog.ActionMessagePinned,
 			TargetType:  "message",
 			TargetID:    messageID.String(),
+			ChannelID:   channelID,
 		})
 	}
 	sharedhttp.WriteJSON(w, http.StatusOK, view)
@@ -1953,6 +1955,7 @@ func (m *Module) handleUnpin(w http.ResponseWriter, r *http.Request) {
 			Action:      auditlog.ActionMessageUnpinned,
 			TargetType:  "message",
 			TargetID:    messageID.String(),
+			ChannelID:   channelID,
 		})
 	}
 	w.WriteHeader(http.StatusNoContent)

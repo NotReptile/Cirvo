@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
+	"github.com/NotReptile/Cirvo/libs/shared-go/musicbot"
 	"github.com/NotReptile/Cirvo/libs/shared-go/retention"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/auditlog"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/authctx"
@@ -29,6 +31,7 @@ type adminUserView struct {
 	CreatedAt     time.Time  `json:"createdAt"`
 	LastSeenAt    *time.Time `json:"lastSeenAt,omitempty"`
 	ActiveSession bool       `json:"activeSession"`
+	PresenceMode  string     `json:"presenceMode"`
 }
 
 type adminUsersResponse struct {
@@ -41,17 +44,18 @@ type banRequest struct {
 }
 
 type metricsView struct {
-	UserCount              int   `json:"userCount"`
-	BannedUserCount        int   `json:"bannedUserCount"`
-	WorkspaceCount         int   `json:"workspaceCount"`
-	ChannelCount           int   `json:"channelCount"`
-	MessageCount           int64 `json:"messageCount"`
-	ActiveSessions24h      int   `json:"activeSessions24h"`
-	StorageBytes           int64 `json:"storageBytes"`
-	MediaObjectCount       int64 `json:"mediaObjectCount"`
-	DatabaseSizeBytes      int64 `json:"databaseSizeBytes"`
-	StorageQuotaBytes      int64 `json:"storageQuotaBytes"`
-	StorageQuotaUsedRatio  float64 `json:"storageQuotaUsedRatio,omitempty"`
+	MusicLibraryBytes     *int64  `json:"musicLibraryBytes,omitempty"`
+	UserCount             int     `json:"userCount"`
+	BannedUserCount       int     `json:"bannedUserCount"`
+	WorkspaceCount        int     `json:"workspaceCount"`
+	ChannelCount          int     `json:"channelCount"`
+	MessageCount          int64   `json:"messageCount"`
+	ActiveSessions24h     int     `json:"activeSessions24h"`
+	StorageBytes          int64   `json:"storageBytes"`
+	MediaObjectCount      int64   `json:"mediaObjectCount"`
+	DatabaseSizeBytes     int64   `json:"databaseSizeBytes"`
+	StorageQuotaBytes     int64   `json:"storageQuotaBytes"`
+	StorageQuotaUsedRatio float64 `json:"storageQuotaUsedRatio,omitempty"`
 }
 
 func (m *Module) requireRoot(w http.ResponseWriter, r *http.Request) (uuid.UUID, bool) {
@@ -121,7 +125,11 @@ func (m *Module) handleListUsers(w http.ResponseWriter, r *http.Request) {
 		          select 1 from user_sessions s
 		          where s.user_id = u.id and s.revoked_at is null
 		            and s.last_seen_at > now() - interval '24 hours'
-		        ) as active_session
+		        ) as active_session,
+		        case when u.presence_mode = 'invisible' or not exists (
+		          select 1 from user_sessions s where s.user_id = u.id and s.revoked_at is null
+		          and s.last_seen_at > now() - interval '5 minutes'
+		        ) then 'offline' else u.presence_mode end
 		 from users u
 		 where $1 = '' or lower(u.email) like $1 or lower(u.username) like $1
 		   or coalesce(lower(u.display_name), '') like $1
@@ -149,13 +157,15 @@ func (m *Module) handleListUsers(w http.ResponseWriter, r *http.Request) {
 			createdAt     time.Time
 			lastSeenAt    *time.Time
 			activeSession bool
+			mode          string
 		)
-		if err := rows.Scan(&id, &email, &username, &display, &isRoot, &bannedAt, &bannedReason, &createdAt, &lastSeenAt, &activeSession); err != nil {
+		if err := rows.Scan(&id, &email, &username, &display, &isRoot, &bannedAt, &bannedReason, &createdAt, &lastSeenAt, &activeSession, &mode); err != nil {
 			m.logger.Error("admin users scan failed", "error", err)
 			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
 			return
 		}
 		view := adminUserView{
+			PresenceMode:  mode,
 			ID:            id.String(),
 			Email:         email,
 			Username:      username,
@@ -368,6 +378,11 @@ func (m *Module) handleMetrics(w http.ResponseWriter, r *http.Request) {
 
 	snap := m.settings.Get(r.Context())
 	view.StorageQuotaBytes = snap.StorageQuotaBytes
+	if bots, err := serversettings.LoadBots(r.Context(), m.db); err == nil {
+		if size, err := musicbot.LibraryBytes(r.Context(), os.Getenv("CIRVO_MUSIC_LIBRARY_DIR"), bots.MusicLibraryFolder); err == nil {
+			view.MusicLibraryBytes = &size
+		}
+	}
 	if snap.StorageQuotaBytes > 0 {
 		view.StorageQuotaUsedRatio = float64(view.StorageBytes) / float64(snap.StorageQuotaBytes)
 	}

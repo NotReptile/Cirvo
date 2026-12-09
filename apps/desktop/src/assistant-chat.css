@@ -10,26 +10,11 @@
   background: #40af7d;
 }
 
+.assistant-profile .user-profile-avatar-wrap > .assistant-avatar {width:100%;height:100%;border-radius:50%;}
+
 .user-profile-popup.assistant-profile {
-  border-radius: 20px;
   z-index: 100;
 }
-.assistant-profile .assistant-profile-header {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 14px;
-  padding: 22px 18px 18px;
-  background: linear-gradient(122deg, color-mix(in srgb, var(--accent) 22%, var(--bg-elev)), var(--bg-elev) 78%);
-}
-.assistant-profile .assistant-profile-avatar {
-  width: 54px;
-  height: 54px;
-  border-radius: 17px;
-}
-.assistant-profile .assistant-profile-header button { align-self: start; }
-.assistant-profile-identity h3 { margin: 0 0 4px; font-size: 19px; line-height: 1.3; }
-.assistant-profile .assistant-handle { letter-spacing: 0.02em; }
 .assistant-profile-details {
   display: grid;
   gap: 10px;

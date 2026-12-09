@@ -25,7 +25,7 @@ The demo workspace uses Prism with a custom background, 25% panel opacity and no
 
 ![An assistant reply with a heading, list and code block in the demo chat](docs/images/prism-assistant.png)
 
-![A fictional member editing their profile in Prism](docs/images/prism-profile.png)
+![Mira’s member profile in the Luma Studio demo workspace](docs/images/prism-profile.png)
 
 </details>
 
@@ -192,7 +192,7 @@ Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 
 ![Ответ ассистента с заголовком, списком и блоком кода](docs/images/prism-assistant.png)
 
-![Редактор профиля вымышленного участника в теме «Призма»](docs/images/prism-profile.png)
+![Карточка Миры на демонстрационном сервере Luma Studio](docs/images/prism-profile.png)
 
 </details>
 

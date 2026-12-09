@@ -127,7 +127,7 @@ test("assistant profiles from message avatar and name follow their anchor withou
     });
     qa.render();
   });
-  const message = page.locator('[data-id="qa-profile-answer"]');
+  const message = page.locator('.message[data-id="qa-profile-answer"]');
   const avatar = message.locator(".assistant-avatar");
   const author = message.locator(".profile-name-button");
   const popup = page.locator(".user-profile-popup.assistant-profile");

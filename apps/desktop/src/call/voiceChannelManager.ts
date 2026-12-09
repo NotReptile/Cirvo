@@ -3,13 +3,14 @@ import type { RealtimeClient, RealtimeEvent } from "../realtime/realtimeClient";
 import { buildAudioConstraints, buildVideoConstraints, getScreenShareOptions } from "./voiceSettings";
 import {
   applyContentHint,
+  tuneScreenReceiver,
   applySenderTuning,
   resolveCodec,
   resolveMode,
   type ScreenShareOptions,
 } from "./screenShareTuning";
 import { VideoStatsCollector, type VideoStatsSnapshot } from "./videoStats";
-import { acquireScreenShareStream, isScreenShareCancelled, releaseScreenShare, watchScreenAudio } from "./screenSharePicker";
+import { acquireScreenShareStream, isScreenShareCancelled, releaseScreenShare, updateScreenCaptureQuality, watchScreenAudio } from "./screenSharePicker";
 import { wrapMicStream, type MicPipeline } from "./denoiser";
 import { wrapCameraTrack, type CameraPipeline } from "./videoEffects";
 import { SfuSession } from "./sfuSession";
@@ -165,6 +166,10 @@ const IDLE: VoiceSnapshot = {
 };
 
 export class VoiceChannelManager {
+  private rosterTimer?: ReturnType<typeof setInterval>;
+  private rosterRead?: JoinResponse;
+  private rosterResult?: Promise<void>;
+  private rosterRevision = 0;
   private snapshot: VoiceSnapshot = { ...IDLE };
   private listeners = new Set<Listener>();
   private localStream: MediaStream | null = null;
@@ -243,6 +248,12 @@ export class VoiceChannelManager {
       this.videoStreams.set(track, stream);
     }
     return stream;
+  }
+
+  updateRemoteScreenPlayout(sessionId: string, track: MediaStreamTrack, height: number): void {
+    const pc = this.sfu?.getPeerConnections().sub ?? this.peers.get(sessionId)?.pc;
+    const receiver = pc?.getReceivers().find(r => r.track === track);
+    if (receiver) tuneScreenReceiver(receiver, height);
   }
 
   private meshTrack(sessionId: string, field: "camera_mid" | "screen_video_mid" | "microphone_mid" | "screen_audio_mid"): MediaStreamTrack | undefined {
@@ -441,7 +452,9 @@ export class VoiceChannelManager {
         } catch (error) {
           if (!this.leaving) await this.handleJoinFailure(current, error);
         }
-      } else if (typeof current.self.revision === "number") {
+      } else {
+        void this.reloadVoiceRoster(current.channelId);
+        if (typeof current.self.revision !== "number") return;
         this.applyModeration({
           workspaceId: current.workspaceId ?? "",
           userId: current.self.userId,
@@ -476,7 +489,12 @@ export class VoiceChannelManager {
         if (!this.peers.has(other.sessionId)) await this.dialPeer(other);
       }
     }
-    if (!this.leaving) this.update({ state: "active", pendingChannelId: null });
+    if (!this.leaving) {
+      this.update({ state: "active", pendingChannelId: null });
+      clearInterval(this.rosterTimer);
+      void this.reloadVoiceRoster(channelId);
+      this.rosterTimer = setInterval(() => void this.reloadVoiceRoster(channelId), 15000);
+    }
   }
 
   private async handleJoinFailure(joined: JoinResponse, error: unknown): Promise<boolean> {
@@ -505,13 +523,15 @@ export class VoiceChannelManager {
   }
 
   private clearMembership(error: string | null = null): void {
+    clearInterval(this.rosterTimer);
+    this.rosterRead = undefined;
     this.realtime.setVoiceLease?.(null);
     this.closeTransport();
     this.tearDownLocal();
     this.membership = null;
     this.pendingStates.clear();
     this.syncRequested = false;
-    this.snapshot = { ...IDLE, error };
+    this.snapshot = { ...IDLE, muted: this.snapshot.muted, error };
     this.emit();
   }
 
@@ -941,8 +961,11 @@ export class VoiceChannelManager {
         this.iceServers = config.iceServers ?? [];
         return this.iceServers;
       },
-      onRemoteChange: () => {
+      onRemoteChange: (sessionId) => {
         if (this.sfu !== session || this.snapshot.channelId !== channelId) return;
+        if (sessionId && !this.snapshot.participants.some(p => p.sessionId === sessionId)) {
+          void this.reloadVoiceRoster(channelId);
+        }
         this.update({ participants: this.snapshot.participants.map(participant => this.withTrackState(channelId, participant)) });
       },
       onStateChange: (state) => {
@@ -964,14 +987,33 @@ export class VoiceChannelManager {
 
   private async reloadVoiceRoster(channelId: string): Promise<void> {
     const expected = this.membership;
+    if (!expected || this.leaving) return;
+    if (this.rosterRead === expected) return this.rosterResult;
+    const revision = this.rosterRevision;
+    this.rosterRead = expected;
+    this.rosterResult = this.readVoiceRoster(channelId, expected, revision);
+    return this.rosterResult;
+  }
+
+  private async readVoiceRoster(channelId: string, expected: JoinResponse, revision: number): Promise<void> {
     try {
       const data = await this.http.get<{ items: VoiceParticipant[] }>(
         `/api/v1/channels/${channelId}/voice/participants`
       );
-      if (this.snapshot.channelId !== channelId || this.membership !== expected) return;
-      this.update({ participants: (data.items ?? []).map(participant => this.withTrackState(channelId, participant)) });
+      if (this.snapshot.channelId !== channelId || this.membership !== expected || this.leaving ||
+          revision !== this.rosterRevision || !Array.isArray(data.items)) return;
+      const bySession = new Map(this.snapshot.participants.map(p => [p.sessionId, p]));
+      const roster = data.items.filter(p => p.sessionId !== expected.self.sessionId);
+      for (const p of roster) {
+        if (this.sfu && !bySession.has(p.sessionId)) this.sendStateTo(p.sessionId);
+      }
+      const self = bySession.get(expected.self.sessionId) ?? expected.self;
+      const participants = [self, ...roster.map(p => this.withTrackState(channelId, p))];
+      if (JSON.stringify(this.snapshot.participants) !== JSON.stringify(participants)) this.update({ participants });
     } catch {
       // The next voice event or reconnect will retry convergence.
+    } finally {
+      if (this.rosterRead === expected) this.rosterRead = undefined;
     }
   }
 
@@ -1021,8 +1063,13 @@ export class VoiceChannelManager {
     }
     if (p.channel_id !== this.snapshot.channelId) return;
     // Принимаем только трафик от участников этого же voice-канала.
-    const known = this.snapshot.participants.some((x) => x.sessionId === p.from_session_id);
-    if (!known) return;
+    const known = () => this.snapshot.participants.some(x => x.sessionId === p.from_session_id);
+    if (!known()) {
+      if (event.event !== "voice.offer" && event.event !== "voice.ice") return;
+      const membership = this.membership;
+      await this.reloadVoiceRoster(p.channel_id);
+      if (this.leaving || this.membership !== membership || this.snapshot.channelId !== p.channel_id || !known()) return;
+    }
 
     switch (event.event) {
       case "voice.offer":
@@ -1046,8 +1093,15 @@ export class VoiceChannelManager {
     if (!this.screenTrack) return;
     const mode = resolveMode((options ?? getScreenShareOptions()).mode, quality);
     applyContentHint(this.screenTrack, mode);
-    this.screenEncoding = { mode, quality, codec: this.screenEncoding?.codec ?? "default" };
+    const encoding: ScreenEncoding = { mode, quality, codec: this.screenEncoding?.codec ?? "default" };
+    this.screenEncoding = encoding;
     const track = this.screenTrack;
+    try {
+      await updateScreenCaptureQuality(track, quality);
+    } catch (error) {
+      console.warn("[screen-share] capture constraints unavailable", error);
+    }
+    if (this.screenEncoding !== encoding || this.screenTrack !== track) return;
     if (this.sfu) {
       await this.sfu.applyVideoEncoding(track, quality, mode);
       return;
@@ -1067,15 +1121,22 @@ export class VoiceChannelManager {
   private readonly videoStats = new VideoStatsCollector();
 
   async collectVideoStats(): Promise<VideoStatsSnapshot> {
-    const pcs: Array<{ pc: RTCPeerConnection; role: "pub" | "sub" | "mesh" }> = [];
+    const streams: Array<{ pc: RTCPeerConnection; track: MediaStreamTrack }> = [];
+    const addRemote = (pc: RTCPeerConnection, sessionId: string): void => {
+      const track = this.getRemoteVideoStream(sessionId, "screen")?.getVideoTracks()[0];
+      if (track) streams.push({ pc, track });
+    };
     if (this.sfu) {
       const { pub, sub } = this.sfu.getPeerConnections();
-      if (pub) pcs.push({ pc: pub, role: "pub" });
-      if (sub) pcs.push({ pc: sub, role: "sub" });
+      if (pub && this.screenTrack) streams.push({ pc: pub, track: this.screenTrack });
+      if (sub) for (const participant of this.snapshot.participants) addRemote(sub, participant.sessionId);
     } else {
-      for (const peer of this.peers.values()) pcs.push({ pc: peer.pc, role: "mesh" });
+      for (const [sessionId, { pc }] of this.peers) {
+        if (this.screenTrack) streams.push({ pc, track: this.screenTrack });
+        addRemote(pc, sessionId);
+      }
     }
-    return this.videoStats.collect(pcs);
+    return this.videoStats.collect(streams);
   }
 
   private handleState(p: RelayPayload): void {
@@ -1159,6 +1220,7 @@ export class VoiceChannelManager {
 
   private handleVoiceJoined(p: VoiceEventPayload | undefined): void {
     if (!p || p.channelId !== this.snapshot.channelId) return;
+    this.rosterRevision++;
     if (p.sessionId === this.snapshot.selfSessionId) return;
     const existing = this.snapshot.participants.find((x) => x.sessionId === p.sessionId);
     if (p.membershipId && p.membershipId === existing?.membershipId) return;
@@ -1198,6 +1260,7 @@ export class VoiceChannelManager {
 
   private handleVoiceLeft(p: VoiceEventPayload | undefined): void {
     if (!p || p.channelId !== this.snapshot.channelId) return;
+    this.rosterRevision++;
     const participant = this.snapshot.participants.find((x) => x.sessionId === p.sessionId);
     if (p.membershipId && participant?.membershipId && p.membershipId !== participant.membershipId) return;
     if (p.sessionId === this.snapshot.selfSessionId) {

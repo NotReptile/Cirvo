@@ -28,7 +28,7 @@ var AllActions = []string{
 	"channel.create", "channel.update", "channel.delete", "channel.manage_members",
 	"message.moderate", "invite.manage", "audit.read", "member.manage_role", "member.kick",
 	"message.write", "message.react", "message.attach", "message.mention", "message.mention_everyone",
-	"workspace.update", "workspace.delete", "channel.view",
+	"workspace.update", "workspace.delete", "channel.view", "role.manage",
 	VoiceMoveMembers, VoiceMuteMembers, VoiceDeafenMembers, VoiceDisconnectMembers,
 }
 
@@ -46,7 +46,7 @@ func LegacyActions(role string) []string {
 	result = append(result, "channel.create", "channel.update", "channel.delete", "channel.manage_members",
 		"message.moderate", "invite.manage", "audit.read", "member.kick", "message.mention_everyone", VoiceMoveMembers, VoiceMuteMembers, VoiceDeafenMembers, VoiceDisconnectMembers)
 	if role == "admin" {
-		result = append(result, "workspace.update", "member.manage_role")
+		result = append(result, "workspace.update", "member.manage_role", "role.manage")
 	}
 	return result
 }
@@ -54,11 +54,12 @@ func LegacyActions(role string) []string {
 // Snapshot evaluates all actions after loading membership and masks once.
 // A missing role assignment retains the legacy primary-role fallback.
 type Snapshot struct {
-	Role           string
-	Member         bool
-	Base           map[Action]bool
-	Private        bool
-	ExplicitMember bool
+	Role               string
+	Member             bool
+	Base               map[Action]bool
+	AudienceConfigured bool
+	Private            bool
+	ExplicitMember     bool
 	// ParentBlocked is an independent boundary: child grants cannot expose a
 	// channel whose ancestor is invisible, missing, or cyclic.
 	ParentBlocked               bool
@@ -87,6 +88,9 @@ func (s Snapshot) Allows(action Action) bool {
 	}
 	if s.Role == roleOwner {
 		return true
+	}
+	if action == ChannelView && s.Private && s.AudienceConfigured {
+		return !s.UserDeny[action] && (s.UserGrant[action] || s.ExplicitMember || (s.ChannelGrant[action] && !s.ChannelDeny[action]))
 	}
 	allowed := s.Base[action]
 	if action == ChannelView && s.Private {
@@ -154,7 +158,7 @@ func LoadChannels(ctx context.Context, db Querier, workspaceID, userID, channelI
 	 union
 	 select p.id, p.parent_channel_id from channels p join candidates child on p.id = child.parent_channel_id
 	 where p.workspace_id = $1
-	) select c.id, c.parent_channel_id, c.is_private,
+	) select c.id, c.parent_channel_id, c.is_private, c.audience_configured,
 	 exists(select 1 from channel_members cm where cm.channel_id = c.id and cm.user_id = $2),
 	 coalesce(caro.granted_actions, '{}'), coalesce(caro.denied_actions, '{}'),
 	 coalesce(cro.granted_actions, '{}'), coalesce(cro.denied_actions, '{}'),
@@ -172,15 +176,15 @@ func LoadChannels(ctx context.Context, db Querier, workspaceID, userID, channelI
 	for rows.Next() {
 		var id uuid.UUID
 		var parentID *uuid.UUID
-		var private, explicit bool
+		var private, configured, explicit bool
 		var catGrant, catDeny, chGrant, chDeny, userGrant, userDeny []string
-		if err := rows.Scan(&id, &parentID, &private, &explicit, &catGrant, &catDeny, &chGrant, &chDeny, &userGrant, &userDeny); err != nil {
+		if err := rows.Scan(&id, &parentID, &private, &configured, &explicit, &catGrant, &catDeny, &chGrant, &chDeny, &userGrant, &userDeny); err != nil {
 			return nil, err
 		}
 		s, ok := result[id]
 		if !ok {
 			s = base
-			s.Private, s.ExplicitMember = private, explicit
+			s.Private, s.AudienceConfigured, s.ExplicitMember = private, configured, explicit
 			s.CategoryGrant, s.CategoryDeny = map[Action]bool{}, map[Action]bool{}
 			s.ChannelGrant, s.ChannelDeny = map[Action]bool{}, map[Action]bool{}
 			s.UserGrant, s.UserDeny = actionSet(userGrant), actionSet(userDeny)

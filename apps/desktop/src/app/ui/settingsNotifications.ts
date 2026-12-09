@@ -1,11 +1,13 @@
 import { bindEvent } from "../dom";
 
 import { t } from "../i18n";
+import { escapeHtml } from "../util/html";
 
 import type { NotificationSoundKind, Ringtone } from "../notificationSettings";
 
 import {
   getNotificationSettings,
+  importAlert,
   playNotificationSound,
   previewRingtone,
   SOUND_LABELS,
@@ -79,13 +81,15 @@ export function renderSettingsNotificationsTab(): string {
       <div class="settings-row" style="margin-top: 8px; display: flex; gap: 8px; align-items: center;">
         <select id="notif-sound-kind" class="settings-select">
           ${(Object.keys(SOUND_LABELS) as NotificationSoundKind[])
+            .filter(k => k !== "custom" || s.customSoundName)
             .map(
               (k) =>
-                `<option value="${k}"${s.sound === k ? " selected" : ""}>${t(`sound.${k}`)}</option>`,
+                `<option value="${k}"${s.sound === k ? " selected" : ""}>${k === "custom" ? escapeHtml(s.customSoundName!) : t(`sound.${k}`)}</option>`,
             )
             .join("")}
         </select>
         <button id="notif-sound-test" class="primary">${t("nt.sound.test")}</button>
+        ${audioFileControl("notification")}
       </div>
     </div>
     <div class="settings-section">
@@ -93,9 +97,10 @@ export function renderSettingsNotificationsTab(): string {
       <label class="settings-check"><input type="checkbox" id="notif-ring" ${s.ringtoneEnabled ? "checked" : ""}><span>${t("nt.ring.toggle")}</span></label>
       <div class="settings-row notification-audio-row">
         <select id="notif-ring-kind" class="settings-select" aria-label="${t("nt.ring.title")}">
-          ${(["double","soft"] as const).map(k => `<option value="${k}" ${k === s.ringtone ? "selected" : ""}>${t("nt.ring."+k)}</option>`).join("")}
+          ${(["double","soft","orbit","rise","custom"] as const).filter(k => k !== "custom" || s.customRingName).map(k => `<option value="${k}" ${k === s.ringtone ? "selected" : ""}>${k === "custom" ? escapeHtml(s.customRingName!) : t("nt.ring."+k)}</option>`).join("")}
         </select>
         <button id="notif-ring-test" class="primary">${t("nt.sound.test")}</button>
+        ${audioFileControl("ring")}
       </div>
     </div>
 
@@ -112,12 +117,29 @@ export function renderSettingsNotificationsTab(): string {
   `;
 }
 
+function audioFileControl(slot: string): string {
+  return `<label class="alert-file">${t("nt.file")}<input type="file" accept="audio/*" data-audio-file="${slot}"></label><small role="status" data-audio-error="${slot}"></small>`;
+}
+
 export function attachSettingsNotificationsHandlers(): void {
   if (
     uiContext.state.modal !== "settings" ||
     uiContext.state.settings.tab !== "notifications"
   )
     return;
+  for (const input of uiContext.rootEl.querySelectorAll<HTMLInputElement>("[data-audio-file]")) {
+    const slot = input.dataset.audioFile === "ring" ? "ring" : "notification";
+    bindEvent(input, "change", async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      input.disabled = true;
+      try { await importAlert(slot, file); render(); }
+      catch {
+        const error = uiContext.rootEl.querySelector(`[data-audio-error="${slot}"]`);
+        if (error) error.textContent = t("nt.file.error");
+      } finally { input.disabled = false; input.value = ""; }
+    }, "alert-file-" + slot);
+  }
   bindEvent(uiContext.rootEl.querySelector<HTMLInputElement>("#notif-ring"), "change", e => {
     updateNotificationSettings({ringtoneEnabled:(e.currentTarget as HTMLInputElement).checked});
     render();

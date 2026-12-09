@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/NotReptile/Cirvo/libs/shared-go/channelacl"
+	"github.com/google/uuid"
 )
 
 // Missing channels are valid only for notifications unrelated to channel content.
@@ -30,7 +30,7 @@ func (m *Module) visibleChannelIDs(ctx context.Context, user uuid.UUID, before t
 	seen := map[uuid.UUID]bool{}
 	rawIDs := map[uuid.UUID][]string{}
 	rows, err := m.db.Query(ctx, `select distinct payload->>'channelId' from user_notifications
-	 where user_id = $1 and created_at < $2 and coalesce(payload->>'channelId', '') <> ''`, user, before)
+	 where user_id = $1 and created_at <= $2 and coalesce(payload->>'channelId', '') <> ''`, user, before)
 	if err != nil {
 		return nil, err
 	}

@@ -14,21 +14,23 @@ test("server actions control menus and composer independently of primary role", 
     const qa = (window as any).__CIRVO_QA__;
     qa.state().workspaces[0].role = "member";
     qa.state().workspaceMenu = { workspaceId: "qa-ws", x: 10, y: 10 };
-    caps.workspaceCapabilities.set("qa-ws", { mode: "known", actions: ["workspace.update"] });
+    caps.workspaceCapabilities.set("qa-ws", { mode: "known", actions: ["role.manage"] });
     caps.channelCapabilities.set("qa-chat", { mode: "known", actions: ["channel.view"] });
     qa.render();
   });
   await expect(page.locator('[data-workspace-action="manage-roles"]')).toBeVisible();
+  await expect(page.locator('[data-workspace-action="upload-icon"]')).toHaveCount(0);
   await expect(page.locator("#send-form textarea[name=body]")).toBeDisabled();
   await expect(page.locator(".action-react")).toHaveCount(0);
   await page.evaluate(async () => {
     const caps = (window as any).__CIRVO_QA__.capabilities;
     const qa = (window as any).__CIRVO_QA__;
     qa.state().workspaces[0].role = "owner";
-    caps.workspaceCapabilities.set("qa-ws", { mode: "known", actions: [] });
+    caps.workspaceCapabilities.set("qa-ws", { mode: "known", actions: ["workspace.update"] });
     qa.render();
   });
   await expect(page.locator('[data-workspace-action="manage-roles"]')).toHaveCount(0);
+  await expect(page.locator('[data-workspace-action="upload-icon"]')).toBeVisible();
 });
 
 for (const status of [404, 403, 500]) {

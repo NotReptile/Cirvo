@@ -84,20 +84,17 @@ export function summarizeReport(
   let out: OutboundVideoStats | null = null;
   const inbound: InboundVideoStats[] = [];
   let rttMs: number | null = null;
-  let available: number | null = null;
-
-  for (const s of stats.values()) {
-    if (s.type === "candidate-pair" && (s.nominated === true || s.state === "succeeded")) {
-      const rtt = num(s.currentRoundTripTime);
-      if (rtt !== null && s.nominated === true) rttMs = rtt * 1000;
-      const a = num(s.availableOutgoingBitrate);
-      if (a !== null && s.nominated === true) available = a / 1000;
-    }
-  }
+  const nominated = [...stats.values()].filter(s => s.type === "candidate-pair" && s.nominated === true);
 
   for (const s of stats.values()) {
     const kind = str(s.kind) ?? str(s.mediaType);
-    if (kind !== "video") continue;
+    if (kind !== "video" || (s.type !== "outbound-rtp" && s.type !== "inbound-rtp")) continue;
+    const transport = stats.get(str(s.transportId) ?? "");
+    const pair = transport?.selectedCandidatePairId
+      ? stats.get(String(transport.selectedCandidatePairId))
+      : nominated.length === 1 ? nominated[0] : undefined;
+    const rtt = num(pair?.currentRoundTripTime);
+    if (rtt !== null) rttMs = Math.max(rttMs ?? 0, rtt * 1000);
     const prev = prevStore.get(s.id);
     const dt = prev ? s.timestamp - prev.ts : 0;
     const codecStat = str(s.codecId) ? stats.get(s.codecId as string) : undefined;
@@ -111,12 +108,13 @@ export function summarizeReport(
       const dEnc = encTime !== null && prev?.codecTime !== undefined ? encTime - prev.codecTime : null;
       const bitrate = ratePerSec(bytes, prev?.bytes, dt);
       const reason = str(s.qualityLimitationReason);
+      const available = num(pair?.availableOutgoingBitrate);
       out = {
         fps: round(num(s.framesPerSecond) ?? ratePerSec(frames, prev?.frames, dt), 0),
         width: num(s.frameWidth),
         height: num(s.frameHeight),
         bitrateKbps: bitrate === null ? null : round((bitrate * 8) / 1000),
-        availableKbps: round(available),
+        availableKbps: available === null ? null : Math.round(available / 1000),
         encodeMs:
           dEnc !== null && dFrames !== null && dFrames > 0 ? round((dEnc / dFrames) * 1000, 1) : null,
         codec,
@@ -191,7 +189,7 @@ export function diagnose(s: VideoStatsSnapshot, targetFps?: number, maxKbps?: nu
     } else if (o.limitationReason === "bandwidth") {
       hints.push("Браузер урезает качество из-за пропускной способности канала до сервера.");
     }
-    if (o.availableKbps !== null && o.bitrateKbps !== null && o.availableKbps > 0 && o.availableKbps < (maxKbps ?? Infinity) * 0.7 && o.limitationReason !== "none") {
+    if (maxKbps !== undefined && o.availableKbps !== null && o.availableKbps > 0 && o.availableKbps < maxKbps * 0.7 && o.limitationReason === "bandwidth") {
       hints.push("Оценка канала ниже потолка битрейта пресета: упираемся в сеть, а не в настройки.");
     }
     if (o.fps !== null && targetFps && o.fps < targetFps * 0.7 && (o.limitationReason === null || o.limitationReason === "none")) {
@@ -214,18 +212,20 @@ export function diagnose(s: VideoStatsSnapshot, targetFps?: number, maxKbps?: nu
 }
 
 export class VideoStatsCollector {
-  private prev = new Map<string, Prev>();
+  private prev = new WeakMap<RTCPeerConnection, Map<string, Prev>>();
 
   async collect(
-    pcs: Array<{ pc: RTCPeerConnection; role: "pub" | "sub" | "mesh" }>,
+    streams: Array<{ pc: RTCPeerConnection; track: MediaStreamTrack }>,
   ): Promise<VideoStatsSnapshot> {
     let out: OutboundVideoStats | null = null;
     const inbound: InboundVideoStats[] = [];
     let rttMs: number | null = null;
-    for (const { pc } of pcs) {
+    for (const { pc, track } of streams) {
       try {
-        const report = await pc.getStats();
-        const snap = summarizeReport(report as unknown as ReportLike, this.prev);
+        const report = await pc.getStats(track);
+        let previous = this.prev.get(pc);
+        if (!previous) this.prev.set(pc, previous = new Map());
+        const snap = summarizeReport(report as unknown as ReportLike, previous);
         if (snap.out && (!out || (snap.out.bitrateKbps ?? 0) > (out.bitrateKbps ?? 0))) out = snap.out;
         inbound.push(...snap.inbound);
         if (snap.rttMs !== null) rttMs = rttMs === null ? snap.rttMs : Math.max(rttMs, snap.rttMs);
@@ -239,7 +239,7 @@ export class VideoStatsCollector {
   }
 
   reset(): void {
-    this.prev.clear();
+    this.prev = new WeakMap();
   }
 }
 

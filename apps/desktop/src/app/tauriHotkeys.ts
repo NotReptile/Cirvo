@@ -128,6 +128,8 @@ const registered = new Map<ActionId, string>();
 // "unsupported" — не Tauri-десктоп (web) или плагин не загрузился;
 // "off" — биндинг выключен или не global-eligible.
 export type GlobalStatus = "registered" | "failed" | "bare" | "unsupported" | "off";
+const registrationErrors = new Map<ActionId,string>();
+export function globalRegistrationError(id: ActionId): string {return registrationErrors.get(id) ?? "";}
 const statusMap = new Map<ActionId, GlobalStatus>();
 let pluginLoaded: boolean | null = null; // null = ещё не проверяли
 
@@ -149,7 +151,14 @@ export function setHandlers(id: ActionId, h: ActionHandlers): void {
 // текущий chord из getBinding и (пере)зарегистрировать. Вызывается из
 // `installGlobalKeyboardShortcuts` после `registerHotkeyActions` и из
 // rebind-handler'ов в hotkeys-табе.
-export async function syncGlobalShortcuts(
+let syncPending = Promise.resolve();
+
+export function syncGlobalShortcuts(getBinding: (id: ActionId) => {chord: KeyChord | null; enabled: boolean}): Promise<void> {
+  syncPending = syncPending.catch(() => {}).then(() => registerBindings(getBinding));
+  return syncPending;
+}
+
+async function registerBindings(
   getBinding: (id: ActionId) => { chord: KeyChord | null; enabled: boolean }
 ): Promise<void> {
   const plugin = await loadPlugin();
@@ -217,12 +226,14 @@ export async function syncGlobalShortcuts(
         else if (h.down) h.down();
       });
       registered.set(id, next);
+      registrationErrors.delete(id);
       statusMap.set(id, "registered");
       console.info(`[global-shortcut] registered ${id} → ${next}`);
     } catch (err) {
       // Конфликт с системным хоткеем, голая клавиша без модификатора,
       // которую OS не отдаёт глобально, или Tauri не дал разрешение —
       // фоллбэк на window-listener (работает только в фокусе).
+      registrationErrors.set(id, `${next}: ${String(err)}`);
       statusMap.set(id, "failed");
       console.warn(`[global-shortcut] FAILED to register ${id} → ${next}:`, err);
     }

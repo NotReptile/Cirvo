@@ -2,7 +2,7 @@ import { getAppearance } from "../appearance";
 import { icon } from "../icons";
 import { uiContext } from "../state";
 import type { AuditDescription, AuditEntry } from "../types";
-import { shortId } from "../util/format";
+
 import { escapeHtml } from "../util/html";
 import { isDeafened } from "./loaders";
 import { resolveAuthorAppearance } from "./profileAppearance";
@@ -142,28 +142,36 @@ export function describeAuditEntry(e: AuditEntry): AuditDescription {
     case "channel":
     case "channel_member": {
       const ch = uiContext.state.channels.find((c) => c.id === e.targetId);
-      target = ch ? `#${ch.name}` : `канал ${shortId(e.targetId)}`;
+      target = ch ? `#${ch.name}` : "недоступный канал";
       break;
     }
     case "workspace": {
       const ws = uiContext.state.workspaces.find((w) => w.id === e.targetId);
-      target = ws ? ws.name : `воркспейс ${shortId(e.targetId)}`;
+      target = ws ? ws.name : "сервер";
       break;
     }
     case "message":
-      target = `сообщение ${shortId(e.targetId)}`;
+      target = "";
+      break;
+    case "role":
+      target = uiContext.state.wsRoles.find((role) => role.id === e.targetId)?.name ?? "";
+      break;
+    case "category":
+      target = uiContext.state.categories.find((category) => category.id === e.targetId)?.name ?? "";
       break;
     case "invite":
-      target = `инвайт ${shortId(e.targetId)}`;
+      target = "";
       break;
     case "server_settings":
     case "server":
       target = "";
       break;
     default:
-      target = `${e.targetType} ${shortId(e.targetId)}`;
+      target = "";
   }
 
+  const channel = e.channelId && uiContext.state.channels.find(c => c.id === e.channelId);
+  if (channel) target = [target, `в канале #${channel.name}`].filter(Boolean).join(" ");
   if (info) {
     return { icon: info.icon, actor, verb: info.ru, target, raw: false };
   }
@@ -220,7 +228,7 @@ export function authorBadge(
 export function describePeer(userId: string | null): string {
   if (!userId) return "—";
   const appearance = resolveAuthorAppearance(userId);
-  return appearance.displayName || appearance.username || userId.slice(0, 8);
+  return appearance.displayName || appearance.username || "Участник";
 }
 
 export function formatDuration(ms: number): string {

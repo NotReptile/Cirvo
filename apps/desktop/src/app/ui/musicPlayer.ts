@@ -4,6 +4,7 @@ import { t } from "../i18n";
 import { uiContext } from "../state";
 import { escapeHtml } from "../util/html";
 import { attachMusicResize } from "./musicPlayerResize";
+import { setSliderFill } from "./shell";
 
 import { attachMusicWheel } from "./musicWheel";
 import { bindMusicCovers, coverImage } from "./musicCovers";
@@ -166,7 +167,11 @@ function openPlayer(channel: string, scope: string): void {
     const timeline = el<HTMLInputElement>(".music-timeline");
     timeline.hidden = !duration;
     timeline.max = String(duration);
-    if (!timeline.matches(":active") && document.activeElement !== timeline) timeline.value = String(position());
+    if (!duration || timeline.dataset.entry !== track?.entryId || !timeline.matches(":active")) {
+      timeline.value = String(duration ? position() : 0);
+    }
+    timeline.dataset.entry = track?.entryId ?? "";
+    setSliderFill(timeline);
     el("[data-action=remove_current]").hidden = !track?.entryId;
     const stateLabel = track ? t(track.state === "loading" ? "music.prepare" : track.state === "paused" ? "music.paused" : "music.now") : sending ? t("music.adding") : "";
     const stateEl = el("[data-state]");

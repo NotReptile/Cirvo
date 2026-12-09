@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/NotReptile/Cirvo/libs/shared-go/channelacl"
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/authctx"
@@ -36,13 +37,14 @@ func (m *Module) RegisterRoutes(router routing.Router) {
 }
 
 type entryView struct {
-	ID          string    `json:"id"`
-	ActorID     string    `json:"actorId,omitempty"`
-	Action      string    `json:"action"`
-	TargetType  string    `json:"targetType"`
-	TargetID    string    `json:"targetId"`
-	WorkspaceID string    `json:"workspaceId,omitempty"`
-	CreatedAt   time.Time `json:"createdAt"`
+	ChannelID   *uuid.UUID `json:"channelId,omitempty"`
+	ID          string     `json:"id"`
+	ActorID     string     `json:"actorId,omitempty"`
+	Action      string     `json:"action"`
+	TargetType  string     `json:"targetType"`
+	TargetID    string     `json:"targetId"`
+	WorkspaceID string     `json:"workspaceId,omitempty"`
+	CreatedAt   time.Time  `json:"createdAt"`
 }
 
 func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
@@ -88,7 +90,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := m.db.Query(r.Context(),
-		`select id, actor_user_id, workspace_id, action_code, target_type, target_id, created_at
+		`select id, actor_user_id, workspace_id, action_code, target_type, target_id, created_at, channel_id
 		 from audit_log
 		 where workspace_id = $1 and created_at < $2
 		 order by created_at desc
@@ -111,12 +113,13 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 			targetType string
 			targetID   string
 			createdAt  time.Time
+			channelID  *uuid.UUID
 		)
-		if err := rows.Scan(&id, &actorID, &wsID, &action, &targetType, &targetID, &createdAt); err != nil {
+		if err := rows.Scan(&id, &actorID, &wsID, &action, &targetType, &targetID, &createdAt, &channelID); err != nil {
 			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "row scan failed")
 			return
 		}
-		view := entryView{
+		view := entryView{ChannelID: channelID,
 			ID:         id.String(),
 			Action:     action,
 			TargetType: targetType,
@@ -132,6 +135,28 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 		items = append(items, view)
 	}
 
+	if err := rows.Err(); err != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+		return
+	}
+	var channelIDs []uuid.UUID
+	for _, item := range items {
+		if item.ChannelID != nil {
+			channelIDs = append(channelIDs, *item.ChannelID)
+		}
+	}
+	if len(channelIDs) > 0 {
+		visible, err := channelacl.VisibleChannels(r.Context(), m.db, channelIDs, []uuid.UUID{userID})
+		if err != nil {
+			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+			return
+		}
+		for i, item := range items {
+			if item.ChannelID != nil && !visible[userID][*item.ChannelID] {
+				items[i].ChannelID = nil
+			}
+		}
+	}
 	var nextCursor string
 	if len(items) == limit {
 		nextCursor = items[len(items)-1].CreatedAt.Format(time.RFC3339Nano)

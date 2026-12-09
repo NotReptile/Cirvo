@@ -24,12 +24,16 @@ test("dark themes preserve rail controls, wallpaper choice and reduced motion", 
     const qa=(window as any).__CIRVO_QA__, s=qa.state();
     s.modal="settings"; s.settings.tab="appearance"; qa.render();
   });
+  await expect(page.locator('input[name="ap-theme"]')).toHaveCount(3);
+  await page.getByRole("button", {name: "Все темы"}).click();
+  await expect(page.locator('input[name="ap-theme"]')).toHaveCount(12);
   for (const name of ["contour","eclipse","nightfall"]) {
     await page.locator(".theme-"+name).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme",name);
     await expect(page.locator("#ap-remove-wallpaper")).toBeHidden();
     expect(await page.locator(".settings-content-body").evaluate(el=>el.scrollWidth <= el.clientWidth+1)).toBe(true);
   }
+  await page.locator("#ap-theme-catalog").click();
   await page.locator("#ap-motion").check();
   expect(await page.locator("#cirvo-wallpaper").evaluate(el=>getComputedStyle(el,"::before").animationPlayState)).toBe("paused");
   await expect(page.locator(".density-sample")).toHaveCount(2);
@@ -37,15 +41,45 @@ test("dark themes preserve rail controls, wallpaper choice and reduced motion", 
   await expect(page.locator("html")).toHaveAttribute("data-density","compact");
   await page.locator('[data-settings-tab="language"]').click();
   await expect(page.locator(".locale-card")).toHaveCount(2);
-  await page.locator('input[name=settings-time-format][value=h12]').check({force:true});
+  await page.locator('select[name=settings-time-format]').selectOption('h12');
   await expect(page.locator(".locale-clock output")).not.toBeEmpty();
 });
+
+test("workspace settings are opaque and welcome is saved from Overview", async ({page}) => {
+  let welcomeChannel: string | null = null;
+  await page.route("**/api/v1/workspaces/qa-ws/welcome-channel", (route) => {
+    welcomeChannel = route.request().postDataJSON().channelId;
+    return route.fulfill({json: {id: "qa-ws", welcomeChannelId: welcomeChannel}});
+  });
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    const state = qa.state();
+    Object.assign(state.workspaceSettings, {workspaceId: "qa-ws", tab: "overview", draftName: state.workspaces[0].name});
+    state.modal = "workspaceSettings";
+    qa.render();
+  });
+  const settings = page.locator(".ws-settings-modal");
+  await expect(settings).toBeVisible();
+  await expect(settings.locator("nav")).not.toContainText("Канал приветствия");
+  const main = await settings.getByRole("heading", {name: "Основное"}).boundingBox();
+  const welcome = await settings.getByRole("heading", {name: "Приветствие"}).boundingBox();
+  expect(welcome!.y).toBeGreaterThan(main!.y);
+  expect(await settings.evaluate((element) => getComputedStyle(element).backgroundColor)).toMatch(/^rgb\(/);
+  await settings.locator("#ws-settings-welcome").selectOption("qa-chat");
+  expect(welcomeChannel).toBeNull();
+  await settings.locator("#ws-settings-save").click();
+  await expect.poll(() => welcomeChannel).toBe("qa-chat");
+  await expect(settings.locator("#ws-settings-welcome")).toHaveValue("qa-chat");
+});
+
 test("Prism keeps profile hover and both voice join surfaces translucent", async ({page}) => {
   await page.evaluate(() => {
     const qa = (window as any).__CIRVO_QA__, state = qa.state();
     state.modal = "settings"; state.settings.tab = "appearance"; qa.render();
   });
+  await page.getByRole("button", {name: "Все темы"}).click();
   await page.locator(".theme-prism").click();
+  await page.locator("#ap-theme-catalog").click();
   await page.locator("#ap-opacity").fill("25");
   await page.locator("#ap-blur").fill("6");
   await page.locator(".settings-close").click();

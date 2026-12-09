@@ -19,7 +19,7 @@ func VisibleChannels(ctx context.Context, db Querier, channelIDs, userIDs []uuid
 	 union
 	 select p.id, p.parent_channel_id, p.workspace_id from channels p
 	 join candidates child on p.id = child.parent_channel_id and p.workspace_id = child.workspace_id
-	) select requested.user_id, c.id, c.parent_channel_id, c.workspace_id, c.kind, c.is_private,
+	) select requested.user_id, c.id, c.parent_channel_id, c.workspace_id, c.kind, c.is_private, c.audience_configured,
 	 wm.role_code, wr.id, coalesce(wr.base_action_mask, '{}'),
 	 exists(select 1 from channel_members cm where cm.channel_id = c.id and cm.user_id = requested.user_id),
 	 coalesce(caro.granted_actions, '{}'), coalesce(caro.denied_actions, '{}'),
@@ -50,16 +50,16 @@ func VisibleChannels(ctx context.Context, db Querier, channelIDs, userIDs []uuid
 		var workspaceID, roleID, parentID *uuid.UUID
 		var role *string
 		var kind string
-		var private, explicit bool
+		var private, configured, explicit bool
 		var mask, catGrant, catDeny, chGrant, chDeny, userGrant, userDeny []string
-		if err := rows.Scan(&userID, &channelID, &parentID, &workspaceID, &kind, &private, &role, &roleID, &mask, &explicit,
+		if err := rows.Scan(&userID, &channelID, &parentID, &workspaceID, &kind, &private, &configured, &role, &roleID, &mask, &explicit,
 			&catGrant, &catDeny, &chGrant, &chDeny, &userGrant, &userDeny); err != nil {
 			return nil, err
 		}
 		key := pair{userID, channelID}
 		item, exists := loaded[key]
 		if !exists {
-			s := Snapshot{Member: role != nil, Base: map[Action]bool{}, Private: private, ExplicitMember: explicit,
+			s := Snapshot{Member: role != nil, Base: map[Action]bool{}, Private: private, AudienceConfigured: configured, ExplicitMember: explicit,
 				CategoryGrant: map[Action]bool{}, CategoryDeny: map[Action]bool{},
 				ChannelGrant: map[Action]bool{}, ChannelDeny: map[Action]bool{},
 				UserGrant: actionSet(userGrant), UserDeny: actionSet(userDeny)}

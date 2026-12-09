@@ -115,6 +115,7 @@ export async function selectChannel(id: string): Promise<void> {
     throw error;
   });
   if (!finishInitialHistory(history, (data.items ?? []).slice().reverse())) return;
+  readOpenChannelNotifications();
   uiContext.state.messagesCursor = data.nextCursor || null;
   uiContext.state.messagesHasMore = !!data.nextCursor;
   uiContext.state.stickToBottom = true;
@@ -411,7 +412,8 @@ export async function backfillSelectedChannel(
     const overlap = fresh.some((m) => known.has(m.id));
     if (!overlap && uiContext.state.messages.length > 0) {
       uiContext.state.messages = fresh;
-      uiContext.state.messagesCursor = data.nextCursor || null;
+      readOpenChannelNotifications();
+  uiContext.state.messagesCursor = data.nextCursor || null;
       uiContext.state.messagesHasMore = !!data.nextCursor;
       uiContext.state.stickToBottom = true;
     } else {
@@ -470,23 +472,10 @@ export async function openDMWith(req: {
 }): Promise<void> {
   if (uiContext.state.dmOpening) return;
   uiContext.state.dmOpening = true;
-  const appearanceStarted = profileAppearanceRevision();
   uiContext.state.dmFindError = null;
   render();
   try {
-    const dm = await uiContext.httpClient.post<DMItem>("/api/v1/dm", req);
-    dm.peer = applyAppearanceSnapshot(dm.peer.userId, dm.peer, appearanceStarted);
-    // upsert в state.dms
-    const idx = uiContext.state.dms.findIndex(
-      (d) => d.channelId === dm.channelId,
-    );
-    if (idx < 0) {
-      uiContext.state.dms = [dm, ...uiContext.state.dms];
-    } else {
-      const next = uiContext.state.dms.slice();
-      next[idx] = { ...dm, unreadCount: 0 };
-      uiContext.state.dms = next;
-    }
+    const dm = await ensureDM(req);
     uiContext.state.dmMode = true;
     uiContext.state.dmFindQuery = "";
     await selectChannel(dm.channelId);
@@ -499,21 +488,44 @@ export async function openDMWith(req: {
   }
 }
 
+async function ensureDM(req: {userId?: string; username?: string}): Promise<DMItem> {
+  const appearanceStarted = profileAppearanceRevision();
+  const client = uiContext.httpClient;
+  const sessionId = client.getTokens()?.sessionId;
+  const dm = await client.post<DMItem>("/api/v1/dm", req);
+  if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId) {
+    throw new Error("Сеанс изменился");
+  }
+  dm.peer = applyAppearanceSnapshot(dm.peer.userId, dm.peer, appearanceStarted);
+  const existing = uiContext.state.dms.find((item) => item.channelId === dm.channelId);
+  uiContext.state.dms = existing
+    ? uiContext.state.dms.map((item) => item.channelId === dm.channelId ? {...dm, unreadCount: item.unreadCount} : item)
+    : [dm, ...uiContext.state.dms];
+  return dm;
+}
+
+export async function sendProfileMessage(userId: string, body: string, clientMessageId: string): Promise<void> {
+  const client = uiContext.httpClient;
+  const dm = await ensureDM({userId});
+  const created = await client.post<Message>(`/api/v1/channels/${encodeURIComponent(dm.channelId)}/messages`, {
+    body, clientMessageId, attachmentIds: [],
+  });
+  if (uiContext.httpClient === client && uiContext.state.selectedChannelId === dm.channelId &&
+      created?.id && !uiContext.state.messages.some((item) => item.id === created.id)) {
+    uiContext.state.messages = [...uiContext.state.messages, {
+      ...created, reactions: created.reactions ?? {}, attachments: created.attachments ?? [],
+    }];
+  }
+}
+
 // Переключение в DM-режим (клик на «домик» над ws-rail). Не сбрасываем
 // selectedChannelId — он может указывать на DM-канал (тогда сразу его
 // откроем). Иначе остаёмся на home-экране со списком DM.
 export function enterDMMode(): void {
   uiContext.state.dmMode = true;
   uiContext.state.dmFindError = null;
-  // Если selectedChannelId указывает на workspace-канал — сбросим выбор,
-  // чтобы content показал home-экран DM (а не сообщения чужого канала).
-  const isDmChannel = uiContext.state.dms.some(
-    (d) => d.channelId === uiContext.state.selectedChannelId,
-  );
-  if (!isDmChannel) {
-    uiContext.state.selectedChannelId = null;
-    uiContext.state.messages = [];
-  }
+  uiContext.state.selectedChannelId = null;
+  uiContext.state.messages = [];
   render();
   void loadDMs();
   void loadFriends();
@@ -764,28 +776,39 @@ export async function jumpToSearchHit(hit: SearchHit): Promise<void> {
 
 // C.8 — in-app уведомления.
 
+let notificationLoadRevision = 0;
+
 export async function loadNotifications(generation?: number): Promise<void> {
-  uiContext.state.notificationsLoading = true;
+  const request = ++notificationLoadRevision;
+  const account = uiContext.state.me?.id;
+  const previous = new Map(uiContext.state.notifications.map(n => [n.id, n.readAt]));
+  const items = new Map<string, NotificationItem>();
+  let cursor = "";
   try {
-    const [list, count] = await Promise.all([
-      uiContext.httpClient.get<{ items: NotificationItem[] }>(
-        "/api/v1/notifications?limit=30",
-      ),
-      uiContext.httpClient.get<{ unread: number }>(
-        "/api/v1/notifications/count",
-      ),
-    ]);
-    if (generation !== undefined && generation !== uiContext.syncGeneration)
-      return;
-    uiContext.state.notifications = list.items ?? [];
-    uiContext.state.notificationsUnread = count.unread ?? 0;
+    do {
+      const url = "/api/v1/notifications?unread=1&limit=100" + (cursor ? "&before=" + encodeURIComponent(cursor) : "");
+      const page = await uiContext.httpClient.get<{items: NotificationItem[]; nextCursor?: string}>(url);
+      if (request !== notificationLoadRevision || account !== uiContext.state.me?.id ||
+          (generation !== undefined && generation !== uiContext.syncGeneration)) return;
+      for (const n of page.items ?? []) if (!n.readAt) items.set(n.id, n);
+      if (page.nextCursor === cursor) break;
+      cursor = page.nextCursor ?? "";
+    } while (cursor);
+    // Keep events and read acknowledgments received while paging.
+    for (const n of uiContext.state.notifications) {
+      if (!previous.has(n.id) || previous.get(n.id) !== n.readAt) items.set(n.id, n);
+    }
+    uiContext.state.notifications = [...items.values()].sort((a,b) => b.createdAt.localeCompare(a.createdAt));
     readAcceptedRequests();
-  } catch (err) {
-    uiContext.state.status = describeError(err);
+  } catch (error) {
+    if (account === uiContext.state.me?.id) uiContext.state.status = describeError(error);
   } finally {
-    uiContext.state.notificationsLoading = false;
     queueRender("all");
   }
+}
+
+export function notificationWorkspace(item: NotificationItem): string | undefined {
+  return ["mention", "mention_everyone", "reply"].includes(item.kind) ? item.payload.workspaceId : undefined;
 }
 
 export function handleIncomingNotification(p: {
@@ -806,24 +829,11 @@ export function handleIncomingNotification(p: {
   // не надо вешать badge и держать notification «unread». Звонкам
   // (call_incoming) приходит без channelId — их не глушим.
   const inActiveChannel =
-    !!item.payload.channelId &&
+    document.visibilityState === "visible" && !!item.payload.channelId &&
     item.payload.channelId === uiContext.state.selectedChannelId &&
     item.kind !== "call_incoming";
-  if (inActiveChannel) {
-    item.readAt = new Date().toISOString();
-    void uiContext.httpClient
-      .post(`/api/v1/notifications/${item.id}/read`)
-      .catch(() => {
-        /* idempotent */
-      });
-  }
-  uiContext.state.notifications = [
-    item,
-    ...uiContext.state.notifications,
-  ].slice(0, 50);
-  if (!item.readAt) {
-    uiContext.state.notificationsUnread += 1;
-  }
+  uiContext.state.notifications = [item, ...uiContext.state.notifications];
+  if (inActiveChannel) void markNotificationRead(item);
   render();
   if (!inActiveChannel) {
     maybeShowBrowserNotification(item);
@@ -1023,8 +1033,11 @@ export function manualToggleMute(): void {
     uiContext._pttHeld = false;
     updatePttIndicator();
   }
-  if (uiContext.voiceMgr.isActive()) uiContext.voiceMgr.toggleMute();
-  if (uiContext.callMgr.isActive()) uiContext.callMgr.toggleMute();
+  const muted = !(uiContext.callMgr.isActive() ? uiContext.state.callSnapshot?.muted
+    : uiContext.state.voiceSnapshot?.muted ?? uiContext.voiceMgr.getSnapshot()?.muted ?? false);
+  uiContext.voiceMgr.setMute(muted);
+  uiContext.callMgr.setMute(muted);
+  queueRender("voice", "call");
 }
 
 // K.4: deafen-toggle вынесен из hotkeys-handler в named-функцию,
@@ -1037,7 +1050,6 @@ export function toggleDeafen(): void {
   uiContext.voiceMgr.setDeafened(uiContext._deafened);
   uiContext.callMgr.setDeafened(uiContext._deafened);
   applyPttModeToActiveSessions();
-  setTransientStatus(uiContext._deafened ? "Заглушено" : "Звук включён");
   render();
 }
 
@@ -1439,6 +1451,15 @@ function isAcceptedRequest(item: NotificationItem): boolean {
     friend.userId === item.payload.actorId && friend.status === "accepted");
 }
 
+export function readOpenChannelNotifications(): void {
+  if (document.visibilityState !== "visible") return;
+  const channel = uiContext.state.selectedChannelId;
+  if (!channel) return;
+  for (const item of uiContext.state.notifications) {
+    if (!item.readAt && item.payload.channelId === channel) void markNotificationRead(item);
+  }
+}
+
 function readAcceptedRequests(): void {
   for (const item of uiContext.state.notifications) {
     if (!item.readAt && isAcceptedRequest(item)) void markNotificationRead(item);
@@ -1455,7 +1476,7 @@ export async function markNotificationRead(item: NotificationItem): Promise<void
     const current = uiContext.state.notifications.find(n => n.id === item.id);
     if (!current || current.readAt) return;
     current.readAt = new Date().toISOString();
-    uiContext.state.notificationsUnread = Math.max(0, uiContext.state.notificationsUnread - 1);
+
     queueRender("all");
   } catch {
     // Оставляем непрочитанным до следующего открытия списка.
@@ -1476,6 +1497,11 @@ export async function openNotification(item: NotificationItem): Promise<void> {
     uiContext.state.messages = [];
     render();
     void loadFriends();
+    return;
+  }
+  if (item.kind === "call_incoming" && !item.payload.channelId) {
+    enterDMMode();
+    if (item.payload.actorId) await openDMWith({userId:item.payload.actorId});
     return;
   }
   const targetChannel = item.payload.channelId;
@@ -1501,20 +1527,6 @@ export async function openNotification(item: NotificationItem): Promise<void> {
   }
   const messageID = item.payload.messageId;
   if (messageID) await jumpToMessage(messageID);
-}
-
-export async function markAllNotificationsRead(): Promise<void> {
-  try {
-    await uiContext.httpClient.post("/api/v1/notifications/read");
-    uiContext.state.notifications = uiContext.state.notifications.map((n) =>
-      n.readAt ? n : { ...n, readAt: new Date().toISOString() },
-    );
-    uiContext.state.notificationsUnread = 0;
-    render();
-  } catch (err) {
-    uiContext.state.status = describeError(err);
-    render();
-  }
 }
 
 export async function loadInvites(): Promise<void> {

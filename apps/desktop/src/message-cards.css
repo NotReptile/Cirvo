@@ -61,3 +61,6 @@
 .settings-user-hint {
   display: block;
 }
+
+.message-card-ribbon {border-inline-start:4px solid var(--accent);border-radius:8px;background:color-mix(in srgb,var(--accent) 10%,var(--bg));}
+.message-card-paper {border:1px solid var(--border);border-radius:4px;background:var(--bg-elev);box-shadow:2px 3px 0 var(--border);}

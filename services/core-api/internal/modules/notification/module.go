@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -128,9 +129,20 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = parsed
 	}
+	unreadOnly := r.URL.Query().Get("unread") == "1"
+	var beforeID *uuid.UUID
 	var before time.Time
 	if raw := r.URL.Query().Get("before"); raw != "" {
-		parsed, err := time.Parse(time.RFC3339Nano, raw)
+		timestamp, id, composite := strings.Cut(raw, "|")
+		if composite {
+			parsedID, err := uuid.Parse(id)
+			if err != nil {
+				sharedhttp.WriteError(w, r, 400, sharedhttp.CodeValidationFailed, "invalid before cursor")
+				return
+			}
+			beforeID = &parsedID
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, timestamp)
 		if err != nil {
 			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid before cursor")
 			return
@@ -148,13 +160,14 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	rows, err := m.db.Query(r.Context(),
 		`select id, kind, payload, created_at, read_at
 		 from user_notifications
-		 where user_id = $1 and created_at < $2
+		 where user_id = $1 and (created_at < $2 or (created_at = $2 and id < $5::uuid))
+		 and (not $6::boolean or read_at is null)
 		 and jsonb_typeof(payload) = 'object'
 		 and ((payload->>'channelId') = any($4::text[])
 		      or (coalesce(payload->>'channelId', '') = '' and kind not in ('mention','reply','mention_everyone')))
-		 order by created_at desc
+		 order by created_at desc, id desc
 		 limit $3`,
-		userID, before, limit, visibleIDs,
+		userID, before, limit, visibleIDs, beforeID, unreadOnly,
 	)
 	if err != nil {
 		m.logger.Error("notifications list failed", "error", err)
@@ -186,7 +199,11 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 	var nextCursor string
 	if len(items) == limit {
-		nextCursor = items[len(items)-1].CreatedAt.Format(time.RFC3339Nano)
+		last := items[len(items)-1]
+		nextCursor = last.CreatedAt.Format(time.RFC3339Nano)
+		if unreadOnly {
+			nextCursor += "|" + last.ID
+		}
 	}
 	if err := rows.Err(); err != nil {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")

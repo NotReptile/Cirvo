@@ -5,14 +5,15 @@
 // kind="mention_everyone", флаг глушит их popup+звук).
 
 // Wave 4: выбор звука. Все варианты синтезируются WebAudio — без ассетов.
-export type NotificationSoundKind = "beep" | "ding" | "pop" | "chime";
-export type Ringtone = "double" | "soft";
+import { alertBuffer, saveAlertAudio } from "./customAlertAudio";
+export type NotificationSoundKind = "beep" | "ding" | "pop" | "chime" | "drop" | "glass" | "custom";
+export type Ringtone = "double" | "soft" | "orbit" | "rise" | "custom";
 
 export const SOUND_LABELS: Record<NotificationSoundKind, string> = {
   beep: "Бип (классика)",
   ding: "Динь",
   pop: "Поп",
-  chime: "Перезвон"
+  chime: "Перезвон", drop: "Капля", glass: "Стекло", custom: "Свой звук"
 };
 
 export interface NotificationSettings {
@@ -22,6 +23,8 @@ export interface NotificationSettings {
   sound: NotificationSoundKind;
   ringtoneEnabled: boolean;
   ringtone: Ringtone;
+  customSoundName?: string;
+  customRingName?: string;
 }
 
 const LS_KEY = "cirvo:notifications";
@@ -92,6 +95,14 @@ export function enableCallAudio(): void {
 let ringSource: AudioBufferSourceNode | null = null;
 let previewSource: AudioBufferSourceNode | null = null;
 let ringKey = "";
+let previewRevision = 0;
+
+export async function importAlert(slot: "notification" | "ring", file: File): Promise<void> {
+  await saveAlertAudio(slot, file, soundContext());
+  updateNotificationSettings(slot === "ring"
+    ? { ringtone: "custom", customRingName: file.name }
+    : { sound: "custom", customSoundName: file.name });
+}
 
 // The silence is part of the loop, so ringing also works in a background WebView with throttled timers.
 function makeRingtone(kind: Ringtone, loop: boolean): AudioBufferSourceNode {
@@ -100,7 +111,9 @@ function makeRingtone(kind: Ringtone, loop: boolean): AudioBufferSourceNode {
   const buffer = ctx.createBuffer(1, Math.ceil(rate * cycle), rate);
   const samples = buffer.getChannelData(0);
   const soft = kind === "soft";
-  for (const [start, frequency] of [[0, soft ? 392 : 480], [0.34, soft ? 494 : 480]]) {
+  const notes = kind === "orbit" ? [[0,392],[0.22,523],[0.48,392]] :
+    kind === "rise" ? [[0,330],[0.28,415],[0.56,494],[0.84,660]] : [[0, soft ? 392 : 480], [0.34, soft ? 494 : 480]];
+  for (const [start, frequency] of notes) {
     const duration = soft ? 0.32 : 0.23;
     for (let i = 0; i < Math.floor(duration * rate); i++) {
       const t = i / rate;
@@ -120,7 +133,14 @@ function makeRingtone(kind: Ringtone, loop: boolean): AudioBufferSourceNode {
 
 export function previewRingtone(kind: Ringtone): void {
   if (ringSource) return;
+  const revision = ++previewRevision;
   previewSource?.stop();
+  if (kind === "custom") {
+    void playCustom("ring", false, () => revision === previewRevision && !ringKey).then(source => {
+      if (source) previewSource = source;
+    }).catch(() => {});
+    return;
+  }
   try { previewSource = makeRingtone(kind, false); } catch { previewSource = null; }
 }
 
@@ -132,7 +152,14 @@ export function syncIncomingRingtone(callId: string | null, allowed: boolean): v
   ringSource = null;
   ringKey = key;
   if (!key) return;
+  previewRevision++;
   previewSource?.stop();
+  if (s.ringtone === "custom") {
+    void playCustom("ring", true, () => ringKey === key).then(source => {
+      if (source) ringSource = source;
+    }).catch(() => { if (ringKey === key) ringSource = makeRingtone("double", true); });
+    return;
+  }
   try { ringSource = makeRingtone(s.ringtone, true); } catch { ringKey = ""; }
 }
 
@@ -153,6 +180,20 @@ function tone(ctx: AudioContext, freq: number, at: number, dur: number, type: Os
 
 // preview — проиграть конкретный вариант (для «Прослушать» в настройках),
 // игнорируя soundEnabled.
+async function playCustom(slot: "notification" | "ring", loop: boolean, current: () => boolean) {
+  const ctx = soundContext();
+  const buffer = await alertBuffer(slot, ctx);
+  if (!current()) return null;
+  const source = ctx.createBufferSource();
+  source.buffer = buffer;
+  source.loop = loop;
+  source.connect(ctx.destination);
+  source.onended = () => source.disconnect();
+  source.start();
+  if (!loop) source.stop(ctx.currentTime + Math.min(buffer.duration, slot === "ring" ? 6 : 4));
+  return source;
+}
+
 export function playNotificationSound(preview?: NotificationSoundKind): void {
   const settings = read();
   if (!preview && !settings.soundEnabled) return;
@@ -164,6 +205,17 @@ export function playNotificationSound(preview?: NotificationSoundKind): void {
   try {
     const ctx = soundContext();
     switch (preview ?? settings.sound) {
+      case "custom":
+        void playCustom("notification", false, () => !!preview || read().soundEnabled).catch(() => tone(ctx, 660, 0, 0.1));
+        break;
+      case "drop":
+        tone(ctx, 740, 0, 0.09);
+        tone(ctx, 370, 0.06, 0.15);
+        break;
+      case "glass":
+        tone(ctx, 1047, 0, 0.22);
+        tone(ctx, 1568, 0.03, 0.3, "sine", 0.035);
+        break;
       case "ding":
         tone(ctx, 1320, 0, 0.4);
         break;

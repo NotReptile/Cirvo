@@ -43,6 +43,17 @@ export type IconName =
   | "forward"
   | "minus"
   | "assistant"
+  | "note"
+  | "user-plus"
+  | "ban"
+  | "clock"
+  | "leaf"
+  | "cup"
+  | "trophy"
+  | "compass"
+  | "bulb"
+  | "heart"
+  | "flag"
   | "chevron-down"
   | "reply"
   | "smile"
@@ -63,6 +74,17 @@ export type IconName =
   | "minimize";
 
 const ICONS: Record<IconName, string> = {
+  note: '<path d="M5 4h14v11l-5 5H5z"/><path d="M14 20v-5h5M8 8h8M8 11h5"/>',
+  "user-plus": '<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20v-2a6.5 6.5 0 0 1 11-4.7M18 10v8m-4-4h8"/>',
+  ban: '<circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2"/>',
+  leaf: '<path d="M20 3c-1 5 2 11-4 15-3 2-7 1-9-1s-3-7 0-10c3-3 8-2 13-4Z"/><path d="M4 21 15 10"/>',
+  cup: '<path d="M4 8h12v5a6 6 0 0 1-12 0zm12 1h2a3 3 0 0 1 0 6h-2M3 21h16M8 3v2m4-2v2"/>',
+  trophy: '<path d="M7 4h10v5a5 5 0 0 1-10 0zm0 2H3v2a4 4 0 0 0 5 4m9-6h4v2a4 4 0 0 1-5 4M12 14v5m-4 2h8"/>',
+  compass: '<circle cx="12" cy="12" r="9"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5Z"/>',
+  bulb: '<path d="M9 17c0-3-3-4-3-8a6 6 0 0 1 12 0c0 4-3 5-3 8Zm1 4h4"/>',
+  heart: '<path d="M12 20 4.3 12.5C-.5 7.3 6 0 12 6.8 18 0 24.5 7.3 19.7 12.5Z"/>',
+  flag: '<path d="M5 21V4c5-4 9 4 15 0v10c-6 4-10-4-15 0"/>',
   "queue-track": '<path d="M3 5h16M3 10h10M3 15h6"/><path d="m15 13 6 4-6 4z"/>',
   check: '<path d="m5 12 4 4L19 6"/>',
   play: '<path d="m8 5 11 7-11 7z"/>',

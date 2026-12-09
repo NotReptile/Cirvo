@@ -6,15 +6,12 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type {
   Channel,
-  ChannelPermissionsView,
+  ChannelAudience,
   ChannelSettingsTab,
-  ChannelUserPermissionsView,
   Invite,
   PermDraft,
-  RoleOverride,
 } from "../types";
 import { escapeHtml } from "../util/html";
-import { permDraftToList } from "../util/permissions";
 import { describePeer } from "./callView";
 import {
   channelPrefix,
@@ -33,13 +30,11 @@ export function openChannelSettings(
   uiContext.state.channelSettings = {
     channelId: channel.id,
     tab,
-    loading: tab === "overview",
+    loading: false,
     saving: false,
     error: null,
-    data: null,
-    draft: {},
-    userData: null,
-    userDraft: {},
+    audience: null,
+    audienceDraft: null,
     overviewDraft: {
       name: channel.name,
       topic: channel.topic ?? "",
@@ -51,7 +46,7 @@ export function openChannelSettings(
   };
   render();
   if (tab === "invites") void loadInvites();
-  else void loadChannelPermissions();
+
 }
 
 export function renderChannelSettingsModal(): string {
@@ -61,7 +56,7 @@ export function renderChannelSettingsModal(): string {
     ? `Настройки · ${channelPrefix(channel)} ${escapeHtml(channel.name)}`
     : "Настройки канала";
   const allowedTabs = uiContext.CHANNEL_SETTINGS_TABS.filter((tab) => !channel ||
-    canWorkspace(tab.id === "delete" ? "channel.delete" : tab.id === "invites" ? "invite.manage" : "channel.update", channel.workspaceId));
+    (tab.id !== "permissions" || canWorkspace("channel.manage_members",channel.workspaceId)) && canWorkspace(tab.id === "delete" ? "channel.delete" : tab.id === "invites" ? "invite.manage" : "channel.update", channel.workspaceId));
   if (allowedTabs.length === 0) return unavailablePermissionsModal();
   if (!allowedTabs.some((tab) => tab.id === cs.tab)) cs.tab = allowedTabs[0].id;
   const tabsHtml = allowedTabs.map(
@@ -78,7 +73,7 @@ export function renderChannelSettingsModal(): string {
   else if (cs.tab === "permissions")
     body = cs.loading
       ? `<div class="search-empty">Загрузка…</div>`
-      : cs.data
+      : cs.audienceDraft
         ? renderChannelPermissionsTable()
         : `<div class="search-empty">Нет данных</div>`;
   else if (cs.tab === "invites") body = renderChannelSettingsInvites();
@@ -143,7 +138,7 @@ export function renderChannelSettingsOverview(): string {
       <h3>Цвет названия</h3>
       <div class="cs-color-row">
         <input id="cs-color" type="color" value="${escapeHtml(draft.nameColor || "#8e9297")}" />
-        <button id="cs-color-reset" class="ghost" ${draft.nameColor ? "" : "disabled"}>Сбросить</button>
+        <button id="cs-color-reset" class="ghost">Сбросить</button>
       </div>
       <small class="settings-hint">Цвет имени канала в списке слева. «Сбросить» вернёт цвет темы.</small>
     </div>
@@ -266,141 +261,54 @@ export function renderPermGrid(
   return `<div class="perm-grid-container"><table class="perm-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
 }
 
-export function renderChannelPermissionsTable(): string {
+function renderChannelPermissionsTable(): string {
   const cs = uiContext.state.channelSettings;
-  if (!cs.data) return "";
-  const { actions, roles } = cs.data;
-
-  // Wave 5: секция точечных прав участников. Колонки — юзеры из userDraft
-  // (существующие overrides + добавленные в этом сеансе).
-  const overriddenIds = Object.keys(cs.userDraft).filter((uid) => !isBotMember(uid));
-  const userColumns = overriddenIds.map((uid) => ({
-    key: uid,
-    label: describePeer(uid),
-  }));
-  const addable = uiContext.state.members.filter(
-    (m) => !m.bot && !overriddenIds.includes(m.userId),
-  );
-  const userSection = `
-    <div class="perm-help" style="margin-top:18px">
-      <strong>Права участников.</strong> Точечные правила для конкретного юзера —
-      высший приоритет: его «Запретить» бьёт разрешения ролей, «Разрешить» —
-      их запреты.
+  const draft = cs.audienceDraft!;
+  const channel = uiContext.state.channels.find(c => c.id === cs.channelId);
+  const checks = (ids: string[], selected: string[], attr: string, label: (id:string)=>string) =>
+    ids.map(id => `<label class="settings-check"><input type="checkbox" ${attr}="${escapeHtml(id)}" ${selected.includes(id) ? "checked" : ""}>${escapeHtml(label(id))}</label>`).join("");
+  const people = [...new Set([...draft.members, ...uiContext.state.members.filter(m => !m.bot).map(m => m.userId)])];
+  const disabled = cs.saving ? "disabled" : "";
+  return `<div class="settings-section">
+      <h3 id="cs-audience-mode">Кто видит канал</h3>
+      <fieldset class="audience-options" aria-labelledby="cs-audience-mode" ${disabled}>
+        <label class="settings-check"><input type="radio" name="audience-mode" value="server" ${draft.restricted ? "" : "checked"}><span>Обычный доступ сервера</span></label>
+        <label class="settings-check"><input type="radio" name="audience-mode" value="restricted" ${draft.restricted ? "checked" : ""} ${channel?.kind === "forum" ? "disabled" : ""}><span>Выбранные роли и люди</span></label>
+      </fieldset>
+      ${draft.legacy ? '<small class="settings-hint">У канала есть прежние правила видимости. Они действуют до сохранения нового списка.</small>' : ""}
     </div>
-    ${userColumns.length > 0 ? renderPermGrid(actions, userColumns, cs.userDraft, "perm-user-select") : `<div class="settings-hint" style="margin:8px 0">Пока нет точечных правил.</div>`}
-    ${userColumns.length > 0 ? `<div class="admin-actions" style="margin-top:4px">${overriddenIds.map((uid) => `<button class="ghost" data-cs-user-remove="${uid}">✕ ${escapeHtml(describePeer(uid))}</button>`).join("")}</div>` : ""}
-    ${
-      addable.length > 0
-        ? `
-      <select id="cs-user-add" class="perm-select" style="margin-top:8px">
-        <option value="">+ Добавить участника…</option>
-        ${addable.map((m) => `<option value="${m.userId}">${escapeHtml(m.displayName || m.username)}</option>`).join("")}
-      </select>`
-        : ""
-    }
-  `;
-
-  return `
-    <div class="perm-help">
-      «Наследовать» оставляет право от workspace-роли (и прав категории,
-      если заданы). «Разрешить» даёт право, даже если базовая роль его не
-      имеет. «Запретить» отнимает. Owner не подчиняется overrides.
-    </div>
-    ${renderPermGrid(
-      actions,
-      roles.filter((role) => role !== "bot.assistant").map((role) => ({ key: role, label: roleLabel(role) })),
-      cs.draft,
-      "perm-select",
-    )}
-    ${userSection}
-    <div class="admin-actions">
-      <button id="channel-perm-save" class="primary" ${cs.saving ? "disabled" : ""}>
-        ${cs.saving ? "Сохраняю…" : "Сохранить"}
-      </button>
-    </div>
-  `;
+    ${draft.restricted ? `<div class="settings-section">
+        <h3 id="cs-audience-roles">Роли</h3>
+        <fieldset class="audience-options" aria-labelledby="cs-audience-roles" ${disabled}>
+          ${checks(draft.availableRoles.filter(r => r !== "bot.assistant"),draft.roles,"data-audience-role",roleLabel)}
+        </fieldset>
+      </div>
+      <div class="settings-section">
+        <h3 id="cs-audience-members">Участники</h3>
+        <fieldset class="audience-options" aria-labelledby="cs-audience-members" ${disabled}>
+          ${checks(people.filter(id => !isBotMember(id)),draft.members,"data-audience-member",describePeer)}
+        </fieldset>
+        <small class="settings-hint">У владельца сервера всегда есть доступ.</small>
+      </div>` : ""}
+    <div class="admin-actions"><button class="primary" id="channel-perm-save" ${cs.saving || (!draft.legacy && JSON.stringify(draft) === JSON.stringify(cs.audience)) ? "disabled" : ""}>Сохранить</button></div>`;
 }
 
 export async function loadChannelPermissions(): Promise<void> {
   const cs = uiContext.state.channelSettings;
   if (!cs.channelId) return;
+  cs.loading = true;
   try {
-    // Wave 5: роль- и юзер-overrides тянем параллельно.
-    const [data, userData] = await Promise.all([
-      uiContext.httpClient.get<ChannelPermissionsView>(
-        `/api/v1/channels/${cs.channelId}/permissions`,
-      ),
-      uiContext.httpClient.get<ChannelUserPermissionsView>(
-        `/api/v1/channels/${cs.channelId}/user-permissions`,
-      ),
-    ]);
+    const data = await uiContext.httpClient.get<ChannelAudience>(`/api/v1/channels/${cs.channelId}/audience`);
     if (uiContext.state.channelSettings !== cs) return;
-    uiContext.state.channelSettings.data = data;
-    uiContext.state.channelSettings.draft = buildDraftFromOverrides(data);
-    uiContext.state.channelSettings.userData = userData;
-    uiContext.state.channelSettings.userDraft = buildUserDraft(userData);
-    uiContext.state.channelSettings.loading = false;
-    uiContext.state.channelSettings.error = null;
-  } catch (err) {
-    if (uiContext.state.channelSettings !== cs) return;
-    uiContext.state.channelSettings.loading = false;
-    uiContext.state.channelSettings.error = describeError(err);
+    cs.audience = data;
+    cs.audienceDraft = structuredClone(data);
+    cs.error = null;
+  } catch (error) {
+    cs.error = describeError(error);
+  } finally {
+    cs.loading = false;
+    if (uiContext.state.channelSettings === cs) render();
   }
-  render();
-}
-
-// userDraft: ключи — только юзеры с override'ами (или добавленные в UI),
-// в отличие от ролевого draft'а, где колонки фиксированы списком ролей.
-export function buildUserDraft(data: ChannelUserPermissionsView): PermDraft {
-  const draft: PermDraft = {};
-  for (const ov of data.overrides) {
-    if (isBotMember(ov.userId)) continue;
-    draft[ov.userId] = {};
-    for (const action of data.actions) draft[ov.userId][action] = "inherit";
-    for (const a of ov.granted) draft[ov.userId][a] = "grant";
-    for (const a of ov.denied) draft[ov.userId][a] = "deny";
-  }
-  return draft;
-}
-
-export function buildDraftFromOverrides(
-  data: ChannelPermissionsView,
-): Record<string, Record<string, "inherit" | "grant" | "deny">> {
-  const draft: Record<
-    string,
-    Record<string, "inherit" | "grant" | "deny">
-  > = {};
-  for (const role of data.roles) {
-    if (role === "bot.assistant") continue;
-    draft[role] = {};
-    for (const action of data.actions) {
-      draft[role][action] = "inherit";
-    }
-  }
-  for (const ov of data.overrides) {
-    if (!draft[ov.roleCode]) continue;
-    for (const a of ov.granted) draft[ov.roleCode][a] = "grant";
-    for (const a of ov.denied) draft[ov.roleCode][a] = "deny";
-  }
-  return draft;
-}
-
-export function draftToOverrides(): RoleOverride[] {
-  const out: RoleOverride[] = [];
-  const draft = uiContext.state.channelSettings.draft;
-  for (const role of Object.keys(draft)) {
-    if (role === "bot.assistant") continue;
-    const granted: string[] = [];
-    const denied: string[] = [];
-    for (const action of Object.keys(draft[role])) {
-      const v = draft[role][action];
-      if (v === "grant") granted.push(action);
-      else if (v === "deny") denied.push(action);
-    }
-    if (granted.length === 0 && denied.length === 0) continue;
-    out.push({ roleCode: role, granted, denied });
-  }
-  return out;
 }
 
 export function attachChannelSettingsHandlers(): void {
@@ -417,7 +325,7 @@ export function attachChannelSettingsHandlers(): void {
       uiContext.state.channelSettings.error = null;
       if (
         tab === "permissions" &&
-        !uiContext.state.channelSettings.data &&
+        !uiContext.state.channelSettings.audience &&
         !uiContext.state.channelSettings.loading
       ) {
         uiContext.state.channelSettings.loading = true;
@@ -477,66 +385,18 @@ export function attachChannelSettingsHandlers(): void {
       )
     : undefined;
 
-  // Permissions <select>'ы — write напрямую без render() для сохранения фокуса.
-  delegate<HTMLSelectElement, "change">(
-    uiContext.rootEl,
-    ".perm-select",
-    "change",
-    (_event, sel) => {
-      const key = sel.dataset.key;
-      const action = sel.dataset.action;
-      if (!key || key === "bot.assistant" || !action) return;
-      const value = sel.value as "inherit" | "grant" | "deny";
-      if (!uiContext.state.channelSettings.draft[key])
-        uiContext.state.channelSettings.draft[key] = {};
-      uiContext.state.channelSettings.draft[key][action] = value;
-    },
-    "delegate-567211",
-  );
-  // Wave 5: селекты точечных прав участников.
-  delegate<HTMLSelectElement, "change">(
-    uiContext.rootEl,
-    ".perm-user-select",
-    "change",
-    (_event, sel) => {
-      const key = sel.dataset.key;
-      const action = sel.dataset.action;
-      if (!key || isBotMember(key) || !action) return;
-      const value = sel.value as "inherit" | "grant" | "deny";
-      if (!uiContext.state.channelSettings.userDraft[key])
-        uiContext.state.channelSettings.userDraft[key] = {};
-      uiContext.state.channelSettings.userDraft[key][action] = value;
-    },
-    "delegate-567709",
-  );
-  uiContext.rootEl.querySelector<HTMLSelectElement>("#cs-user-add")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLSelectElement>("#cs-user-add"),
-        "change",
-        (e) => {
-          const uid = (e.currentTarget as HTMLSelectElement).value;
-          if (!uid || isBotMember(uid)) return;
-          const actions = uiContext.state.channelSettings.data?.actions ?? [];
-          const row: Record<string, "inherit" | "grant" | "deny"> = {};
-          for (const a of actions) row[a] = "inherit";
-          uiContext.state.channelSettings.userDraft[uid] = row;
-          render();
-        },
-        "bind-566715",
-      )
-    : undefined;
-  delegate<HTMLButtonElement, "click">(
-    uiContext.rootEl,
-    "[data-cs-user-remove]",
-    "click",
-    (_event, btn) => {
-      const uid = btn.dataset.csUserRemove;
-      if (!uid) return;
-      delete uiContext.state.channelSettings.userDraft[uid];
-      render();
-    },
-    "delegate-568602",
-  );
+  delegate<HTMLInputElement, "change">(uiContext.rootEl, ".audience-options input", "change", (_, input) => {
+    const draft = uiContext.state.channelSettings.audienceDraft;
+    if (!draft) return;
+    if (input.name === "audience-mode") draft.restricted = input.value === "restricted";
+    else {
+      const field = input.dataset.audienceRole ? "roles" : "members";
+      const id = input.dataset.audienceRole ?? input.dataset.audienceMember;
+      if (!id) return;
+      draft[field] = input.checked ? [...new Set([...draft[field],id])].sort() : draft[field].filter(v => v !== id);
+    }
+    render();
+  }, "channel-audience");
   uiContext.rootEl.querySelector<HTMLButtonElement>("#channel-perm-save")
     ? bindEvent(
         uiContext.rootEl.querySelector<HTMLButtonElement>("#channel-perm-save"),
@@ -610,7 +470,7 @@ export function attachChannelSettingsHandlers(): void {
         () => {
           draft.nameColor = "";
           if (colorEl) colorEl.value = "#8e9297";
-          colorResetEl.disabled = true;
+          render();
         },
         "bind-568750",
       )
@@ -738,32 +598,22 @@ export async function saveChannelOverview(): Promise<void> {
 
 export async function saveChannelPermissions(): Promise<void> {
   const cs = uiContext.state.channelSettings;
-  if (!cs.channelId || cs.saving) return;
-  uiContext.state.channelSettings.saving = true;
-  uiContext.state.channelSettings.error = null;
+  const draft = cs.audienceDraft;
+  if (!cs.channelId || !draft || cs.saving) return;
+  if (draft.legacy && !await confirmDialog({title:"Изменить видимость канала?", body:"Выбранный список заменит прежние исключения видимости этого канала.", confirmLabel:"Сохранить"})) return;
+  if (uiContext.state.channelSettings !== cs) return;
+  cs.saving = true;
+  cs.error = null;
   render();
   try {
-    // Wave 5: сохраняем оба слоя — роли и точечные права участников.
-    const [data, userData] = await Promise.all([
-      uiContext.httpClient.put<ChannelPermissionsView>(
-        `/api/v1/channels/${cs.channelId}/permissions`,
-        { overrides: draftToOverrides() },
-      ),
-      uiContext.httpClient.put<ChannelUserPermissionsView>(
-        `/api/v1/channels/${cs.channelId}/user-permissions`,
-        {
-          overrides: permDraftToList(cs.userDraft)
-            .filter(({ key }) => !isBotMember(key))
-            .map(({ key, granted, denied }) => ({ userId: key, granted, denied })),
-        },
-      ),
-    ]);
+    await uiContext.httpClient.put(`/api/v1/channels/${cs.channelId}/audience`, {
+      restricted:draft.restricted, roles:draft.restricted ? draft.roles : [], members:draft.restricted ? draft.members : [],
+    });
     if (uiContext.state.channelSettings !== cs) return;
-    uiContext.state.channelSettings.data = data;
-    uiContext.state.channelSettings.draft = buildDraftFromOverrides(data);
-    uiContext.state.channelSettings.userData = userData;
-    uiContext.state.channelSettings.userDraft = buildUserDraft(userData);
-    setTransientStatus("Права канала сохранены");
+    const channel = uiContext.state.channels.find(ch => ch.id === cs.channelId);
+    if (channel) channel.isPrivate = draft.restricted;
+    await loadChannelPermissions();
+    setTransientStatus("Доступ сохранён");
   } catch (err) {
     cs.error = describeError(err);
   } finally {

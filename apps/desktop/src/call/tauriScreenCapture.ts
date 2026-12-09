@@ -1,14 +1,5 @@
-// Запрос кадров через Tauri возвращает JPEG. WebCodecs декодирует его в
-// VideoFrame для MediaStreamTrackGenerator. При недоступном ImageDecoder
-// используем ImageBitmap. Браузер не видит
-// это как getDisplayMedia — баннер «сайт делает демонстрацию» не появляется
-// (K.9).
-//
-// Web-сборка / отсутствие MediaStreamTrackGenerator (Firefox/Safari) /
-// ошибка Tauri-команды → `isAvailable() === false`, caller использует
-// старый `getDisplayMedia` как fallback.
-//
-// Захват передаёт JPEG через IPC. Для аппаратного пути пользователь может выбрать системный захват в настройках.
+import { openMonitorStream } from "./monitorStream";
+
 
 export interface ScreenSource {
   pid?: number | null;
@@ -39,15 +30,15 @@ async function getInvoke(): Promise<typeof invokeFn> {
   }
 }
 
-// MediaStreamTrackGenerator поддерживается только в Chromium-based
-// (WebView2/Chrome/Edge). Firefox/Safari → нет, фоллбэк на getDisplayMedia.
-function hasTrackGenerator(): boolean {
-  return typeof (window as unknown as { MediaStreamTrackGenerator?: unknown }).MediaStreamTrackGenerator !== "undefined";
+function canPublishCanvasFrames(): boolean {
+  return typeof HTMLCanvasElement !== "undefined" &&
+    typeof HTMLCanvasElement.prototype.captureStream === "function" &&
+    typeof CanvasCaptureMediaStreamTrack !== "undefined" &&
+    typeof CanvasCaptureMediaStreamTrack.prototype.requestFrame === "function";
 }
 
 export async function isAvailable(): Promise<boolean> {
-  const invoke = await getInvoke();
-  return !!invoke && hasTrackGenerator() && typeof VideoFrame !== "undefined";
+  return !!(await getInvoke()) && canPublishCanvasFrames();
 }
 
 export async function listSources(): Promise<ScreenSource[]> {
@@ -62,6 +53,7 @@ export async function listSources(): Promise<ScreenSource[]> {
 interface ActiveCapture {
   stream: MediaStream;
   stop: () => void;
+  setQuality: (fps: number, quality: number) => void;
 }
 
 let active: ActiveCapture | null = null;
@@ -70,25 +62,43 @@ export function isCapturing(): boolean {
   return active !== null;
 }
 
-export async function startCapture(sourceId: string, fps = 15, quality = 65): Promise<MediaStream> {
+export async function startCapture(sourceId: string, fps = 15, quality = 65, size?: Pick<ScreenSource, "width" | "height">): Promise<MediaStream> {
   if (active) {
     stopCapture();
   }
   const invoke = await getInvoke();
-  if (!invoke || !hasTrackGenerator() || typeof VideoFrame === "undefined") {
+  if (!invoke || !canPublishCanvasFrames()) {
     throw new Error("screen capture not available in this runtime");
   }
+  if (sourceId.startsWith("monitor:")) {
+    try {
+      const monitor = await openMonitorStream(invoke, sourceId, fps);
+      if (monitor) {
+        active = monitor;
+        const track = monitor.stream.getVideoTracks()[0];
+        track.addEventListener("ended", () => { if (active === monitor) active = null; }, { once: true });
+        return monitor.stream;
+      }
+    } catch (err) {
+      // Older runtimes and outputs on another adapter can still capture the
+      // very same selected monitor through the desktop compatibility backend.
+      console.warn("[screen-capture] desktop duplication unavailable", err);
+    }
+  }
 
-  type TrackGenCtor = new (init: { kind: "video" }) => MediaStreamTrack & { writable: WritableStream<VideoFrame> };
-  const TrackGen = (window as unknown as { MediaStreamTrackGenerator: TrackGenCtor }).MediaStreamTrackGenerator;
-  const trackGen = new TrackGen({ kind: "video" });
-  const writer = trackGen.writable.getWriter();
-  const stream = new MediaStream([trackGen]);
+  const canvas = document.createElement("canvas");
+  if (size) {
+    canvas.width = size.width;
+    canvas.height = size.height;
+  }
+  const context = canvas.getContext("2d", { alpha: false });
+  if (!context) throw new Error("screen capture canvas unavailable");
+  const stream = canvas.captureStream(0);
+  const track = stream.getVideoTracks()[0] as CanvasCaptureMediaStreamTrack;
 
   let stopped = false;
   let presenting = false;
   let latest: ArrayBuffer | undefined;
-  const startTs = performance.now();
   let useImageDecoder = typeof ImageDecoder === "function";
 
   // WebCodecs декодирует JPEG непосредственно в VideoFrame. Пока декодер
@@ -109,30 +119,28 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65): Pr
     decoded ??= await createImageBitmap(new Blob([jpeg], { type: "image/jpeg" }));
     try {
       if (stopped) return;
-      const timestamp = Math.round((performance.now() - startTs) * 1000);
-      const frame = new VideoFrame(decoded, { timestamp });
-      try {
-        await writer.write(frame);
-      } finally {
-        frame.close();
-      }
+      const width = "displayWidth" in decoded ? decoded.displayWidth : decoded.width;
+      const height = "displayHeight" in decoded ? decoded.displayHeight : decoded.height;
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      context.drawImage(decoded, 0, 0);
+      track.requestFrame();
     } finally {
       decoded.close();
     }
   };
 
-  const fail = async (err: unknown): Promise<void> => {
+  const fail = (err: unknown): void => {
     // Окно закрыли / монитор отключили → останавливаем capture, чтобы
     // не спамить ошибками. Caller увидит, что stream завершился.
     console.warn("[screen-capture] frame error", err);
     stopped = true;
-    trackGen.stop();
+    track.stop();
     if (active?.stream === stream) {
       active = null;
       void invoke("screen_capture_stop_all").catch(() => {});
     }
-    trackGen.dispatchEvent(new Event("ended"));
-    await writer.close().catch(() => {});
+    track.dispatchEvent(new Event("ended"));
   };
 
   // Rust сам выдерживает FPS и отдаёт новый кадр, как только он готов
@@ -144,7 +152,7 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65): Pr
       try {
         buf = (await invoke("screen_capture_frame", { id: sourceId, quality, fps })) as ArrayBuffer;
       } catch (err) {
-        if (!stopped) await fail(err);
+        if (!stopped) fail(err);
         return;
       }
       if (stopped) return;
@@ -160,7 +168,7 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65): Pr
             await present(next);
           }
         } catch (err) {
-          if (!stopped) await fail(err);
+          if (!stopped) fail(err);
         } finally {
           presenting = false;
         }
@@ -172,8 +180,7 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65): Pr
 
   const stop = (): void => {
     stopped = true;
-    void writer.close().catch(() => {});
-    trackGen.stop();
+    track.stop();
     if (active && active.stream === stream) active = null;
     // Capture-поток в Rust иначе жил бы ещё 5 с простоя.
     void invoke("screen_capture_stop_all").catch(() => { /* не критично */ });
@@ -181,8 +188,17 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65): Pr
 
   // MediaStreamTrack.stop() does not fire "ended". The owner disposes the
   // capture explicitly, including on hangup and when a picker resolves late.
-  active = { stream, stop };
+  active = { stream, stop, setQuality(nextFps, nextQuality) {
+    fps = nextFps;
+    quality = nextQuality;
+  } };
   return stream;
+}
+
+export function updateNativeCapture(track: MediaStreamTrack, fps: number, quality: number): boolean {
+  if (!active?.stream.getVideoTracks().includes(track)) return false;
+  active.setQuality(fps, quality);
+  return true;
 }
 
 export function stopCapture(track?: MediaStreamTrack): void {

@@ -13,9 +13,9 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -134,14 +134,11 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid workspace id")
 		return
 	}
-	if _, _, allowed := permission.Authorize(r.Context(), m.db, workspaceID, actorID, permission.WorkspaceUpdate); !allowed {
-		if !isMember(r.Context(), m.db, workspaceID, actorID) {
-			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "workspace not visible")
-			return
-		}
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "cannot manage roles")
+	tx, actor, ok := m.beginRoleChange(w, r, workspaceID, actorID, permission.RoleManage)
+	if !ok {
 		return
 	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
 
 	var req createRequest
 	if err := sharedhttp.ReadJSON(w, r, &req); err != nil {
@@ -172,13 +169,17 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if req.Position != nil {
 		pos = *req.Position
 	}
+	if !actor.CanManageRole(req.Code, pos) || !actor.CanGrant(mask, nil) {
+		roleForbidden(w, r)
+		return
+	}
 	hoisted := false
 	if req.Hoisted != nil {
 		hoisted = *req.Hoisted
 	}
 
 	roleID := uuid.New()
-	_, err := m.db.Exec(r.Context(),
+	_, err := tx.Exec(r.Context(),
 		`insert into workspace_roles (id, workspace_id, code, name, color, position, hoisted, base_action_mask, system)
 		 values ($1, $2, $3, $4, $5, $6, $7, $8, false)`,
 		roleID, workspaceID, req.Code, req.Name, color, pos, hoisted, mask,
@@ -189,6 +190,10 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not create role")
+		return
+	}
+	if tx.Commit(r.Context()) != nil {
+		roleWriteError(w, r)
 		return
 	}
 
@@ -221,14 +226,11 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid role id")
 		return
 	}
-	if _, _, allowed := permission.Authorize(r.Context(), m.db, workspaceID, actorID, permission.WorkspaceUpdate); !allowed {
-		if !isMember(r.Context(), m.db, workspaceID, actorID) {
-			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "workspace not visible")
-			return
-		}
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "cannot manage roles")
+	tx, actor, ok := m.beginRoleChange(w, r, workspaceID, actorID, permission.RoleManage)
+	if !ok {
 		return
 	}
+	defer func() { _ = tx.Rollback(r.Context()) }()
 
 	// Парсим в map[string]json.RawMessage чтобы отличить "не задано" от
 	// null (например baseActionMask: null → очистить, baseActionMask
@@ -303,7 +305,18 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		colorSet = true
 	}
 
-	tag, err := m.db.Exec(r.Context(),
+	current, ok := readRoleForChange(w, r, tx, workspaceID, roleID, actorID)
+	if !ok {
+		return
+	}
+	if !actor.CanManageRole(current.code, current.position) ||
+		req.Position != nil && !actor.CanManageRole(current.code, *req.Position) ||
+		req.BaseActionMaskSet && (!actor.CanGrant(req.BaseActionMask, current.mask) ||
+			current.heldByActor && slices.Contains(current.mask, permission.RoleManage) && !slices.Contains(req.BaseActionMask, permission.RoleManage)) {
+		roleForbidden(w, r)
+		return
+	}
+	tag, err := tx.Exec(r.Context(),
 		`update workspace_roles set
 		    name = coalesce($3, name),
 		    color = case when $4::bool then $5 else color end,
@@ -324,6 +337,10 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	}
 	if tag.RowsAffected() == 0 {
 		sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "role not found")
+		return
+	}
+	if tx.Commit(r.Context()) != nil {
+		roleWriteError(w, r)
 		return
 	}
 
@@ -356,33 +373,31 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid role id")
 		return
 	}
-	if _, _, allowed := permission.Authorize(r.Context(), m.db, workspaceID, actorID, permission.WorkspaceUpdate); !allowed {
-		if !isMember(r.Context(), m.db, workspaceID, actorID) {
-			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "workspace not visible")
-			return
-		}
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "cannot manage roles")
+	tx, actor, ok := m.beginRoleChange(w, r, workspaceID, actorID, permission.RoleManage)
+	if !ok {
 		return
 	}
-
-	var isSystem bool
-	err := m.db.QueryRow(r.Context(),
-		`select system from workspace_roles where workspace_id = $1 and id = $2`,
-		workspaceID, roleID,
-	).Scan(&isSystem)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "role not found")
-			return
-		}
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+	defer func() { _ = tx.Rollback(r.Context()) }()
+	current, ok := readRoleForChange(w, r, tx, workspaceID, roleID, actorID)
+	if !ok {
 		return
 	}
-	if isSystem {
+	if !actor.CanManageRole(current.code, current.position) ||
+		current.heldByActor && slices.Contains(current.mask, permission.RoleManage) {
+		roleForbidden(w, r)
+		return
+	}
+	if current.system {
 		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "system role cannot be deleted")
 		return
 	}
 
+	if _, err := tx.Exec(r.Context(),
+		`delete from workspace_roles where workspace_id = $1 and id = $2`, workspaceID, roleID,
+	); err != nil || tx.Commit(r.Context()) != nil {
+		roleWriteError(w, r)
+		return
+	}
 	auditlog.Record(r.Context(), m.db, m.logger, auditlog.Entry{
 		ActorID:     actorID,
 		WorkspaceID: workspaceID,
@@ -391,124 +406,79 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 		TargetID:    roleID.String(),
 	})
 
-	if _, err := m.db.Exec(r.Context(),
-		`delete from workspace_roles where workspace_id = $1 and id = $2`,
-		workspaceID, roleID,
-	); err != nil {
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not delete role")
-		return
-	}
 	permission.PublishChanged(r.Context(), m.publisher, workspaceID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (m *Module) handleAssign(w http.ResponseWriter, r *http.Request) {
-	actorID := authctx.MustUserID(r.Context())
-	workspaceID, roleID, targetID, ok := parseAssignParams(w, r)
-	if !ok {
-		return
-	}
-	if !m.canManageMember(r.Context(), w, r, workspaceID, actorID, targetID) {
-		return
-	}
-
-	// Проверяем что роль принадлежит этому воркспейсу — иначе можно
-	// прокинуть chuжую role_id в обход проверки.
-	var roleSystem bool
-	var roleCode string
-	var bot *string
-	if err := m.db.QueryRow(r.Context(),
-		`select system, code, bot_key from workspace_roles where workspace_id = $1 and id = $2`,
-		workspaceID, roleID,
-	).Scan(&roleSystem, &roleCode, &bot); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "role not found")
-			return
-		}
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
-		return
-	}
-	// Owner-роль не назначается напрямую — она наследуется при создании
-	// воркспейса. Иначе двое owner'ов рассинхронизировали бы semantic короткого
-	// замыкания в AuthorizeChannel.
-	if bot != nil || roleSystem && roleCode == CodeOwner {
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "system role cannot be reassigned")
-		return
-	}
-
-	if _, err := m.db.Exec(r.Context(),
-		`insert into workspace_role_members (workspace_id, role_id, user_id)
-		 values ($1, $2, $3) on conflict (role_id, user_id) do nothing`,
-		workspaceID, roleID, targetID,
-	); err != nil {
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not assign role")
-		return
-	}
-
-	auditlog.Record(r.Context(), m.db, m.logger, auditlog.Entry{
-		ActorID:     actorID,
-		WorkspaceID: workspaceID,
-		Action:      auditlog.ActionRoleAssigned,
-		TargetType:  "role",
-		TargetID:    roleID.String(),
-	})
-	permission.PublishChanged(r.Context(), m.publisher, workspaceID)
-	w.WriteHeader(http.StatusNoContent)
+	m.changeAssignment(w, r, true)
 }
 
 func (m *Module) handleUnassign(w http.ResponseWriter, r *http.Request) {
-	actorID := authctx.MustUserID(r.Context())
+	m.changeAssignment(w, r, false)
+}
+
+func (m *Module) changeAssignment(w http.ResponseWriter, r *http.Request, assign bool) {
+	ctx := r.Context()
+	actorID := authctx.MustUserID(ctx)
 	workspaceID, roleID, targetID, ok := parseAssignParams(w, r)
 	if !ok {
 		return
 	}
-	if !m.canManageMember(r.Context(), w, r, workspaceID, actorID, targetID) {
+	tx, actor, ok := m.beginRoleChange(w, r, workspaceID, actorID, permission.MemberManageRole)
+	if !ok {
 		return
 	}
-	var roleCode string
-	var bot *string
-	err := m.db.QueryRow(r.Context(),
-		`select code, bot_key from workspace_roles where workspace_id = $1 and id = $2`, workspaceID, roleID,
-	).Scan(&roleCode, &bot)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+	defer func() { _ = tx.Rollback(ctx) }()
+	if !canChangeMemberRoles(w, r, tx, actor, workspaceID, actorID, targetID) {
 		return
 	}
-	if bot != nil {
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "assistant role cannot be unassigned")
+	current, ok := readRoleForChange(w, r, tx, workspaceID, roleID, actorID)
+	if !ok {
+		return
+	}
+	if current.bot != nil || current.code == CodeOwner || !actor.CanManageRole(current.code, current.position) ||
+		assign && !actor.CanGrant(current.mask, nil) ||
+		!assign && actorID == targetID && slices.Contains(current.mask, permission.RoleManage) {
+		roleForbidden(w, r)
 		return
 	}
 
-	// Защита primary-role: workspace_members.role_code должно остаться
-	// валидным, иначе legacy admin-PATCH через permission.Authorize вернёт
-	// fallback. Запрещаем убирать роль, соответствующую primary role_code.
-	var primaryCode string
-	if err := m.db.QueryRow(r.Context(),
-		`select wm.role_code from workspace_members wm where wm.workspace_id = $1 and wm.user_id = $2`,
-		workspaceID, targetID,
-	).Scan(&primaryCode); err == nil {
-		if roleCode == primaryCode {
+	action := auditlog.ActionRoleAssigned
+	if assign {
+		_, err := tx.Exec(ctx, `insert into workspace_role_members (workspace_id, role_id, user_id)
+			values ($1, $2, $3) on conflict (role_id, user_id) do nothing`, workspaceID, roleID, targetID)
+		if err != nil {
+			roleWriteError(w, r)
+			return
+		}
+	} else {
+		var primaryCode string
+		if err := tx.QueryRow(ctx, `select role_code from workspace_members where workspace_id = $1 and user_id = $2`,
+			workspaceID, targetID).Scan(&primaryCode); err != nil {
+			roleWriteError(w, r)
+			return
+		}
+		if current.code == primaryCode {
 			sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "primary role cannot be unassigned; change it via PATCH /members/{userId} first")
 			return
 		}
+		_, err := tx.Exec(ctx, `delete from workspace_role_members where workspace_id = $1 and role_id = $2 and user_id = $3`,
+			workspaceID, roleID, targetID)
+		if err != nil {
+			roleWriteError(w, r)
+			return
+		}
+		action = auditlog.ActionRoleUnassigned
 	}
-
-	if _, err := m.db.Exec(r.Context(),
-		`delete from workspace_role_members where workspace_id = $1 and role_id = $2 and user_id = $3`,
-		workspaceID, roleID, targetID,
-	); err != nil {
-		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not unassign role")
+	if tx.Commit(ctx) != nil {
+		roleWriteError(w, r)
 		return
 	}
-
-	auditlog.Record(r.Context(), m.db, m.logger, auditlog.Entry{
-		ActorID:     actorID,
-		WorkspaceID: workspaceID,
-		Action:      auditlog.ActionRoleUnassigned,
-		TargetType:  "role",
-		TargetID:    roleID.String(),
+	auditlog.Record(ctx, m.db, m.logger, auditlog.Entry{
+		ActorID: actorID, WorkspaceID: workspaceID, Action: action, TargetType: "role", TargetID: roleID.String(),
 	})
-	permission.PublishChanged(r.Context(), m.publisher, workspaceID)
+	permission.PublishChanged(ctx, m.publisher, workspaceID)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -593,23 +563,6 @@ func parseAssignParams(w http.ResponseWriter, r *http.Request) (uuid.UUID, uuid.
 		return uuid.Nil, uuid.Nil, uuid.Nil, false
 	}
 	return workspaceID, roleID, userID, true
-}
-
-func (m *Module) canManageMember(ctx context.Context, w http.ResponseWriter, r *http.Request, workspaceID, actorID, targetID uuid.UUID) bool {
-	if _, _, allowed := permission.Authorize(ctx, m.db, workspaceID, actorID, permission.MemberManageRole); !allowed {
-		if !isMember(ctx, m.db, workspaceID, actorID) {
-			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "workspace not visible")
-			return false
-		}
-		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "cannot manage member roles")
-		return false
-	}
-	if !isMember(ctx, m.db, workspaceID, targetID) {
-		sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "target user not in workspace")
-		return false
-	}
-	_ = time.Now // keep import
-	return true
 }
 
 func isMember(ctx context.Context, db *postgres.Pool, workspaceID, userID uuid.UUID) bool {

@@ -67,7 +67,8 @@ const ACTION_LABELS_RU: Record<string, string> = {
   "voice.mute_members": "Отключать микрофон участников на сервере",
   "voice.deafen_members": "Отключать звук участников на сервере",
   "voice.disconnect_members": "Отключать участников от голосовых каналов",
-  "workspace.update": "Изменять воркспейс",
+  "workspace.update": "Менять название, значок и приветствие",
+  "role.manage": "Редактировать права и настройки ролей",
 };
 
 const ROLE_LABELS_RU: Record<string, string> = {
@@ -175,8 +176,6 @@ export function createInitialState(): AppState {
     },
     search: { query: "", loading: false, hits: [], error: null },
     notifications: [],
-    notificationsUnread: 0,
-    notificationsLoading: false,
     admin: {
       tab: "settings",
       settings: null,
@@ -207,10 +206,8 @@ export function createInitialState(): AppState {
       loading: false,
       saving: false,
       error: null,
-      data: null,
-      draft: {},
-      userData: null,
-      userDraft: {},
+      audience: null,
+      audienceDraft: null,
       overviewDraft: {
         name: "",
         topic: "",
@@ -287,7 +284,7 @@ export function createInitialState(): AppState {
       saving: false,
       error: null,
       deleteTyped: "",
-      welcomeSaving: false,
+      draftWelcome: "",
     },
     profileEdit: {
       field: null,
@@ -462,6 +459,22 @@ const AUDIT_ACTION_INFO: Record<string, { ru: string; icon: string }> = {
   "workspace.created": { ru: "создал воркспейс", icon: "🏠" },
   "workspace.updated": { ru: "изменил воркспейс", icon: "✎" },
   "workspace.member.added": { ru: "добавил участника", icon: "👥" },
+  "workspace.deleted": { ru: "удалил пространство", icon: "🗑" },
+  "role.created": { ru: "создал роль", icon: "＋" },
+  "role.updated": { ru: "изменил роль", icon: "✎" },
+  "role.deleted": { ru: "удалил роль", icon: "🗑" },
+  "role.assigned": { ru: "выдал роль участнику", icon: "＋" },
+  "role.unassigned": { ru: "снял роль у участника", icon: "−" },
+  "voice.disconnect_members": { ru: "отключил участника от голосового канала", icon: "☎" },
+  "voice.move_members": { ru: "переместил участника в голосовой канал", icon: "⇄" },
+  "voice.mute_members": { ru: "изменил состояние микрофона участника", icon: "🎙" },
+  "voice.deafen_members": { ru: "изменил состояние звука участника", icon: "🔊" },
+  "category.created": { ru: "создал категорию", icon: "📁" },
+  "category.updated": { ru: "изменил категорию", icon: "✎" },
+  "category.deleted": { ru: "удалил категорию", icon: "🗑" },
+  "message.pinned": { ru: "закрепил сообщение", icon: "📌" },
+  "message.unpinned": { ru: "открепил сообщение", icon: "📌" },
+  "user.created": { ru: "создал учётную запись", icon: "👤" },
   "channel.created": { ru: "создал канал", icon: "📁" },
   "channel.updated": { ru: "изменил канал", icon: "✎" },
   "channel.deleted": { ru: "удалил канал", icon: "🗑" },
@@ -489,7 +502,6 @@ const SPEAKING_THRESHOLD = 12;
 
 const WS_TABS: { id: WorkspaceSettingsTab; label: string }[] = [
   { id: "overview", label: "Обзор" },
-  { id: "welcome", label: "Канал приветствия" },
   { id: "roles", label: "Роли" },
   { id: "delete", label: "Удалить" },
 ];
@@ -497,6 +509,7 @@ const WS_TABS: { id: WorkspaceSettingsTab; label: string }[] = [
 // Полный список action-кодов для cherry-pick checkboxes. Должен совпадать
 // с permission.AllActions в бэке (порядок важен только для UI).
 const ALL_PERMISSION_ACTIONS = [
+  "channel.view",
   "channel.create",
   "channel.update",
   "channel.delete",
@@ -516,6 +529,7 @@ const ALL_PERMISSION_ACTIONS = [
   "message.mention",
   "message.mention_everyone",
   "workspace.update",
+  "role.manage",
 ];
 
 // Wave 5: drag-reorder ролей. Перемещаем роль в списке (отсортирован по

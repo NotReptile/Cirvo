@@ -45,6 +45,7 @@ const (
 	AuditRead Action = "audit.read"
 
 	MemberManageRole       Action = "member.manage_role"
+	RoleManage             Action = "role.manage"
 	MemberKick             Action = "member.kick"
 	VoiceMoveMembers       Action = channelacl.VoiceMoveMembers
 	VoiceMuteMembers       Action = channelacl.VoiceMuteMembers
@@ -85,6 +86,7 @@ var AllActions = []Action{
 	InviteManage,
 	AuditRead,
 	MemberManageRole,
+	RoleManage,
 	MemberKick,
 	VoiceMoveMembers, VoiceMuteMembers, VoiceDeafenMembers, VoiceDisconnectMembers,
 	MessageWrite,
@@ -121,7 +123,7 @@ var baseHardcoded = map[string]map[Action]struct{}{
 		MessageModerate, InviteManage, AuditRead, MemberManageRole, MemberKick,
 		VoiceMoveMembers, VoiceMuteMembers, VoiceDeafenMembers, VoiceDisconnectMembers,
 		MessageWrite, MessageReact, MessageAttach, MessageMention, MessageMentionEveryone,
-		WorkspaceUpdate,
+		WorkspaceUpdate, RoleManage,
 		ChannelView,
 	),
 	roleModerator: setOf(

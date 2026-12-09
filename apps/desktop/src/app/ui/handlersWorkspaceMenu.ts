@@ -7,9 +7,7 @@ import type { NotifLevel, PendingUpload, Workspace } from "../types";
 import { setWorkspaceNotifLevel } from "./loaders";
 import {
   attachWorkspaceRolesHandlers,
-  openWelcomeChannelModal,
   openWorkspaceRolesModal,
-  saveWelcomeChannel,
 } from "./workspaceRoles";
 
 export function attachWorkspaceMenuRegion(): void {
@@ -136,33 +134,11 @@ export function attachWorkspaceMenuRegion(): void {
         await openWorkspaceRolesModal(id);
         return;
       }
-      if (action === "welcome-channel") {
-        await openWelcomeChannelModal(id);
-        return;
-      }
     },
     "delegate-465177",
   );
 
   attachWorkspaceRolesHandlers();
-
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#welcome-channel-save")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#welcome-channel-save",
-        ),
-        "click",
-        () => {
-          const sel = uiContext.rootEl.querySelector<HTMLSelectElement>(
-            "#welcome-channel-select",
-          );
-          const wsId = uiContext.state.selectedWorkspaceId;
-          if (!sel || !wsId) return;
-          void saveWelcomeChannel(wsId, sel.value || null);
-        },
-        "bind-466952",
-      )
-    : undefined;
 
   uiContext.rootEl.querySelector<HTMLButtonElement>("#toggle-member-sidebar")
     ? bindEvent(
