@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diagnose, summarizeReport, type VideoStatsSnapshot } from "./videoStats";
+import { diagnose, summarizeReport, VideoStatsCollector, type VideoStatsSnapshot } from "./videoStats";
 
 type Row = Record<string, unknown>;
 const report = (rows: Row[]) => ({ forEach: (cb: (v: unknown) => void) => rows.forEach(cb) });
@@ -35,6 +35,31 @@ const outbound = (ts: number, bytes: number, frames: number, extra: Row = {}): R
 ];
 
 describe("разбор статистики отправки", () => {
+  it("uses the transport selected for this screen even when another pair is nominated", () => {
+    const rows = outbound(1000, 100, 1, { transportId: "T" });
+    rows.push({ id: "T", type: "transport", selectedCandidatePairId: "CP" },
+      { id: "old", type: "candidate-pair", nominated: true, availableOutgoingBitrate: 500000, currentRoundTripTime: 0.3 });
+    const snap = summarizeReport(report(rows), new Map());
+    expect(snap.out?.availableKbps).toBe(12000);
+    expect(snap.rttMs).toBe(12);
+  });
+
+  it("isolates identical RTP stats IDs on different connections and selects the screen track", async () => {
+    const collector = new VideoStatsCollector();
+    const track = {} as MediaStreamTrack;
+    let ts = 1000;
+    const make = (factor: number) => ({
+      pc: { getStats: async (selected: MediaStreamTrack) => {
+        expect(selected).toBe(track);
+        return report(outbound(ts, ts * factor, ts / 20));
+      } } as RTCPeerConnection, track,
+    });
+    const streams = [make(200), make(800)];
+    await collector.collect(streams);
+    ts += 1000;
+    expect((await collector.collect(streams)).out?.bitrateKbps).toBe(6400);
+  });
+
   it("считает битрейт и время кодирования по разности счётчиков", () => {
     const prev = new Map();
     summarizeReport(report(outbound(1000, 0, 0)), prev);

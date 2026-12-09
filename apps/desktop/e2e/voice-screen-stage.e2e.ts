@@ -71,6 +71,7 @@ test.beforeEach(async ({ page }) => {
       getLocalVideoStream: (slot: string) => slot === "camera" ? sources.localCamera : sources.localScreen,
       getRemoteVideoStream: (_id: string, slot: string) => slot === "camera" ? sources.peerCamera : sources.peerScreen,
       getRemoteAudioTracks: () => ({ voice: null, screen: null }),
+      updateRemoteScreenPlayout: () => {},
       isActive: () => true,
       toggleScreenShare: stopLocal,
     });

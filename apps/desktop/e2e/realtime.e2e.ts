@@ -43,7 +43,7 @@ test("startup and workspace changes do not strand realtime events in the snapsho
   });
   await page.route("**/qa-ws/channels", (route) => route.fulfill({ json: { items: [channel] } }));
   await page.route("**/qa-other-ws/channels", (route) => route.fulfill({ json: { items: [secondChannel] } }));
-  await page.route("**/api/v1/notifications?limit=30", async (route) => {
+  await page.route("**/api/v1/notifications?unread=1&limit=100", async (route) => {
     finishBootstrap();
     await route.fulfill({ json: { items: [] } });
   });

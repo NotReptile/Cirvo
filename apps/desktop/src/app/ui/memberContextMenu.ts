@@ -8,7 +8,7 @@ import { canChannel, canWorkspace } from "./capabilities";
 import { describePeer } from "./callView";
 import { isDeafened } from "./loaders";
 import { findVoiceTarget, moveDestinations, protectsWorkspaceOwner, voiceMoveKind } from "./voiceParticipantActions";
-import { canAssignWorkspaceRole } from "./workspaceRoles";
+import { assignableRolesFor } from "./workspaceRoles";
 import "../../member-context-menu.css";
 
 function canActOnRole(userId: string, workspaceId: string): boolean {
@@ -43,8 +43,7 @@ export function memberContext(menu: MemberMenuState) {
   const canDeafen = (self || canModerateTarget) && !bot && canWorkspace("voice.deafen_members", menu.workspaceId);
   const canDisconnect = canModerateTarget && !!participant?.membershipId &&
     (!bot || bot === "music") && canWorkspace("voice.disconnect_members", menu.workspaceId);
-  const roles = member && !protectedTarget && !bot && canWorkspace("member.manage_role", menu.workspaceId)
-    ? state.wsRoles.filter(canAssignWorkspaceRole) : [];
+  const roles = member && !self && !bot ? assignableRolesFor(menu.userId, menu.workspaceId) : [];
   const selected = state.channels.find(channel => channel.id === state.selectedChannelId);
   const mention = !self && !bot && selected && !state.dmMode && !selected.archivedAt &&
     (selected.kind === "text" || selected.kind === "thread") &&

@@ -256,7 +256,7 @@ func (m *Module) handleDisconnect(w http.ResponseWriter, r *http.Request) {
 		m.writeTransitionError(w, r, err)
 		return
 	}
-	auditlog.Record(ctx, m.db, m.logger, auditlog.Entry{ActorID: actor, WorkspaceID: ws, Action: permission.VoiceDisconnectMembers, TargetType: "user", TargetID: req.UserID.String()})
+	auditlog.Record(ctx, m.db, m.logger, auditlog.Entry{ActorID: actor, WorkspaceID: ws, ChannelID: channel, Action: permission.VoiceDisconnectMembers, TargetType: "user", TargetID: req.UserID.String()})
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -415,8 +415,9 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
     }
     case "message.deleted": {
       const payload = event.payload as { id: string };
+      const wasReplying = uiContext.state.replyingTo?.messageId === payload.id;
       removeHistoryMessage(payload.id);
-      render(new Set(["messages"]));
+      render(wasReplying ? undefined : new Set(["messages"]));
       break;
     }
     case "message.updated": {

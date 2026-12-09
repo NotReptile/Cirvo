@@ -1,0 +1,267 @@
+//! An explicitly selected monitor is captured with Desktop Duplication. The
+//! WebView maps one read-only pixel buffer. A read completes after the copy,
+//! and the next read is requested only after VideoFrame has copied the pixels.
+use std::{
+    ptr::NonNull,
+    sync::{mpsc, Mutex, OnceLock},
+    time::{Duration, Instant},
+};
+use tokio::sync::oneshot;
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2Environment12, ICoreWebView2_17, ICoreWebView2_2,
+    COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY,
+};
+use windows::Win32::{
+    Foundation::HANDLE,
+    System::Memory::{MapViewOfFile, UnmapViewOfFile, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS},
+};
+use windows_capture::{
+    d3d11::StagingTexture,
+    dxgi_duplication_api::{DxgiDuplicationApi, DxgiDuplicationFormat, Error as CaptureError},
+    monitor::Monitor,
+};
+use windows_core::{Interface, HSTRING};
+#[path = "screen_capture/nv12.rs"]
+mod nv12;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PixelFormat {
+    Bgrx,
+    Nv12,
+}
+
+struct MappedPixels {
+    address: NonNull<u8>,
+    len: usize,
+}
+
+// This mapping moves once from the UI thread to one capture worker. Only
+// that worker writes. Unmapping the native view does not unmap the JS view.
+unsafe impl Send for MappedPixels {}
+
+impl Drop for MappedPixels {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS {
+                Value: self.address.as_ptr().cast(),
+            });
+        }
+    }
+}
+
+struct Read {
+    fps: u32,
+    result: oneshot::Sender<Result<Option<PixelFormat>, String>>,
+}
+
+struct Session {
+    token: String,
+    reads: mpsc::SyncSender<Read>,
+}
+
+fn current() -> &'static Mutex<Option<Session>> {
+    static SESSION: OnceLock<Mutex<Option<Session>>> = OnceLock::new();
+    SESSION.get_or_init(|| Mutex::new(None))
+}
+
+#[tauri::command]
+pub async fn monitor_stream_open(
+    window: tauri::WebviewWindow,
+    id: u32,
+    token: String,
+) -> Result<(), String> {
+    if token.len() != 36 || !token.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+        return Err("invalid capture session".into());
+    }
+    let (width, height) = {
+        let display = xcap::Monitor::all()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|m| m.id() == id)
+            .ok_or("monitor unavailable")?;
+        (display.width(), display.height())
+    };
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|v| v.checked_mul(4))
+        .filter(|v| *v > 0 && *v <= 256 * 1024 * 1024)
+        .ok_or("unsupported monitor dimensions")?;
+    let meta =
+        serde_json::json!({"cirvoMonitor": token, "width": width, "height": height}).to_string();
+    let (sender, receiver) = oneshot::channel();
+    window
+        .with_webview(move |platform| {
+            let map = (|| -> Result<MappedPixels, String> {
+                // Access WebView2 COM interfaces on the UI thread. Map an independent
+                // view so the worker never retains an apartment-bound interface.
+                unsafe {
+                    let core = platform
+                        .controller()
+                        .CoreWebView2()
+                        .map_err(|e| e.to_string())?;
+                    let env: ICoreWebView2Environment12 = core
+                        .cast::<ICoreWebView2_2>()
+                        .and_then(|v| v.Environment())
+                        .and_then(|e| e.cast())
+                        .map_err(|e| e.to_string())?;
+                    let buffer = env
+                        .CreateSharedBuffer(len as u64)
+                        .map_err(|e| e.to_string())?;
+                    let mut handle = HANDLE::default();
+                    buffer
+                        .FileMappingHandle(&mut handle)
+                        .map_err(|e| e.to_string())?;
+                    let view = MapViewOfFile(handle, FILE_MAP_WRITE, 0, 0, len);
+                    let address =
+                        NonNull::new(view.Value.cast()).ok_or("could not map capture buffer")?;
+                    let map = MappedPixels { address, len };
+                    core.cast::<ICoreWebView2_17>()
+                        .and_then(|v| {
+                            v.PostSharedBufferToScript(
+                                &buffer,
+                                COREWEBVIEW2_SHARED_BUFFER_ACCESS_READ_ONLY,
+                                &HSTRING::from(meta),
+                            )
+                        })
+                        .map_err(|e| e.to_string())?;
+                    Ok(map)
+                }
+            })();
+            let _ = sender.send(map);
+        })
+        .map_err(|e| e.to_string())?;
+    let pixels = receiver.await.map_err(|_| "webview closed")??;
+    let (reads, requests) = mpsc::sync_channel(1);
+    let (started, ready) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("cirvo-monitor".into())
+        .spawn(move || {
+            let monitor = Monitor::from_raw_hmonitor(id as usize as *mut _);
+            let mut capture =
+                match DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8]) {
+                    Ok(capture) => capture,
+                    Err(e) => {
+                        let _ = started.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+            if started.send(Ok(())).is_err() {
+                return;
+            }
+            capture_frames(&mut capture, requests, pixels, width, height);
+        })
+        .map_err(|e| e.to_string())?;
+    ready.await.map_err(|_| "capture worker stopped")??;
+    *current().lock().map_err(|_| "capture unavailable")? = Some(Session { token, reads });
+    Ok(())
+}
+
+fn capture_frames(
+    capture: &mut DxgiDuplicationApi,
+    reads: mpsc::Receiver<Read>,
+    pixels: MappedPixels,
+    width: u32,
+    height: u32,
+) {
+    let mut staging = None;
+    let mut converter = None;
+    let mut attempt_nv12 = width % 2 == 0 && height % 2 == 0;
+    let mut next = Instant::now();
+    while let Ok(request) = reads.recv_timeout(Duration::from_secs(5)) {
+        let interval = Duration::from_secs_f64(1.0 / f64::from(request.fps.clamp(1, 60)));
+        if let Some(wait) = next.checked_duration_since(Instant::now()) {
+            std::thread::sleep(wait);
+        }
+        let result = (|| -> Result<Option<PixelFormat>, String> {
+            let mut frame = match capture.acquire_next_frame(80) {
+                Ok(f) => f,
+                Err(CaptureError::Timeout) => return Ok(None),
+                Err(e) => return Err(e.to_string()),
+            };
+            use windows::Win32::Graphics::Dxgi::Common::{
+                DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED,
+            };
+            let rotation = unsafe { frame.duplication().GetDesc() }.Rotation;
+            if !matches!(
+                rotation,
+                DXGI_MODE_ROTATION_IDENTITY | DXGI_MODE_ROTATION_UNSPECIFIED
+            ) {
+                return Err("display rotation requires compatibility capture".into());
+            }
+            if (frame.width(), frame.height()) != (width, height) {
+                return Err("display dimensions changed".into());
+            }
+            let dest =
+                unsafe { std::slice::from_raw_parts_mut(pixels.address.as_ptr(), pixels.len) };
+            if attempt_nv12 {
+                attempt_nv12 = false;
+                converter =
+                    nv12::Converter::new(frame.device(), frame.device_context(), width, height)
+                        .ok();
+            }
+            if let Some(active) = &converter {
+                if active
+                    .copy(frame.device_context(), frame.texture(), dest)
+                    .is_ok()
+                {
+                    return Ok(Some(PixelFormat::Nv12));
+                }
+                converter = None;
+            }
+            if staging.is_none() {
+                staging = Some(
+                    StagingTexture::new(frame.device(), width, height, frame.texture_desc().Format)
+                        .map_err(|e| e.to_string())?,
+                );
+            }
+            let mut buffer = frame
+                .buffer_with(staging.as_mut().unwrap())
+                .map_err(|e| e.to_string())?;
+            let stride = buffer.row_pitch() as usize;
+            let source = buffer.as_raw_buffer();
+            let row = width as usize * 4;
+            if stride < row || source.len() < stride * height as usize {
+                return Err("unexpected capture stride".into());
+            }
+            if stride == row {
+                dest.copy_from_slice(&source[..dest.len()]);
+            } else {
+                for (src, dst) in source.chunks_exact(stride).zip(dest.chunks_exact_mut(row)) {
+                    dst.copy_from_slice(&src[..row]);
+                }
+            }
+            Ok(Some(PixelFormat::Bgrx))
+        })();
+        let failed = result.is_err();
+        if request.result.send(result).is_err() || failed {
+            break;
+        }
+        next = (next + interval).max(Instant::now());
+    }
+}
+
+#[tauri::command]
+pub async fn monitor_stream_read(token: String, fps: u32) -> Result<Option<PixelFormat>, String> {
+    let (result, ready) = oneshot::channel();
+    {
+        let session = current().lock().map_err(|_| "capture unavailable")?;
+        session
+            .as_ref()
+            .filter(|s| s.token == token)
+            .ok_or("capture closed")?
+            .reads
+            .try_send(Read { fps, result })
+            .map_err(|_| "capture worker unavailable")?;
+    }
+    ready.await.map_err(|_| "capture worker closed")?
+}
+
+#[tauri::command]
+pub fn monitor_stream_close(token: String) {
+    if let Ok(mut session) = current().lock() {
+        if session.as_ref().is_some_and(|s| s.token == token) {
+            session.take();
+        }
+    }
+}

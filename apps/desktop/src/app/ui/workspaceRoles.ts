@@ -4,7 +4,7 @@ import { describeError } from "../errors";
 import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import type { Workspace, WorkspaceRole, WorkspaceRoleDraft } from "../types";
+import type { WorkspaceRole, WorkspaceRoleDraft } from "../types";
 import { escapeHtml } from "../util/html";
 import { loadMembers, slugify } from "./loaders";
 import { selectWorkspace } from "./session";
@@ -16,6 +16,27 @@ export function isAssistantWorkspaceRole(role: WorkspaceRole): boolean {
 
 export function canAssignWorkspaceRole(role: WorkspaceRole): boolean {
   return role.assignable !== false && role.code !== "owner" && !isAssistantWorkspaceRole(role);
+}
+
+export function roleRank(userId: string, roles: WorkspaceRole[], primary?: string): number | undefined {
+  const assigned = roles.filter((role) => role.memberUserIds.includes(userId) || role.system && role.code === primary);
+  return assigned.length ? Math.max(...assigned.map((role) => role.position)) : undefined;
+}
+
+export function assignableRolesFor(userId: string, workspaceId: string, roles = uiContext.state.wsRoles): WorkspaceRole[] {
+  const { state } = uiContext;
+  const actor = state.me?.id;
+  const workspace = state.workspaces.find((item) => item.id === workspaceId);
+  const target = state.members.find((item) => item.userId === userId);
+  if (!actor || !workspace || !target || target.bot || !canWorkspace("member.manage_role", workspaceId)) return [];
+  const owner = workspace.ownerId === actor || workspace.role === "owner";
+  if ((target.role === "owner" || workspace.ownerId === userId) && actor !== userId) return [];
+  const editorRank = roleRank(actor, roles, workspace.role);
+  const targetRank = roleRank(userId, roles, target.role);
+  if (!owner && (editorRank === undefined || actor !== userId && (targetRank === undefined || targetRank >= editorRank))) return [];
+  return roles.filter((role) => canAssignWorkspaceRole(role) && role.code !== target.role &&
+    !(actor === userId && role.memberUserIds.includes(actor) && role.baseActionMask.includes("role.manage")) &&
+    (owner || role.position < editorRank! && role.baseActionMask.every((action) => canWorkspace(action, workspaceId))));
 }
 
 function assistantRoleMember(role: WorkspaceRole) {
@@ -41,107 +62,35 @@ export function workspaceRoleDraftIsDirty(
   );
 }
 
-// H.9: модалка выбора welcome-канала. state.workspaces содержит
-// welcomeChannelId — отрисовываем select из text-каналов воркспейса.
-export function renderWelcomeChannelModal(): string {
-  const ws = uiContext.state.workspaces.find(
-    (w) => w.id === uiContext.state.selectedWorkspaceId,
-  );
-  if (!ws) return "";
-  const textChannels = uiContext.state.channels.filter(
-    (c) => c.workspaceId === ws.id && c.kind === "text",
-  );
-  const current = ws.welcomeChannelId ?? "";
-  const opts = textChannels
-    .map(
-      (c) =>
-        `<option value="${c.id}"${c.id === current ? " selected" : ""}>#${escapeHtml(c.name)}</option>`,
-    )
-    .join("");
-  return `
-    <div class="modal-backdrop" data-modal-close>
-      <div class="modal welcome-channel-modal" role="dialog" aria-modal="true">
-        <header class="modal-header">
-          <h3>Канал приветствия</h3>
-          <button class="ghost" data-modal-close aria-label="Закрыть">✕</button>
-        </header>
-        <div class="modal-body">
-          <p class="modal-hint">Сюда будет приходить плашка «X присоединился к серверу», когда новый участник принимает инвайт.</p>
-          <label class="welcome-channel-field">
-            <span>Канал</span>
-            <select id="welcome-channel-select" class="listbox">
-              <option value=""${current === "" ? " selected" : ""}>— не присылать —</option>
-              ${opts}
-            </select>
-          </label>
-        </div>
-        <footer class="modal-footer">
-          <button class="ghost" data-modal-close>Отмена</button>
-          <button id="welcome-channel-save" class="primary">Сохранить</button>
-        </footer>
-      </div>
-    </div>
-  `;
-}
 
-export async function openWelcomeChannelModal(
-  workspaceId: string,
-): Promise<void> {
-  if (uiContext.state.selectedWorkspaceId !== workspaceId) {
-    await selectWorkspace(workspaceId);
-  }
-  uiContext.state.modal = "welcomeChannel";
-  render();
-}
-
-export async function saveWelcomeChannel(
-  workspaceId: string,
-  channelId: string | null,
-): Promise<void> {
-  try {
-    const updated = await uiContext.httpClient.put<Workspace>(
-      `/api/v1/workspaces/${workspaceId}/welcome-channel`,
-      { channelId: channelId || null },
-    );
-    uiContext.state.workspaces = uiContext.state.workspaces.map((w) =>
-      w.id === workspaceId
-        ? { ...w, welcomeChannelId: updated.welcomeChannelId }
-        : w,
-    );
-    uiContext.state.modal = null;
-    uiContext.state.status = channelId
-      ? "Канал приветствия обновлён"
-      : "Канал приветствия отключён";
-  } catch (err) {
-    uiContext.state.status = describeError(err);
-  }
-  render();
-}
-
-export function renderWorkspaceRolesModal(): string {
+export function renderWorkspaceRolesModal(embedded = false): string {
   const rs = uiContext.state.workspaceRoles;
   const ws = uiContext.state.workspaces.find((w) => w.id === rs.workspaceId);
   if (!ws) return "";
   const selected = rs.roles.find((r) => r.id === rs.selectedRoleId);
-  if (!canWorkspace("workspace.update", ws.id)) return unavailablePermissionsModal();
+  if (!canWorkspace("role.manage", ws.id)) return unavailablePermissionsModal();
+  const actor = uiContext.state.me?.id ?? "";
+  const isOwner = ws.role === "owner" || ws.ownerId === actor;
+  const level = roleRank(actor, rs.roles, ws.role);
+  const mayEdit = (role: WorkspaceRole) =>
+    isOwner || role.code !== "owner" && level !== undefined && role.position < level;
   const draft = rs.draft;
 
   const list = `
     <div class="roles-list">
       <div class="roles-list-header">
         <span>Роли</span>
-        <button id="role-create" class="ghost" data-tooltip="Создать роль">+</button>
+        <button id="role-create" class="ghost">Создать роль</button>
       </div>
       <ul>
         ${rs.roles
           .map(
             (r) => `
-          <li class="roles-list-item ${r.id === rs.selectedRoleId ? "active" : ""}" data-select-role="${r.id}" draggable="true" data-tooltip="Перетащи, чтобы изменить позицию">
+          <li class="roles-list-item ${r.id === rs.selectedRoleId ? "active" : ""}" data-select-role="${r.id}" draggable="${isOwner && r.code !== "owner"}">
             <span class="role-color-dot" style="background:${r.color ?? "var(--text-mute)"};"></span>
             <span class="role-name">${escapeHtml(r.name)}</span>
-            ${isAssistantWorkspaceRole(r) ? `<span class="role-badge">бот</span>` : r.system ? `<span class="role-badge">sys</span>` : ""}
-            ${r.hoisted ? `<span class="role-badge">★</span>` : ""}
-            <span class="role-count">${roleMemberCount(r)}</span>
+            ${isAssistantWorkspaceRole(r) ? `<span class="role-badge">Бот</span>` : r.system ? `<span class="role-badge" data-tooltip="Встроенная роль">Системная</span>` : ""}
+            <span class="role-count" data-tooltip="Участников с ролью">${roleMemberCount(r)}</span>
           </li>
         `,
           )
@@ -155,12 +104,21 @@ export function renderWorkspaceRolesModal(): string {
       return `<div class="roles-empty">Выберите роль или создайте новую</div>`;
     const dirty = workspaceRoleDraftIsDirty(selected, draft);
     const isAssistant = isAssistantWorkspaceRole(selected);
+    const editable = mayEdit(selected);
+    const ownRole = selected.memberUserIds.includes(actor) || selected.code === ws.role;
+    const roleGroups = [
+      ["Управление", /^(workspace|role|member|audit|invite)\./],
+      ["Каналы", /^channel\./],
+      ["Сообщения", /^message\./],
+      ["Голос", /^voice\./],
+    ] as const;
     return `
       <div class="roles-detail">
         <div class="roles-detail-header">
-          <input id="role-name" class="role-name-input" value="${escapeHtml(draft.name)}" maxlength="64" ${selected.system && selected.code === "owner" ? "disabled" : ""} />
-          <span class="role-code-hint">code: ${escapeHtml(selected.code)}${selected.system ? " · system" : ""}</span>
+          <input id="role-name" class="role-name-input" aria-label="Название роли" value="${escapeHtml(draft.name)}" maxlength="64" ${!editable || selected.code === "owner" ? "disabled" : ""} />
+          ${!editable ? `<span class="settings-hint">Можно редактировать только роли ниже своей.</span>` : ""}
         </div>
+        <fieldset class="roles-fieldset" ${editable ? "" : "disabled"}>
         <div class="roles-detail-row">
           <label class="role-field">
             <span>Цвет</span>
@@ -168,27 +126,31 @@ export function renderWorkspaceRolesModal(): string {
             ${draft.color ? `<button id="role-color-clear" class="ghost" data-tooltip="Без цвета">✕</button>` : ""}
           </label>
           <label class="role-field">
-            <span>Позиция</span>
-            <input id="role-position" type="number" min="0" step="1" value="${draft.position}" />
+            <span>Приоритет роли</span>
+            <input id="role-position" type="number" min="0" step="1" aria-describedby="role-position-hint" value="${draft.position}" />
           </label>
           <label class="role-field role-field-check">
             <input id="role-hoisted" type="checkbox" ${draft.hoisted ? "checked" : ""} />
             <span>Отдельная секция в списке участников</span>
           </label>
         </div>
+        <p id="role-position-hint" class="settings-hint">Чем больше число, тем выше роль в списке. Равные и более высокие роли защищены от изменений.</p>
         <div class="roles-detail-section">
           <div class="roles-section-title">Права</div>
-          ${isAssistant ? `<div class="settings-hint">Права ассистента задаются системой.</div>` : `<div class="roles-actions-grid">
-            ${uiContext.ALL_PERMISSION_ACTIONS.map(
+          ${isAssistant ? `<div class="settings-hint">Права ассистента задаются системой.</div>` : roleGroups.map(([label, group]) => `<div class="role-permission-group">
+            <h5>${label}</h5><div class="roles-actions-grid">
+            ${uiContext.ALL_PERMISSION_ACTIONS.filter((action) => group.test(action)).map(
               (a) => `
               <label class="role-action-check">
-                <input type="checkbox" data-role-action="${a}" ${draft.baseActionMask.includes(a) ? "checked" : ""} />
+                <input type="checkbox" data-role-action="${a}" ${draft.baseActionMask.includes(a) ? "checked" : ""}
+                  ${ownRole && a === "role.manage" || !draft.baseActionMask.includes(a) && !canWorkspace(a, ws.id) ? "disabled" : ""} />
                 <span>${escapeHtml(uiContext.ACTION_LABELS_RU[a] ?? a)}</span>
               </label>
             `,
             ).join("")}
-          </div>`}
+          </div></div>`).join("")}
         </div>
+        </fieldset>
         <div class="roles-detail-section">
           <div class="roles-section-title">Участники (${roleMemberCount(selected)})</div>
           <div class="roles-members-grid">
@@ -196,14 +158,16 @@ export function renderWorkspaceRolesModal(): string {
           </div>
         </div>
         <div class="roles-detail-actions">
-          <button id="role-save" class="primary" ${dirty && !rs.saving ? "" : "disabled"}>${rs.saving ? "Сохраняем…" : "Сохранить"}</button>
-          ${!selected.system ? `<button id="role-delete" class="danger">Удалить роль</button>` : ""}
+          <button id="role-save" class="primary" ${editable && dirty && !rs.saving ? "" : "disabled"}>${rs.saving ? "Сохраняем…" : "Сохранить"}</button>
+          ${editable && !selected.system && !(ownRole && selected.baseActionMask.includes("role.manage")) ? `<button id="role-delete" class="danger">Удалить роль</button>` : ""}
           ${rs.error ? `<span class="roles-error">${escapeHtml(rs.error)}</span>` : ""}
         </div>
       </div>
     `;
   })();
 
+  const editor = `<div class="modal-body roles-modal-body">${list}${detail}</div>`;
+  if (embedded) return editor;
   return `
     <div class="modal-backdrop" data-modal-close>
       <div class="modal modal-wide roles-modal" role="dialog">
@@ -211,10 +175,7 @@ export function renderWorkspaceRolesModal(): string {
           <h3>${t("modal.roles")} · ${escapeHtml(ws.name)}</h3>
           <button class="ghost modal-close-btn" data-modal-close>✕</button>
         </div>
-        <div class="modal-body roles-modal-body">
-          ${list}
-          ${detail}
-        </div>
+        ${editor}
       </div>
     </div>
   `;
@@ -222,8 +183,9 @@ export function renderWorkspaceRolesModal(): string {
 
 export async function openWorkspaceRolesModal(
   workspaceId: string,
+  embedded = false,
 ): Promise<void> {
-  uiContext.state.modal = "workspaceRoles";
+  if (!embedded) uiContext.state.modal = "workspaceRoles";
   uiContext.state.workspaceRoles = {
     workspaceId,
     loading: true,
@@ -302,6 +264,8 @@ export async function reorderRole(
   const rs = uiContext.state.workspaceRoles;
   const wsId = rs.workspaceId;
   if (!wsId) return;
+  const workspace = uiContext.state.workspaces.find((item) => item.id === wsId);
+  if (!workspace || workspace.role !== "owner" && workspace.ownerId !== uiContext.state.me?.id) return;
   const ordered = [...rs.roles];
   const fromIdx = ordered.findIndex((r) => r.id === dragId);
   if (fromIdx === -1) return;
@@ -346,7 +310,8 @@ export async function reorderRole(
 }
 
 export function attachWorkspaceRolesHandlers(): void {
-  if (uiContext.state.modal !== "workspaceRoles") return;
+  if (uiContext.state.modal !== "workspaceRoles" &&
+      !(uiContext.state.modal === "workspaceSettings" && uiContext.state.workspaceSettings.tab === "roles")) return;
   const rs = uiContext.state.workspaceRoles;
   const updateSaveButton = () => {
     const button = uiContext.rootEl.querySelector<HTMLButtonElement>("#role-save");
@@ -473,11 +438,12 @@ export function attachWorkspaceRolesHandlers(): void {
                 code,
                 name,
                 baseActionMask: [
+                  "channel.view",
                   "message.write",
                   "message.react",
                   "message.attach",
                   "message.mention",
-                ],
+                ].filter((action) => canWorkspace(action, wsId)),
               },
             );
             rs.selectedRoleId = created.id;
@@ -660,7 +626,10 @@ export function attachWorkspaceRolesHandlers(): void {
       const sel = rs.roles.find((r) => r.id === rs.selectedRoleId);
       const userId = cb.dataset.roleMember;
       const member = uiContext.state.members.find((m) => m.userId === userId);
-      if (!wsId || !sel || !userId || !member || member.bot || !canAssignWorkspaceRole(sel)) return;
+      if (!wsId || !sel || !userId || !member || !assignableRolesFor(userId, wsId, rs.roles).some((item) => item.id === sel.id)) {
+        cb.checked = !cb.checked;
+        return;
+      }
       const previousChecked = !cb.checked;
       try {
         if (cb.checked) {
@@ -708,7 +677,6 @@ export function renderRoleMembersAssignment(role: WorkspaceRole): string {
   if (uiContext.state.members.length === 0) {
     return `<div class="roles-empty">Откройте панель участников хотя бы раз, чтобы прогрузить список — он используется здесь же.</div>`;
   }
-  const assignable = canAssignWorkspaceRole(role);
   const sorted = uiContext.state.members.filter((member) => !member.bot).sort((a, b) =>
     (a.displayName || a.username).localeCompare(
       b.displayName || b.username,
@@ -718,6 +686,7 @@ export function renderRoleMembersAssignment(role: WorkspaceRole): string {
   return sorted
     .map((m) => {
       const has = role.memberUserIds.includes(m.userId);
+      const assignable = assignableRolesFor(m.userId, role.workspaceId, uiContext.state.workspaceRoles.roles).some((item) => item.id === role.id);
       return `
       <label class="role-member-row${assignable ? "" : " locked"}">
         <input type="checkbox" data-role-member="${escapeHtml(m.userId)}" ${has ? "checked" : ""} ${assignable ? "" : "disabled"} />

@@ -58,7 +58,8 @@ export function setSliderFill(el: HTMLInputElement): void {
     max > min
       ? Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100))
       : 0;
-  el.style.setProperty("--val", `${pct}%`);
+  // The thumb centre travels between half a thumb width and the opposite inset.
+  el.style.setProperty("--val", `calc(${pct}% + ${8 - 16 * pct / 100}px)`);
 }
 
 export function installNativeGuards(): void {
@@ -492,8 +493,7 @@ export function renderWorkspaceMenu(): string {
       <div class="channel-menu-header">${escapeHtml(ws.name)}</div>
       ${canManage ? `<button class="channel-menu-item" data-workspace-action="upload-icon" data-id="${ws.id}">${ws.avatarMediaId ? t("menu.icon.change") : t("menu.icon.upload")}</button>` : ""}
       ${canManage && ws.avatarMediaId ? `<button class="channel-menu-item" data-workspace-action="remove-icon" data-id="${ws.id}">${t("menu.icon.remove")}</button>` : ""}
-      ${canManage ? `<button class="channel-menu-item" data-workspace-action="manage-roles" data-id="${ws.id}">${t("menu.manage_roles")}</button>` : ""}
-      ${canManage ? `<button class="channel-menu-item" data-workspace-action="welcome-channel" data-id="${ws.id}">${t("menu.welcome_channel")}</button>` : ""}
+      ${canWorkspace("role.manage", ws.id) ? `<button class="channel-menu-item" data-workspace-action="manage-roles" data-id="${ws.id}">${t("menu.manage_roles")}</button>` : ""}
       <div class="channel-menu-separator"></div>
       <div class="channel-menu-subheader">${t("menu.ws_notifications")}</div>
       ${(() => {

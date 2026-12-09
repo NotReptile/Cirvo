@@ -23,7 +23,7 @@ import { escapeHtml } from "../util/html";
 import { authorBadge, authorColorStyle } from "./callView";
 import { slowModeRemainingSec } from "./composer";
 import { loadDraft } from "./helpers";
-import { isChannelMuted, renderPinsPopup } from "./loaders";
+import { isChannelMuted, notificationTitle, notificationWorkspace, renderPinsPopup } from "./loaders";
 import { renderMessagesWithDivider } from "./messageList";
 import {
   renderJumpToUnread,
@@ -137,7 +137,7 @@ export function renderArchivedBlock(
       return `
         <li class="${cls} archived" data-ch="${escapeHtml(ch.id)}">
           <span class="channel-prefix">${channelPrefix(ch)}</span>
-          <span class="channel-name"${ch.nameColor ? ` style="color:${escapeHtml(ch.nameColor)}"` : ""}>${escapeHtml(ch.name)}</span>
+          <span class="channel-name"${ch.nameColor ? ` style="--channel-tint:${escapeHtml(ch.nameColor)}"` : ""}>${escapeHtml(ch.name)}</span>
           ${actions}
         </li>
       `;
@@ -210,7 +210,7 @@ export function renderChannelCategory(
       return `
         <li class="${cls}" data-ch="${escapeHtml(ch.id)}" data-cat-id="${escapeHtml(catId ?? "")}"${ch.kind === "voice" && !ch.archivedAt ? ' data-voice-drop' : ""}${canManage ? ' draggable="true"' : ""}>
           <span class="channel-prefix">${channelPrefix(ch)}</span>
-          <span class="channel-name"${ch.nameColor ? ` style="color:${escapeHtml(ch.nameColor)}"` : ""}>${escapeHtml(ch.name)}</span>
+          <span class="channel-name"${ch.nameColor ? ` style="--channel-tint:${escapeHtml(ch.nameColor)}"` : ""}>${escapeHtml(ch.name)}</span>
           ${badge}
           ${actions}
         </li>
@@ -432,10 +432,14 @@ export function renderFriendsSection(): string {
 
   return `
     <section class="friends-section">
+      <header class="friends-heading"><h3>${t("dm.friends")}</h3></header>
+      <details class="friend-add-disclosure"${uiContext.state.friendAddError || uiContext.state.friendAddOk ? " open" : ""}>
+      <summary>${icon("plus", {size:15})} ${t("dm.addFriend")}</summary>
       <form id="friend-add-form" class="dm-home-find">
         <input id="friend-add-input" name="username" placeholder="${t("friends.add_placeholder")}" autocomplete="off" maxlength="64" />
         <button type="submit">${t("friends.send_request")}</button>
       </form>
+      </details>
       ${uiContext.state.friendAddError ? `<div class="dm-home-error">${escapeHtml(uiContext.state.friendAddError)}</div>` : ""}
       ${uiContext.state.friendAddOk ? `<div class="friends-ok">${escapeHtml(uiContext.state.friendAddOk)}</div>` : ""}
       <div class="friends-tabs">
@@ -453,36 +457,7 @@ export function renderDMHome(): string {
   const errBlock = uiContext.state.dmFindError
     ? `<div class="dm-home-error">${escapeHtml(uiContext.state.dmFindError)}</div>`
     : "";
-  const sorted = [...uiContext.state.dms].sort((a, b) => {
-    const at = a.lastMessageAt ?? a.createdAt;
-    const bt = b.lastMessageAt ?? b.createdAt;
-    return bt.localeCompare(at);
-  });
-  const cards =
-    sorted.length === 0
-      ? `<div class="dm-home-empty">${t("dm.home.empty")}</div>`
-      : `<ul class="dm-home-list">
-        ${sorted
-          .map((d) => {
-            const name = d.peer.displayName || d.peer.username;
-            const presence = resolveUserPresence(d.peer.userId, d.peer);
-            const effMode = presence.mode;
-            return `
-            <li class="dm-home-card" data-dm="${escapeHtml(d.channelId)}">
-              <span class="dm-home-avatar">
-                ${renderAvatar({ avatarMediaId: d.peer.avatarMediaId, fallbackText: name, sizePx: 48 })}
-                <span class="presence-dot ${presenceDotClass(effMode)}"></span>
-              </span>
-              <span class="dm-home-card-body">
-                <span class="dm-home-card-name">${escapeHtml(name)}</span>
-                <span class="dm-home-card-sub">${presence.customStatus ? escapeHtml(presence.customStatus) : "@" + escapeHtml(d.peer.username)}</span>
-              </span>
-              ${d.unreadCount > 0 ? `<span class="unread-badge">${d.unreadCount > 99 ? "99+" : d.unreadCount}</span>` : ""}
-            </li>
-          `;
-          })
-          .join("")}
-      </ul>`;
+  const activity = uiContext.state.notifications.filter(n => !n.readAt && !notificationWorkspace(n));
   return `
     <div class="dm-home">
       <header class="dm-home-header">
@@ -498,9 +473,12 @@ export function renderDMHome(): string {
         </form>
         ${errBlock}
       </header>
+      ${activity.length ? `<section class="dm-activity"><h3>${t("dm.activity")}</h3>
+        ${activity.map(n => `<button class="dm-event" data-personal-event="${escapeHtml(n.id)}">
+          ${icon(n.kind === "call_incoming" ? "phone-incoming" : "users", {size:16})}
+          <span>${escapeHtml(notificationTitle(n))}</span><time>${escapeHtml(formatTimeSmart(n.createdAt))}</time>
+        </button>`).join("")}</section>` : ""}
       ${renderFriendsSection()}
-      <h3 class="dm-home-subtitle">${t("dm.home.conversations")}</h3>
-      ${cards}
     </div>
   `;
 }
@@ -584,15 +562,6 @@ export function channelPrefix(ch: Channel): string {
   return `<span class="channel-icon-stack">${base}<span class="channel-icon-lock">${icon("lock", { size: 10 })}</span></span>`;
 }
 
-export function renderBellButton(): string {
-  const count = uiContext.state.notificationsUnread;
-  const badge =
-    count > 0
-      ? `<span class="bell-badge">${count > 99 ? "99+" : count}</span>`
-      : "";
-  return `<button id="open-notifications" class="ghost bell-btn" data-tooltip="${t("modal.notifications")}" aria-label="${t("modal.notifications")}">${icon("bell")}${badge}</button>`;
-}
-
 // J.5: dropdown под ch-panel-header'ом. Discord-style меню для управления
 // воркспейсом — Пригласить (открывает invites-модалку), Настройки сервера,
 // Создать канал, Создать категорию. Все эти действия раньше лежали
@@ -629,6 +598,7 @@ export function renderWorkspaceHeaderMenu(
       ${isOwnerOrAdmin ? `<button class="ws-menu-item" data-ws-menu="settings">${icon("settings", { size: 14 })}<span>Настройки сервера</span></button>` : ""}
       ${canWorkspace("channel.create", ws.id) ? `<button class="ws-menu-item" data-ws-menu="create-channel">${icon("channel-text", { size: 14 })}<span>Создать канал</span></button>` : ""}
       ${canWorkspace("channel.update", ws.id) ? `<button class="ws-menu-item" data-ws-menu="create-category">${icon("plus", { size: 14 })}<span>Создать категорию</span></button>` : ""}
+      ${uiContext.state.me?.isRoot ? `<button class="ws-menu-item ws-menu-admin" id="open-admin" data-ws-menu="admin">${icon("shield", {size:14})}<span>${t("modal.admin")}</span></button>` : ""}
     </div>
   `;
 }

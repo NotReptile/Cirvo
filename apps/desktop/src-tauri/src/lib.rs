@@ -15,6 +15,8 @@ mod screen_capture;
 
 #[cfg(target_os = "windows")]
 mod screen_audio;
+#[cfg(target_os = "windows")]
+mod monitor_stream;
 
 #[cfg(target_os = "windows")]
 mod system_activity;
@@ -58,6 +60,9 @@ pub fn run() {
             screen_capture::screen_list_sources,
             screen_capture::screen_capture_frame,
             screen_capture::screen_capture_stop_all,
+            monitor_stream::monitor_stream_open,
+            monitor_stream::monitor_stream_read,
+            monitor_stream::monitor_stream_close,
             screen_audio::screen_audio_start,
             screen_audio::screen_audio_stop,
             system_activity::system_idle_ms,

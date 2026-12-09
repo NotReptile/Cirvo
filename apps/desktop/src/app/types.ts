@@ -7,7 +7,7 @@ import type { VoiceModerationState } from "../call/voiceModeration";
 // "invisible". Для других юзеров invisible маскируется на бэке как
 // "offline" (см. effective_mode). У state.me хранится реальный режим.
 export type PresenceMode = "online" | "idle" | "dnd" | "invisible" | "offline";
-export type MessageCardPreset = "" | "outline" | "glass";
+export type MessageCardPreset = "" | "outline" | "glass" | "ribbon" | "paper";
 
 export interface Me {
   id: string;
@@ -198,6 +198,7 @@ export interface ReplySnippet {
   authorId: string;
   body: string;
   deleted?: boolean;
+  unavailable?: boolean;
 }
 
 // Wave 10: тред, растущий из сообщения (jsonb-агрегат с бэка в message
@@ -296,6 +297,7 @@ export interface Member {
 }
 
 export interface AuditEntry {
+  channelId?: string;
   id: string;
   actorId?: string;
   action: string;
@@ -355,11 +357,9 @@ export type ModalKind =
   | "members"
   | "audit"
   | "search"
-  | "notifications"
   | "admin"
   | "channelSettings"
   | "workspaceRoles"
-  | "welcomeChannel"
   | "createChannel"
   | "workspaceSettings"
   | "userProfile"
@@ -390,7 +390,7 @@ export interface SettingsState {
 // H.10: workspaceSettings — модалка с табами Обзор/Welcome/Роли/Удалить.
 // Для не-owner'а вкладка «Удалить» скрыта (permission.WorkspaceDelete
 // выдаётся только owner-роли).
-export type WorkspaceSettingsTab = "overview" | "welcome" | "roles" | "delete";
+export type WorkspaceSettingsTab = "overview" | "roles" | "delete";
 
 export interface WorkspaceSettingsState {
   workspaceId: string | null;
@@ -403,7 +403,7 @@ export interface WorkspaceSettingsState {
   deleteTyped: string;
   // PATCH /welcome-channel редактируется отдельно — без отдельного draft'а,
   // потому что save идёт сразу при смене <select>.
-  welcomeSaving: boolean;
+  draftWelcome: string;
 }
 
 // H.6: state модалки создания канала. roles загружается лениво (GET
@@ -464,24 +464,12 @@ export interface RoleOverride {
   denied: string[];
 }
 
-export interface ChannelPermissionsView {
-  channelId: string;
-  actions: string[];
+export interface ChannelAudience {
+  restricted: boolean;
   roles: string[];
-  overrides: RoleOverride[];
-}
-
-// Wave 5: точечные override'ы конкретных участников канала.
-export interface UserOverride {
-  userId: string;
-  granted: string[];
-  denied: string[];
-}
-
-export interface ChannelUserPermissionsView {
-  channelId: string;
-  actions: string[];
-  overrides: UserOverride[];
+  members: string[];
+  availableRoles: string[];
+  legacy: boolean;
 }
 
 export type PermDraft = Record<
@@ -499,13 +487,8 @@ export interface ChannelSettingsState {
   loading: boolean;
   saving: boolean;
   error: string | null;
-  data: ChannelPermissionsView | null;
-  // Локальная карта (roleCode → action → "inherit" | "grant" | "deny").
-  // Меняем её, при сохранении сворачиваем в overrides[].
-  draft: PermDraft;
-  // Wave 5: то же для участников (userId → action → mode).
-  userData: ChannelUserPermissionsView | null;
-  userDraft: PermDraft;
+  audience: ChannelAudience | null;
+  audienceDraft: ChannelAudience | null;
   // J.3: draft для таба «Обзор» — отдельный от permission'ов draft.
   // J.5: categoryId draft — пустая строка "" = «Без категории» (NULL).
   // Wave 8: nameColor — '#rrggbb' либо "" = цвет темы.
@@ -549,6 +532,7 @@ export interface AdminUser {
   createdAt: string;
   lastSeenAt?: string;
   activeSession: boolean;
+  presenceMode?: PresenceMode;
 }
 
 export interface ServerSettings {
@@ -591,6 +575,7 @@ export interface ServerMetrics {
   storageBytes: number;
   mediaObjectCount: number;
   databaseSizeBytes: number;
+  musicLibraryBytes?: number;
   storageQuotaBytes: number;
   storageQuotaUsedRatio?: number;
 }
@@ -738,8 +723,6 @@ export interface AppState {
   search: SearchState;
   // C.8: in-app уведомления
   notifications: NotificationItem[];
-  notificationsUnread: number;
-  notificationsLoading: boolean;
   // D.2: admin panel
   admin: AdminState;
   // D.4: channel permission overrides
@@ -838,6 +821,7 @@ export interface AppState {
 }
 
 export interface ProfileEditState {
+  mediaStatus?: string;
   field: "displayName" | "password" | "bio" | "bannerColor" | null;
   draftDisplayName: string;
   currentPassword: string;

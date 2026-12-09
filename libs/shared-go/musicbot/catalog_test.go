@@ -25,6 +25,26 @@ func TestSearchPrioritizesLocalAndToleratesTransposedLetters(t *testing.T) {
 	}
 }
 
+func TestLibraryBytesUsesOnlyTheSelectedFolder(t *testing.T) {
+	root := t.TempDir()
+	for name, content := range map[string]string{"album/song.opus": "audio", "album/cover.webp": "art", "elsewhere/track.opus": "another song"} {
+		full := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	size, err := LibraryBytes(context.Background(), root, "album")
+	if err != nil || size != 8 {
+		t.Fatalf("size=%d err=%v", size, err)
+	}
+	if _, err := LibraryBytes(context.Background(), root, "../"); err == nil {
+		t.Fatal("accepted parent folder")
+	}
+}
+
 func TestBoundedAudioReportsOverflow(t *testing.T) {
 	for _, data := range []string{"opus", "opus-extra"} {
 		r := &boundedAudio{ctx: context.Background(), reader: strings.NewReader(data), remaining: 4}

@@ -1,5 +1,7 @@
+import {chooseImageFile} from "../imageCrop";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
+import { mediaBlobCache } from "../mediaCache";
 import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
@@ -15,7 +17,7 @@ import { setTransientStatus } from "./helpers";
 import { updateSettingsProfilePreview } from "./profileSettings";
 import { selectWorkspace } from "./session";
 import { renderAvatar } from "./shell";
-import { isAssistantWorkspaceRole, openWorkspaceRolesModal } from "./workspaceRoles";
+import { isAssistantWorkspaceRole, openWorkspaceRolesModal, renderWorkspaceRolesModal } from "./workspaceRoles";
 import { canWorkspace, unavailablePermissionsModal } from "./capabilities";
 
 export function renderWorkspaceSettingsModal(): string {
@@ -24,7 +26,8 @@ export function renderWorkspaceSettingsModal(): string {
   if (!ws) return "";
   if (!canWorkspace("workspace.update", ws.id)) return unavailablePermissionsModal();
   const isOwner = canWorkspace("workspace.delete", ws.id);
-  const tabs = uiContext.WS_TABS.filter((t) => t.id !== "delete" || isOwner);
+  const tabs = uiContext.WS_TABS.filter((tab) =>
+    (tab.id !== "delete" || isOwner) && (tab.id !== "roles" || canWorkspace("role.manage", ws.id)));
   const tabBar = tabs
     .map((t) => {
       const active = t.id === wsSet.tab ? " active" : "";
@@ -33,9 +36,8 @@ export function renderWorkspaceSettingsModal(): string {
     })
     .join("");
   let body = "";
-  if (wsSet.tab === "overview") body = renderWSOverviewTab(ws);
-  else if (wsSet.tab === "welcome") body = renderWSWelcomeTab(ws);
-  else if (wsSet.tab === "roles") body = renderWSRolesTab(ws);
+  if (!tabs.some((tab) => tab.id === wsSet.tab) || wsSet.tab === "overview") body = renderWSOverviewTab(ws);
+  else if (wsSet.tab === "roles") body = renderWorkspaceRolesModal(true);
   else if (wsSet.tab === "delete") body = renderWSDeleteTab(ws);
   const errBlock = wsSet.error
     ? `<div class="modal-error">${escapeHtml(wsSet.error)}</div>`
@@ -78,50 +80,51 @@ export function renderWSOverviewTab(ws: Workspace): string {
     </div>
   `;
   return `
+    <section class="ws-overview-section">
+    <h4>Основное</h4>
     ${avatarBlock}
     <label class="cc-field">
       <span class="cc-field-label">Название</span>
       <input id="ws-settings-name" type="text" maxlength="64" value="${escapeHtml(wsSet.draftName)}" />
     </label>
     <label class="cc-field">
-      <span class="cc-field-label">Адрес (slug)</span>
+      <span class="cc-field-label">Адрес пространства</span>
       <input type="text" value="${escapeHtml(ws.slug)}" disabled />
-      <span class="cc-field-hint">Slug нельзя сменить — это стабильный идентификатор, на нём держатся ссылки и инвайты.</span>
     </label>
+    </section>
+    <section class="ws-overview-section">
+      <h4>Приветствие</h4>
+      ${renderWelcomeChannelSetting(ws)}
+    </section>
     <div class="modal-footer">
-      <button id="ws-settings-save" class="primary" ${wsSet.saving || wsSet.draftName.trim() === ws.name ? "disabled" : ""}>
+      <button id="ws-settings-save" class="primary" ${wsSet.saving || !wsSet.draftName.trim() || (wsSet.draftName.trim() === ws.name && wsSet.draftWelcome === (ws.welcomeChannelId ?? "")) ? "disabled" : ""}>
         ${wsSet.saving ? "Сохранение…" : "Сохранить"}
       </button>
     </div>
   `;
 }
 
-export function renderWSWelcomeTab(ws: Workspace): string {
+function renderWelcomeChannelSetting(ws: Workspace): string {
   const textChannels = uiContext.state.channels.filter(
     (c) => c.workspaceId === ws.id && c.kind === "text",
   );
-  const current = ws.welcomeChannelId ?? "";
+  const current = uiContext.state.workspaceSettings.draftWelcome;
   const options = [
-    `<option value="">— не присылать —</option>`,
+    `<option value="">Не отправлять приветствие</option>`,
+    ...(current && !textChannels.some((channel) => channel.id === current)
+      ? [`<option value="${escapeHtml(current)}" selected>Текущий канал недоступен</option>`] : []),
     ...textChannels.map(
       (c) =>
         `<option value="${c.id}"${c.id === current ? " selected" : ""}>#${escapeHtml(c.name)}</option>`,
     ),
   ].join("");
   return `
-    <p class="modal-hint">Канал, в который автоматически прилетает плашка «X присоединился к серверу» при принятии инвайта.</p>
     <label class="cc-field">
-      <span class="cc-field-label">Welcome-канал</span>
-      <select id="ws-settings-welcome" class="cc-field-select" ${uiContext.state.workspaceSettings.welcomeSaving ? "disabled" : ""}>${options}</select>
-      ${uiContext.state.workspaceSettings.welcomeSaving ? `<span class="cc-field-hint">Сохранение…</span>` : ""}
+      <span class="cc-field-label">Канал приветствия</span>
+      <select id="ws-settings-welcome" class="cc-field-select" ${uiContext.state.workspaceSettings.saving ? "disabled" : ""}>${options}</select>
+      ${uiContext.state.workspaceSettings.saving ? `<span class="cc-field-hint">Сохранение…</span>` : ""}
+      <span class="cc-field-hint">Сюда отправляются сообщения о новых участниках.</span>
     </label>
-  `;
-}
-
-export function renderWSRolesTab(ws: Workspace): string {
-  return `
-    <p class="modal-hint">Кастомные роли, права и назначения участников.</p>
-    <button id="ws-settings-open-roles" class="primary">Открыть редактор ролей · ${escapeHtml(ws.name)}</button>
   `;
 }
 
@@ -159,6 +162,10 @@ export function attachWorkspaceSettingsHandlers(): void {
       const tab = btn.dataset.wsTab as WorkspaceSettingsTab;
       uiContext.state.workspaceSettings.tab = tab;
       uiContext.state.workspaceSettings.error = null;
+      if (tab === "roles") {
+        void openWorkspaceRolesModal(ws.id, true);
+        return;
+      }
       render();
     },
     "delegate-270011",
@@ -181,7 +188,7 @@ export function attachWorkspaceSettingsHandlers(): void {
           if (btn)
             btn.disabled =
               uiContext.state.workspaceSettings.saving ||
-              nameInput.value.trim() === ws.name ||
+              (nameInput.value.trim() === ws.name && wsSet.draftWelcome === (ws.welcomeChannelId ?? "")) ||
               !nameInput.value.trim();
         },
         "bind-270393",
@@ -299,45 +306,11 @@ export function attachWorkspaceSettingsHandlers(): void {
     ? bindEvent(
         welcomeSelect,
         "change",
-        async () => {
-          const value = welcomeSelect.value || null;
-          uiContext.state.workspaceSettings.welcomeSaving = true;
+        () => {
+          wsSet.draftWelcome = welcomeSelect.value;
           render();
-          try {
-            const updated = await uiContext.httpClient.put<Workspace>(
-              `/api/v1/workspaces/${ws.id}/welcome-channel`,
-              { channelId: value },
-            );
-            uiContext.state.workspaces = uiContext.state.workspaces.map((w) =>
-              w.id === ws.id
-                ? { ...w, welcomeChannelId: updated.welcomeChannelId }
-                : w,
-            );
-            uiContext.state.status = "Welcome-канал обновлён";
-          } catch (err) {
-            uiContext.state.workspaceSettings.error = describeError(err);
-          } finally {
-            uiContext.state.workspaceSettings.welcomeSaving = false;
-            render();
-          }
         },
         "bind-272843",
-      )
-    : undefined;
-
-  // --- Роли ---
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-settings-open-roles")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#ws-settings-open-roles",
-        ),
-        "click",
-        () => {
-          // Закрываем эту модалку и открываем roles-модалку. openWorkspaceRolesModal
-          // сам ставит state.modal = "workspaceRoles" и тянет роли.
-          void openWorkspaceRolesModal(ws.id);
-        },
-        "bind-273518",
       )
     : undefined;
 
@@ -382,20 +355,21 @@ export async function saveWorkspaceName(): Promise<void> {
   const ws = uiContext.state.workspaces.find((w) => w.id === wsSet.workspaceId);
   if (!ws) return;
   const name = wsSet.draftName.trim();
-  if (!name || name === ws.name) return;
+  if (!name || wsSet.saving) return;
+  const welcome = wsSet.draftWelcome;
   wsSet.saving = true;
   wsSet.error = null;
   render();
   try {
-    const updated = await uiContext.httpClient.patch<Workspace>(
-      `/api/v1/workspaces/${ws.id}`,
-      { name },
-    );
-    uiContext.state.workspaces = uiContext.state.workspaces.map((w) =>
-      w.id === ws.id ? { ...w, name: updated.name } : w,
-    );
-    uiContext.state.workspaceSettings.draftName = updated.name;
-    setTransientStatus("Воркспейс обновлён");
+    if (name !== ws.name) {
+      const updated = await uiContext.httpClient.patch<Workspace>(`/api/v1/workspaces/${ws.id}`, {name});
+      uiContext.state.workspaces = uiContext.state.workspaces.map(w => w.id === ws.id ? {...w, name: updated.name} : w);
+    }
+    if (welcome !== (ws.welcomeChannelId ?? "")) {
+      const updated = await uiContext.httpClient.put<Workspace>(`/api/v1/workspaces/${ws.id}/welcome-channel`, {channelId: welcome || null});
+      uiContext.state.workspaces = uiContext.state.workspaces.map(w => w.id === ws.id ? {...w, welcomeChannelId: updated.welcomeChannelId} : w);
+    }
+    setTransientStatus("Настройки сервера сохранены");
   } catch (err) {
     wsSet.error = describeError(err);
   } finally {
@@ -676,53 +650,43 @@ export function attachProfileEditHandlers(): void {
           "#profile-banner-upload",
         ),
         "click",
-        () => {
-          uiContext.rootEl
-            .querySelector<HTMLInputElement>("#profile-banner-input")
-            ?.click();
-        },
-        "bind-281310",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLInputElement>("#profile-banner-input")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>(
-          "#profile-banner-input",
-        ),
-        "change",
-        async (e) => {
-          const input = e.currentTarget as HTMLInputElement;
-          const file = input.files?.[0];
-          if (!file) return;
-          if (!file.type.startsWith("image/")) {
-            uiContext.state.status = "Баннер должен быть картинкой";
-            render();
-            return;
-          }
+        async () => {
+          const clientAtOpen = uiContext.httpClient;
+          const sessionAtOpen = clientAtOpen.getTokens()?.sessionId;
+          const editState = uiContext.state.profileEdit;
           try {
-            uiContext.state.status = "Загрузка баннера…";
+            const file = await chooseImageFile();
+            if (!file || clientAtOpen !== uiContext.httpClient || clientAtOpen.getTokens()?.sessionId !== sessionAtOpen) return;
+            editState.mediaStatus = "";
+            editState.mediaStatus = "Загрузка баннера…";
             render();
+            const client = uiContext.httpClient;
+            const sessionId = client.getTokens()?.sessionId;
             const uploaded =
-              await uiContext.httpClient.uploadFile<PendingUpload>(
+              await client.uploadFile<PendingUpload>(
                 "/api/v1/uploads",
                 file,
               );
-            const updated = await uiContext.httpClient.put<
+            if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId) return;
+            const updated = await client.put<
               Me & { updatedAt: string }
             >("/api/v1/users/me/banner", { mediaId: uploaded.id });
+            if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId) return;
             if (uiContext.state.me) {
+              if (updated.bannerMediaId === uploaded.id) {
+                mediaBlobCache.set(`/api/v1/media/${uploaded.id}`, URL.createObjectURL(file));
+              }
               uiContext.state.me = {
                 ...uiContext.state.me,
                 bannerMediaId: updated.bannerMediaId,
               };
             }
-            uiContext.state.status = "Баннер обновлён";
+            editState.mediaStatus = "Баннер обновлён";
             render();
           } catch (err) {
-            uiContext.state.status = describeError(err);
+            editState.mediaStatus = describeError(err);
             render();
-          } finally {
-            input.value = "";
+
           }
         },
         "bind-281497",

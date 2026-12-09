@@ -200,7 +200,7 @@ export class CallManager {
         peerUserId: targetUserId,
         peerSessionId: null,
         channelId: channelId ?? null,
-        muted: false,
+        muted: this.snapshot.muted,
         startedAt: Date.parse(record.startedAt) || null,
         endedReason: null,
       });
@@ -778,7 +778,7 @@ export class CallManager {
       peerUserId: p.from_user_id ?? null,
       peerSessionId: p.from_session_id ?? null,
       channelId: p.channel_id ?? null,
-      muted: false,
+      muted: this.snapshot.muted,
       cameraOn: false,
       screenSharing: false,
       startedAt: null,
@@ -939,7 +939,7 @@ export class CallManager {
     // через секунду возвращаемся в idle, чтобы UI успел показать причину
     setTimeout(() => {
       if (this.snapshot.state === "ended") {
-        this.snapshot = { ...IDLE_SNAPSHOT };
+        this.snapshot = { ...IDLE_SNAPSHOT, muted: this.snapshot.muted };
         this.emit();
       }
     }, 1500);

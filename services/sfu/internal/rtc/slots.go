@@ -31,6 +31,13 @@ type slotState struct {
 	Slots        PublishedSlots `json:"slots"`
 }
 
+func (r *Room) isScreenTrack(owner uuid.UUID, trackID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	screen := r.slotStates[owner].Slots.Screen
+	return screen != nil && *screen == trackID
+}
+
 func (r *Room) updateSlots(p *Peer, slots PublishedSlots) {
 	r.mu.Lock()
 	if r.peers[p.sessionID] != p {

@@ -6,6 +6,7 @@ import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { icon, type IconName } from "../icons";
 import { t } from "../i18n";
+import { resolveUserPresence } from "../presence";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type {
@@ -501,11 +502,10 @@ export function renderAdminUsers(): string {
   const rows = a.users
     .map((u) => {
       const isMe = u.id === meId;
+      const presence = resolveUserPresence(u.id, u.presenceMode ? u : uiContext.state.members.find(m => m.userId === u.id));
       const status = u.bannedAt
         ? `<span class="badge banned">забанен</span>`
-        : u.activeSession
-          ? `<span class="badge active">активен</span>`
-          : `<span class="badge">офлайн</span>`;
+        : `<span class="badge${presence.online ? " active" : ""}" data-admin-presence="${escapeHtml(u.id)}">${t("presence.mode." + presence.mode)}</span>`;
       const role = u.isRoot ? `<span class="badge root">root</span>` : "";
       const banBtn =
         u.isRoot || isMe
@@ -580,6 +580,7 @@ export function renderAdminMetrics(): string {
       ${card("Файлов", String(m.mediaObjectCount), `Размер: ${formatBytesLarge(m.storageBytes)}`)}
       ${card("Хранилище", formatBytesLarge(m.storageBytes), storageSub)}
       ${card("Размер БД", formatBytesLarge(m.databaseSizeBytes))}
+      ${card("Медиатека музыки", m.musicLibraryBytes == null ? "—" : formatBytesLarge(m.musicLibraryBytes))}
     </div>
     <div class="admin-actions">
       <button id="admin-metrics-refresh" class="ghost">Обновить</button>

@@ -38,16 +38,28 @@ export function bootstrapDesktopApp(container: HTMLElement): void {
 }
 
 function startApp(container: HTMLElement, apiBaseUrl: string, realtimeUrl: string): void {
-  void startAppAsync(container, apiBaseUrl, realtimeUrl).catch(() => {
+  void startAppAsync(container, apiBaseUrl, realtimeUrl).catch(() => showStartupError(container, "setup.startFailed"));
+}
+
+function showStartupError(container: HTMLElement, reason: "setup.session" | "setup.startFailed"): void {
     container.replaceChildren();
     const message = document.createElement("p");
-    message.textContent = t("setup.session");
-    container.append(message);
-  });
+    message.textContent = t(reason);
+    const retry = document.createElement("button");
+    retry.className = "primary";
+    retry.textContent = t("setup.retryStart");
+    retry.onclick = () => window.location.reload();
+    container.append(message, retry);
 }
 
 async function startAppAsync(container: HTMLElement, apiBaseUrl: string, realtimeUrl: string): Promise<void> {
-  const store = await createTokenStore(apiBaseUrl || window.location.origin);
+  let store;
+  try {
+    store = await createTokenStore(apiBaseUrl || window.location.origin);
+  } catch {
+    showStartupError(container, "setup.session");
+    return;
+  }
   // Initialize ICU once while bootstrapping, before a channel response needs rendering.
   prepareMessageDateFormats();
   const http = new HttpClient(apiBaseUrl, store);

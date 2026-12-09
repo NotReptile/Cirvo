@@ -57,6 +57,41 @@ func IsSearchCatalog(endpoint string) bool {
 	return endpoint != "" && endpoint == os.Getenv("CIRVO_MUSIC_CATALOG_INTERNAL_URL")
 }
 
+// LibraryBytes counts regular files, including artwork, in the selected library.
+func LibraryBytes(ctx context.Context, rootDir, folder string) (int64, error) {
+	if rootDir == "" {
+		return 0, nil
+	}
+	root, err := os.OpenRoot(rootDir)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+	if folder == "" {
+		folder = "."
+	} else if !validLocation(folder) || !inspectPath(root, folder, true) {
+		return 0, errors.New("music library folder is unavailable")
+	}
+	var size int64
+	err = fs.WalkDir(root.FS(), folder, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			size += info.Size()
+		}
+		return nil
+	})
+	return size, err
+}
+
 func ListLocal(rootDir, folder string) ([]Track, error) {
 	if rootDir == "" {
 		return nil, nil

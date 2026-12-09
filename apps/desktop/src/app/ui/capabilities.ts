@@ -16,7 +16,7 @@ export function unavailablePermissionsModal(): string {
 const member = ["channel.view", "message.write", "message.react", "message.attach", "message.mention"];
 const moderator = [...member, "channel.create", "channel.update", "channel.delete", "channel.manage_members",
   "message.moderate", "invite.manage", "audit.read", "member.kick", "message.mention_everyone"];
-const admin = [...moderator, "workspace.update", "member.manage_role"];
+const admin = [...moderator, "workspace.update", "member.manage_role", "role.manage"];
 
 export function legacyAllows(role: string | undefined, action: string): boolean {
   if (action.startsWith("voice.")) return false;

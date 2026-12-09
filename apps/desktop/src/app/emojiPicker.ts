@@ -1,8 +1,15 @@
+import { chooseImageFile } from "./imageCrop";
+import {bindCrop, cropControls} from "./imageCrop";
+import {countryFlags, flagMarkup} from "./flags";
 // Wave 2: emoji-picker для композера и реакций. Self-contained DOM
 // (паттерн dialogs.ts/lightbox.ts) — собственный контейнер вне render()-цикла.
 // Курируемый набор ~320 эмодзи в 8 категориях; полный Unicode (3,5k+) не
 // нужен для MVP и раздул бы бандл. Поиск — по русским ключевым словам.
-// Recently-used — localStorage, до 24 штук, рисуется первой секцией.
+// Часто используемые эмодзи хранятся локально и отображаются первой секцией.
+import { emojiImage, emojiToken } from "./emojiToken";
+import { describeError } from "./errors";
+import { icon } from "./icons";
+import { escapeHtml } from "./util/html";
 
 /** Максимум символов «своей реакции» (код-поинты). Совпадает с серверной проверкой. */
 export const CUSTOM_REACTION_MAX = 24;
@@ -24,13 +31,30 @@ export interface EmojiPickerOpts {
   /** Показать поле «своя реакция» (короткий текст вместо эмодзи). */
   allowCustom?: boolean;
   returnFocusOnEscape?: boolean;
+  library?: EmojiLibrary;
 }
 
-type EmojiEntry = [string, string]; // [emoji, ключевые слова для поиска]
+export interface LibraryEmoji {
+  mediaId: string;
+  workspaceId: string;
+  workspaceName: string;
+  name: string;
+}
 
-const CATEGORIES: { label: string; items: EmojiEntry[] }[] = [
+export interface EmojiLibrary {
+  load: () => Promise<LibraryEmoji[]>;
+  destinations?: { id: string; name: string; color?: string }[];
+  preferredWorkspaceId?: string;
+  create?: (file: File, workspaceId: string) => Promise<LibraryEmoji>;
+  serverIcon?: (id: string) => string | undefined;
+  hydrate: (fragment: ParentNode) => void;
+}
+
+type EmojiEntry = [string, string, string?]; // [эмодзи, поисковые слова, ID загруженной картинки]
+
+const CATEGORIES: { label: string; icon: string; items: EmojiEntry[] }[] = [
   {
-    label: "Смайлы",
+    label: "Люди", icon: icon("smile"),
     items: [
       ["😀", "улыбка смех"], ["😄", "смех радость"], ["😁", "ухмылка зубы"], ["😆", "хохот"],
       ["😅", "смех пот неловко"], ["😂", "слёзы смех лол"], ["🤣", "катаюсь смех"], ["🙂", "улыбка"],
@@ -48,12 +72,7 @@ const CATEGORIES: { label: string; items: EmojiEntry[] }[] = [
       ["🤒", "температура болезнь"], ["🤕", "травма бинт"], ["🤢", "тошнота"], ["🤮", "рвота"],
       ["🥴", "пьяный головокружение"], ["😵", "оглушён"], ["🤠", "ковбой"], ["🥸", "маскировка усы"],
       ["😈", "чёрт рожки"], ["💀", "череп смерть"], ["🤡", "клоун"], ["👻", "призрак"],
-      ["👽", "пришелец"], ["🤖", "робот"], ["💩", "какашка"], ["😺", "кот улыбка"]
-    ]
-  },
-  {
-    label: "Жесты и люди",
-    items: [
+      ["👽", "пришелец"], ["🤖", "робот"], ["💩", "какашка"], ["😺", "кот улыбка"],
       ["👍", "палец вверх лайк"], ["👎", "палец вниз дизлайк"], ["👌", "ок окей"], ["✌️", "победа мир"],
       ["🤞", "скрещенные пальцы удача"], ["🤟", "люблю тебя жест"], ["🤘", "рок коза"], ["🤙", "позвони шака"],
       ["👈", "указывает влево"], ["👉", "указывает вправо"], ["👆", "указывает вверх"], ["👇", "указывает вниз"],
@@ -69,7 +88,7 @@ const CATEGORIES: { label: string; items: EmojiEntry[] }[] = [
     ]
   },
   {
-    label: "Природа",
+    label: "Природа", icon: icon("leaf"),
     items: [
       ["🐶", "собака щенок"], ["🐱", "кошка кот"], ["🐭", "мышь"], ["🐹", "хомяк"],
       ["🐰", "кролик заяц"], ["🦊", "лиса"], ["🐻", "медведь"], ["🐼", "панда"],
@@ -88,7 +107,7 @@ const CATEGORIES: { label: string; items: EmojiEntry[] }[] = [
     ]
   },
   {
-    label: "Еда",
+    label: "Еда и напитки", icon: icon("cup"),
     items: [
       ["🍎", "яблоко"], ["🍌", "банан"], ["🍉", "арбуз"], ["🍇", "виноград"],
       ["🍓", "клубника"], ["🍒", "вишня"], ["🍑", "персик"], ["🍍", "ананас"],
@@ -106,7 +125,7 @@ const CATEGORIES: { label: string; items: EmojiEntry[] }[] = [
     ]
   },
   {
-    label: "Активности",
+    label: "Виды деятельности", icon: icon("trophy"),
     items: [
       ["⚽", "футбол мяч"], ["🏀", "баскетбол"], ["🏈", "американский футбол"], ["⚾", "бейсбол"],
       ["🎾", "теннис"], ["🏐", "волейбол"], ["🏓", "пинг-понг настольный"], ["🏸", "бадминтон"],
@@ -123,7 +142,7 @@ const CATEGORIES: { label: string; items: EmojiEntry[] }[] = [
     ]
   },
   {
-    label: "Путешествия",
+    label: "Путешествия", icon: icon("compass"),
     items: [
       ["🚗", "машина авто"], ["🚕", "такси"], ["🚌", "автобус"], ["🚎", "троллейбус"],
       ["🏎️", "гоночная формула"], ["🚓", "полиция машина"], ["🚑", "скорая"], ["🚒", "пожарная"],
@@ -139,7 +158,7 @@ const CATEGORIES: { label: string; items: EmojiEntry[] }[] = [
     ]
   },
   {
-    label: "Предметы",
+    label: "Объекты", icon: icon("bulb"),
     items: [
       ["⌚", "часы"], ["📱", "телефон смартфон"], ["💻", "ноутбук"], ["⌨️", "клавиатура"],
       ["🖥️", "монитор компьютер"], ["🖨️", "принтер"], ["🖱️", "мышь компьютерная"], ["💾", "дискета сохранить"],
@@ -158,7 +177,7 @@ const CATEGORIES: { label: string; items: EmojiEntry[] }[] = [
     ]
   },
   {
-    label: "Символы",
+    label: "Символы", icon: icon("heart"),
     items: [
       ["❤️", "сердце красное любовь"], ["🧡", "оранжевое сердце"], ["💛", "жёлтое сердце"], ["💚", "зелёное сердце"],
       ["💙", "синее сердце"], ["💜", "фиолетовое сердце"], ["🖤", "чёрное сердце"], ["🤍", "белое сердце"],
@@ -174,10 +193,16 @@ const CATEGORIES: { label: string; items: EmojiEntry[] }[] = [
       ["➕", "плюс"], ["➖", "минус"], ["➗", "деление"], ["✖️", "умножение"],
       ["♾️", "бесконечность"], ["🔞", "18 плюс"], ["☢️", "радиация"], ["☣️", "биоопасность"]
     ]
-  }
+  },
+  {
+    label: "Флаги", icon: icon("flag"), items: [
+      ...countryFlags, ["🏳️", "белый флаг"], ["🏴", "чёрный флаг"], ["🏳️‍🌈", "радужный флаг"],
+    ],
+  },
 ];
 
 const RECENT_KEY = "cirvo:recent-emoji";
+const FREQUENCY_KEY = "cirvo:emoji-frequency";
 const RECENT_CAP = 24;
 
 function loadRecent(): string[] {
@@ -193,6 +218,9 @@ function loadRecent(): string[] {
 
 function pushRecent(emoji: string): void {
   try {
+    const counts = loadFrequency();
+    counts[emoji] = (counts[emoji] ?? 0) + 1;
+    localStorage.setItem(FREQUENCY_KEY, JSON.stringify(counts));
     const next = [emoji, ...loadRecent().filter((e) => e !== emoji)].slice(0, RECENT_CAP);
     localStorage.setItem(RECENT_KEY, JSON.stringify(next));
   } catch {
@@ -200,9 +228,34 @@ function pushRecent(emoji: string): void {
   }
 }
 
+function loadFrequency(): Record<string, number> {
+  try {
+    const value = JSON.parse(localStorage.getItem(FREQUENCY_KEY) ?? "{}");
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+  } catch { /* счётчик можно восстановить по новым выборам */ }
+  return {};
+}
+
+function frequentEmoji(custom: EmojiEntry[]): EmojiEntry[] {
+  const entries = new Map([...CATEGORIES.flatMap((category) => category.items), ...custom].map((item) => [item[0], item]));
+  const counts = loadFrequency();
+  return [...new Set([...loadRecent(), ...Object.keys(counts), "👍", "😂", "❤️", "🔥", "👀", "😄", "👋", "🤔"])]
+    .filter((emoji) => entries.has(emoji))
+    .sort((a, b) => (counts[b] ?? 0) - (counts[a] ?? 0))
+    .slice(0, RECENT_CAP)
+    .map((emoji) => entries.get(emoji)!);
+}
+
 let containerEl: HTMLDivElement | null = null;
 let outsideHandler: ((ev: MouseEvent) => void) | null = null;
 let keyHandler: ((ev: KeyboardEvent) => void) | null = null;
+let pickerImages: IntersectionObserver | null = null;
+let previewUrl: string | null = null;
+
+function releasePreviewImage(): void {
+  if (previewUrl) URL.revokeObjectURL(previewUrl);
+  previewUrl = null;
+}
 
 function ensureContainer(): HTMLDivElement {
   if (containerEl && document.body.contains(containerEl)) return containerEl;
@@ -213,6 +266,9 @@ function ensureContainer(): HTMLDivElement {
 }
 
 export function closeEmojiPicker(): void {
+  releasePreviewImage();
+  pickerImages?.disconnect();
+  pickerImages = null;
   if (outsideHandler) {
     document.removeEventListener("mousedown", outsideHandler, true);
     outsideHandler = null;
@@ -228,6 +284,73 @@ export function isEmojiPickerOpen(): boolean {
   return !!containerEl && containerEl.childElementCount > 0;
 }
 
+function previewEmojiFile(root: HTMLElement, file: File, library: EmojiLibrary, onCreated: (item: LibraryEmoji) => void): void {
+  const destinations = library.destinations ?? [];
+  const create = library.create;
+  if (!create || !destinations.length) return;
+  const url = URL.createObjectURL(file);
+  previewUrl = url;
+  const dialog = document.createElement("dialog");
+  dialog.className = "ep-preview";
+  dialog.setAttribute("aria-labelledby", "ep-preview-title");
+  dialog.innerHTML = `
+    <form>
+      <header class="ep-preview-head"><h2 id="ep-preview-title" tabindex="-1">Предпросмотр эмодзи</h2></header>
+      <div class="ep-preview-content">
+        <figure class="ep-preview-canvas crop-frame"><img class="ep-preview-image" draggable="false" alt="Выбранное изображение"></figure>
+        <div class="ep-preview-details">
+          ${cropControls()}<div class="ep-preview-samples">
+            <figure><div><span class="ep-preview-reaction"><span class="crop-frame crop-mini"><img alt=""></span>1</span></div><figcaption>Реакция</figcaption></figure>
+            <figure><div><span class="crop-frame crop-mini"><img alt=""></span></div><figcaption>В сообщении</figcaption></figure>
+          </div>
+          <label for="ep-preview-channel">Сервер</label>
+          <select id="ep-preview-channel" name="workspace">${destinations.map((item) =>
+            `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join("")}</select>
+        </div>
+      </div>
+      <p class="ep-preview-status" role="status"></p>
+      <footer><button type="button" class="ghost">Отмена</button><button type="submit" class="primary">Готово</button></footer>
+    </form>`;
+  root.appendChild(dialog);
+  const form = dialog.querySelector("form")!;
+  const status = form.querySelector<HTMLElement>("[role=status]")!;
+  const channel = form.querySelector("select")!;
+  const cancel = form.querySelector<HTMLButtonElement>('[type="button"]')!;
+  const submit = form.querySelector<HTMLButtonElement>('[type="submit"]')!;
+  const preferred = destinations.find((item) => item.id === library.preferredWorkspaceId);
+  if (preferred) channel.value = preferred.id;
+  form.querySelector<HTMLImageElement>(".ep-preview-image")!.alt = file.name;
+  const output = bindCrop(form, file, url, 192, false);
+  let saving = false;
+  dialog.addEventListener("cancel", (event) => { if (saving) event.preventDefault(); });
+  dialog.addEventListener("close", () => {
+    if (previewUrl === url) releasePreviewImage();
+    dialog.remove();
+  }, {once: true});
+  cancel.addEventListener("click", () => dialog.close());
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (saving) return;
+    saving = true;
+    submit.disabled = cancel.disabled = channel.disabled = true;
+    status.textContent = "Загружаем эмодзи…";
+    try {
+      const item = await create(await output(), channel.value);
+      if (!dialog.isConnected) return;
+      dialog.close();
+      onCreated(item);
+    } catch (error) {
+      status.textContent = describeError(error);
+      submit.disabled = cancel.disabled = channel.disabled = false;
+      submit.focus();
+    } finally {
+      saving = false;
+    }
+  });
+  dialog.showModal();
+  dialog.querySelector<HTMLElement>("h2")!.focus();
+}
+
 export function openEmojiPicker(opts: EmojiPickerOpts): void {
   // Повторный клик по той же кнопке — toggle.
   if (isEmojiPickerOpen()) {
@@ -235,6 +358,7 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
     return;
   }
   const root = ensureContainer();
+  const library = opts.library;
   const customHtml = opts.allowCustom
     ? `<form class="ep-custom" autocomplete="off">
          <input class="ep-custom-input" type="text" maxlength="${CUSTOM_REACTION_MAX * 2}" placeholder="Своя реакция, до ${CUSTOM_REACTION_MAX} символов" aria-label="Своя реакция" />
@@ -244,8 +368,15 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
     : "";
   root.innerHTML = `
     <div class="ep-card" role="dialog" aria-label="Выбор эмодзи">
-      <input class="ep-search" type="text" placeholder="Поиск эмодзи…" />
-      <div class="ep-body"></div>
+      <div class="ep-toolbar">
+        <label class="ep-search-field">${icon("search", {size: 15})}<input class="ep-search" type="search" placeholder="Поиск эмодзи…" aria-label="Поиск эмодзи" /></label>
+        ${library?.create ? `<button ${library.destinations?.length ? "" : "hidden"} class="ep-upload-toggle" type="button">${icon("plus", {size: 15})}Добавить эмодзи</button>` : ""}
+      </div>
+      <p class="ep-library-status" role="status" hidden></p>
+      <div class="ep-layout">
+        <nav class="ep-categories" aria-label="Категории эмодзи"></nav>
+        <div class="ep-body"></div>
+      </div>
       ${customHtml}
     </div>
   `;
@@ -253,14 +384,34 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
   card.classList.toggle("has-custom", !!opts.allowCustom);
   const search = root.querySelector<HTMLInputElement>(".ep-search")!;
   const body = root.querySelector<HTMLDivElement>(".ep-body")!;
+  const nav = card.querySelector<HTMLElement>(".ep-categories")!;
+  if (library && typeof IntersectionObserver !== "undefined") {
+    pickerImages = new IntersectionObserver((entries, observer) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        observer.unobserve(entry.target);
+        library.hydrate(entry.target);
+      }
+    }, {root: card});
+  }
+  const hydrate = (fragment: HTMLElement) => {
+    if (!pickerImages) {
+      library?.hydrate(fragment);
+      return;
+    }
+    fragment.querySelectorAll("[data-emoji-media], [data-server-icon]").forEach((slot) => pickerImages?.observe(slot));
+  };
+  let customGroups: {id: string; label: string; icon: string; items: EmojiEntry[]}[] = [];
+  let libraryItems: LibraryEmoji[] = [];
+  let selectedGroupId: string | null = null;
 
   // Позиционирование: над якорем, клампим в окно.
   const rect = opts.anchor.getBoundingClientRect();
-  const cardW = 332;
-  const cardH = opts.allowCustom ? 432 : 384;
-  let left = Math.min(Math.max(8, rect.left), window.innerWidth - cardW - 8);
+  const cardW = card.offsetWidth;
+  const cardH = card.offsetHeight;
+  const left = Math.max(8, Math.min(rect.right - cardW, window.innerWidth - cardW - 8));
   let top = rect.top - cardH - 8;
-  if (top < 8) top = Math.min(rect.bottom + 8, window.innerHeight - cardH - 8);
+  if (top < 8) top = Math.max(8, Math.min(rect.bottom + 8, window.innerHeight - cardH - 8));
   card.style.left = `${left}px`;
   card.style.top = `${top}px`;
 
@@ -269,23 +420,20 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
     const parts: string[] = [];
     const renderGrid = (items: EmojiEntry[]) =>
       `<div class="ep-grid">${items
-        .map(([e]) => `<button class="ep-emoji" data-emoji="${e}" type="button">${e}</button>`)
+        .map(([e, label, mediaId]) => `<button class="ep-emoji" data-emoji="${escapeHtml(e)}" type="button" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${mediaId ? emojiImage(mediaId, label) : /^\p{Regional_Indicator}{2}$/u.test(e) ? flagMarkup(e) : escapeHtml(e)}</button>`)
         .join("")}</div>`;
+    const categories = [...customGroups, ...CATEGORIES];
     if (!q) {
-      const recent = loadRecent();
-      if (recent.length > 0) {
-        parts.push(`<div class="ep-section-title">Недавние</div>`);
-        parts.push(renderGrid(recent.map((e) => [e, ""] as EmojiEntry)));
-      }
-      for (const cat of CATEGORIES) {
-        parts.push(`<div class="ep-section-title">${cat.label}</div>`);
-        parts.push(renderGrid(cat.items));
-      }
+      const sections = [{ label: "Часто используемые", items: frequentEmoji(customGroups.flatMap((group) => group.items)) }, ...categories];
+      sections.forEach((cat, index) => {
+        if (selectedGroupId && customGroups[index - 1]?.id !== selectedGroupId) return;
+        parts.push(`<section data-emoji-section="${index}"><h4 class="ep-section-title">${escapeHtml(cat.label)}</h4>${renderGrid(cat.items)}</section>`);
+      });
     } else {
       const hits: EmojiEntry[] = [];
-      for (const cat of CATEGORIES) {
+      for (const cat of categories) {
         for (const entry of cat.items) {
-          if (entry[1].toLowerCase().includes(q)) hits.push(entry);
+          if (entry[0] === q || entry[1].toLowerCase().includes(q)) hits.push(entry);
           if (hits.length >= 64) break;
         }
         if (hits.length >= 64) break;
@@ -296,11 +444,90 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
           : `<div class="ep-empty">Ничего не найдено</div>`
       );
     }
+    body.querySelectorAll("[data-emoji-media], [data-server-icon]").forEach((slot) => pickerImages?.unobserve(slot));
     body.innerHTML = parts.join("");
+    body.scrollTop = 0;
+    hydrate(body);
   };
-  renderSections("");
+  const syncLibrary = () => {
+    const groups = new Map<string, typeof customGroups[number]>();
+    for (const item of libraryItems) {
+      let group = groups.get(item.workspaceId);
+      if (!group) {
+        const media = library?.serverIcon?.(item.workspaceId);
+        const initial = escapeHtml(item.workspaceName.slice(0, 1));
+        group = {id: item.workspaceId, label: item.workspaceName,
+          icon: `<span class="ep-server-icon"${media ? ` data-server-icon="${escapeHtml(media)}"` : ""}>${initial}</span>`, items: []};
+        groups.set(item.workspaceId, group);
+      }
+      group.items.push([emojiToken(item.mediaId), item.name, item.mediaId]);
+    }
+    customGroups = [...groups.values()];
+    const sections = [{label: "Часто используемые", icon: icon("clock")}, ...customGroups, ...CATEGORIES];
+    const currentIndex = selectedGroupId ? customGroups.findIndex((g) => g.id === selectedGroupId) + 1 : 0;
+    nav.querySelectorAll("[data-emoji-media], [data-server-icon]").forEach((slot) => pickerImages?.unobserve(slot));
+    nav.innerHTML = sections.map((cat, index) =>
+      `<button type="button" class="ep-category" data-category="${index}" ${index === currentIndex && !search.value ? 'aria-current="true"' : ""} aria-label="${escapeHtml(cat.label)}" title="${escapeHtml(cat.label)}">${cat.icon}</button>`).join("");
+    hydrate(nav);
+    const scroll = body.scrollTop;
+    renderSections(search.value);
+    body.scrollTop = scroll;
+  };
+  syncLibrary();
+  void library?.load().then((items) => {
+    if (!card.isConnected) return;
+    const uploadButton = card.querySelector<HTMLButtonElement>(".ep-upload-toggle");
+    if (uploadButton) uploadButton.hidden = !library.destinations?.length;
+    libraryItems = [...new Map([...items, ...libraryItems].map((item) => [item.mediaId, item])).values()];
+    syncLibrary();
+  }).catch(() => {
+    const status = card.querySelector<HTMLElement>(".ep-library-status")!;
+    status.hidden = false;
+    status.textContent = "Не удалось загрузить эмодзи сервера";
+  });
 
-  search.addEventListener("input", () => renderSections(search.value));
+  const uploadToggle = card.querySelector<HTMLButtonElement>(".ep-upload-toggle");
+  if (uploadToggle && library) {
+    uploadToggle.addEventListener("click", async () => {
+      let selected: File | null;
+      try { selected = await chooseImageFile(true); }
+      catch (error) {
+        const status = card.querySelector<HTMLElement>(".ep-library-status")!;
+        status.hidden = false;
+        status.textContent = error instanceof Error ? error.message : String(error);
+        return;
+      }
+      if (!card.isConnected) return;
+      if (!selected) return;
+      previewEmojiFile(root, selected, library, (item) => {
+        libraryItems = [...libraryItems.filter((existing) => existing.mediaId !== item.mediaId), item];
+        selectedGroupId = item.workspaceId;
+        search.value = "";
+        syncLibrary();
+        body.querySelector<HTMLButtonElement>(`[data-emoji="${CSS.escape(emojiToken(item.mediaId))}"]`)?.focus();
+      });
+    });
+  }
+
+  card.querySelector(".ep-categories")?.addEventListener("click", (event) => {
+    const category = (event.target as HTMLElement).closest<HTMLButtonElement>("[data-category]");
+    if (!category) return;
+    search.value = "";
+    selectedGroupId = customGroups[Number(category.dataset.category) - 1]?.id ?? null;
+    renderSections("");
+    const section = body.querySelector<HTMLElement>(`[data-emoji-section="${category.dataset.category}"]`);
+    if (section) {
+      nav.querySelector('[aria-current="true"]')?.removeAttribute("aria-current");
+      category.setAttribute("aria-current", "true");
+      body.scrollTop += section.getBoundingClientRect().top - body.getBoundingClientRect().top;
+    }
+  });
+  search.addEventListener("input", () => {
+    selectedGroupId = null;
+    nav.querySelector("[aria-current]")?.removeAttribute("aria-current");
+    if (!search.value) nav.querySelector("button")?.setAttribute("aria-current", "true");
+    renderSections(search.value);
+  });
   // Фокус в поиск сразу — Discord-pattern.
   requestAnimationFrame(() => search.focus());
 
@@ -341,7 +568,7 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
 
   outsideHandler = (ev) => {
     const t = ev.target as HTMLElement;
-    if (!card.contains(t) && t !== opts.anchor && !opts.anchor.contains(t)) {
+    if (!root.querySelector("dialog[open]") && !card.contains(t) && t !== opts.anchor && !opts.anchor.contains(t)) {
       closeEmojiPicker();
     }
   };
@@ -350,6 +577,7 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
   keyHandler = (ev) => {
     if (ev.key === "Escape") {
       ev.stopPropagation();
+      if (root.querySelector("dialog[open]")) return;
       closeEmojiPicker();
       if (opts.returnFocusOnEscape) opts.anchor.focus();
     }

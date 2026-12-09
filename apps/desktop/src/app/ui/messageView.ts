@@ -1,4 +1,6 @@
 import { t } from "../i18n";
+import {flagMarkup} from "../flags";
+import { emojiImage, emojiLabel, replaceEmojiTokens } from "../emojiToken";
 import { canChannel, canWorkspace } from "./capabilities";
 import { icon } from "../icons";
 import { openLightbox } from "../lightbox";
@@ -134,7 +136,7 @@ export function formatBytes(bytes: number): string {
 // state.members + state.me; неизвестные UUID показываются как «кто-то».
 export function reactionTooltip(emoji: string, agg: ReactionAgg): string {
   const ids = agg.userIds ?? [];
-  if (ids.length === 0) return `${emoji} · реакций: ${agg.count}`;
+  if (ids.length === 0) return `${emojiLabel(emoji)} · реакций: ${agg.count}`;
   const names = ids.map((id) => {
     if (id === uiContext.state.me?.id) return "Вы";
     const m = uiContext.state.members.find((mm) => mm.userId === id);
@@ -144,18 +146,18 @@ export function reactionTooltip(emoji: string, agg: ReactionAgg): string {
   const rest = names.length - head.length;
   let list = head.join(", ");
   if (rest > 0) list += ` и ещё ${rest}`;
-  return `${list} — ${emoji}`;
+  return `${list} — ${emojiLabel(emoji)}`;
 }
 
 export function renderReplySnippet(reply: ReplySnippet | undefined): string {
   if (!reply) return "";
-  if (reply.deleted) {
+  if (reply.deleted || reply.unavailable) {
     return `<div class="reply-snippet deleted">
       <span class="reply-arrow">${icon("reply", { size: 14 })}</span>
-      <span class="muted">исходное сообщение удалено</span>
+      <span class="muted">${t(reply.deleted ? "msg.originalDeleted" : "msg.unavailable")}</span>
     </div>`;
   }
-  const author = describePeer(reply.authorId);
+  const author = reply.authorId === "assistant" ? t("assistant.author") : describePeer(reply.authorId);
   const member = uiContext.state.members.find(
     (m) => m.userId === reply.authorId,
   );
@@ -184,7 +186,7 @@ export function renderReplyBar(): string {
       <button class="ghost reply-cancel" data-tooltip="Отменить ответ">✕</button>
     </div>`;
   }
-  const author = describePeer(r.authorId);
+  const author = r.authorId === "assistant" ? t("assistant.author") : describePeer(r.authorId);
   return `<div class="reply-bar">
     <span class="reply-arrow">↩</span>
     <span>В ответ <b>${escapeHtml(author)}</b>: ${escapeHtml(r.body)}</span>
@@ -215,25 +217,11 @@ export function pluralizeNew(n: number): string {
 }
 
 export function renderMessage(m: Message, grouped: boolean = false): string {
-  if (m.kind === "bot_assistant") {
-    return `
-      <div class="message assistant-message" data-id="${escapeHtml(m.id)}">
-        <button class="message-avatar assistant-avatar" type="button" data-assistant-profile aria-haspopup="dialog" aria-label="Профиль ассистента">${icon("assistant", { size: 20 })}</button>
-        <div class="message-content assistant-message-card">
-          <div class="message-meta">
-            <button type="button" class="author profile-name-button" data-assistant-profile aria-haspopup="dialog">Ассистент Cirvo</button>
-            <span class="timestamp" data-tooltip="${escapeHtml(formatTime(m.createdAt))}">${formatTimeSmart(m.createdAt)}</span>
-          </div>
-          ${renderReplySnippet(m.replyTo)}
-          <div class="message-body assistant-message-body">${renderAssistantBody(m.body)}</div>
-        </div>
-      </div>
-    `;
-  }
+  const assistant = m.kind === "bot_assistant";
   // H.9: system-сообщения — плашка без аватара/реакций/edit/reply. body —
   // fallback-текст с бэка; resolveSystemText даёт более точную русскую
   // формулировку, если автор в state.members (свежие данные).
-  if (m.kind && m.kind !== "user") {
+  if (m.kind && m.kind !== "user" && !assistant) {
     return renderSystemMessage(m);
   }
   // Wave 3: сообщения заблокированных свёрнуты (Discord-pattern). Клик
@@ -249,7 +237,7 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
       </div>
     `;
   }
-  const isMine = uiContext.state.me?.id === m.authorId;
+  const isMine = !assistant && uiContext.state.me?.id === m.authorId;
   const selectedWorkspace = uiContext.state.workspaces.find(
     (w) => w.id === uiContext.state.selectedWorkspaceId,
   );
@@ -257,18 +245,20 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
   const canDelete = isMine || canModerate;
   // Pin/unpin: в DM может любой участник, в workspace-канале — только модератор+.
   const canPin = uiContext.state.dmMode || canModerate;
-  const isEditing = uiContext.state.editingMessageId === m.id;
+  const isEditing = isMine && uiContext.state.editingMessageId === m.id;
   const reactions = Object.entries(m.reactions ?? {});
 
   const appearance = resolveAuthorAppearance(m.authorId);
-  const authorName = appearance.displayName || appearance.username || m.authorId.slice(0, 8);
+  const authorName = assistant ? t("assistant.author") : appearance.displayName || appearance.username || m.authorId.slice(0, 8);
   const authorStyle = authorColorStyle(m.authorId, appearance);
   const badge = authorBadge(m.authorId, appearance);
-  const card = messageCardClass(appearance.messageCard);
+  const card = assistant ? " assistant-message-card" : messageCardClass(appearance.messageCard);
   const authorTitle = appearance.customStatus
     ? ` data-tooltip="${escapeHtml(appearance.customStatus)}"`
     : "";
-  const avatarHtml = `<button class="profile-avatar-button" data-profile-user="${escapeHtml(m.authorId)}" aria-label="Профиль ${escapeHtml(authorName)}">${renderAvatar({
+  const avatarHtml = assistant
+    ? `<button class="message-avatar assistant-avatar" type="button" data-assistant-profile aria-haspopup="dialog" aria-label="${t("assistant.author")}">${icon("assistant", {size:20})}</button>`
+    : `<button class="profile-avatar-button" data-profile-user="${escapeHtml(m.authorId)}" aria-label="Профиль ${escapeHtml(authorName)}">${renderAvatar({
     avatarMediaId: appearance.avatarMediaId,
     fallbackText: authorName,
     sizePx: 40,
@@ -328,19 +318,19 @@ ${escapeHtml(m.body)}</textarea>
         ${actionsHtml}
       </div>`
     : `<div class="message-meta">
-        <button class="author profile-name-button" data-profile-user="${escapeHtml(m.authorId)}"${authorStyle}${authorTitle}>${escapeHtml(authorName)}</button>${badge}${isMine ? ` <span class="author-mine">${t("msg.you")}</span>` : ""}
+        <button class="author profile-name-button" ${assistant ? 'data-assistant-profile aria-haspopup="dialog"' : `data-profile-user="${escapeHtml(m.authorId)}"`}${authorStyle}${authorTitle}>${escapeHtml(authorName)}</button>${badge}${isMine ? ` <span class="author-mine">${t("msg.you")}</span>` : ""}
         <span class="timestamp" data-tooltip="${escapeHtml(formatTime(m.createdAt))}">${formatTimeSmart(m.createdAt)}${m.editedAt ? t("msg.edited") : ""}</span>
         ${actionsHtml}
       </div>`;
   const pinnedCls = m.isPinned ? " message-pinned" : "";
   return `
-    <div class="message${groupedCls}${pinnedCls}" data-id="${escapeHtml(m.id)}">
+    <div class="message${assistant ? " assistant-message" : ""}${groupedCls}${pinnedCls}" data-id="${escapeHtml(m.id)}">
       ${avatarSlot}
       <div class="message-content${card}">
       ${m.isPinned ? `<div class="message-pin-badge" data-tooltip="Закреплённое сообщение">${icon("pin", { size: 12 })}</div>` : ""}
       ${renderReplySnippet(m.replyTo)}
       ${metaBlock}
-      ${m.body ? `<div class="message-body">${renderBody(m.body, m.mentionEveryone, true)}</div>` : ""}
+      ${m.body ? `<div class="message-body${assistant ? " assistant-message-body" : ""}">${assistant ? renderAssistantBody(m.body) : renderBody(m.body, m.mentionEveryone, true)}</div>` : ""}
       ${
         m.attachments && m.attachments.length > 0
           ? `<div class="attachments">${m.attachments.map((a) => renderAttachment(a)).join("")}</div>`
@@ -354,7 +344,7 @@ ${escapeHtml(m.body)}</textarea>
                 .map(
                   ([emoji, agg]) => `
                 <button class="reaction-chip${agg.mine ? " mine" : ""}" data-react-toggle="${escapeHtml(m.id)}" data-emoji="${escapeHtml(emoji)}" data-tooltip="${escapeHtml(reactionTooltip(emoji, agg))}" ${canChannel("message.react", m.channelId) ? "" : "disabled"}>
-                  <span>${escapeHtml(emoji)}</span>
+                  <span>${replaceEmojiTokens(escapeHtml(emoji).replace(/\p{Regional_Indicator}{2}/gu, flagMarkup), (mediaId) => emojiImage(mediaId))}</span>
                   <span class="count">${agg.count}</span>
                 </button>
               `,

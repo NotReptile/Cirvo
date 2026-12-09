@@ -2,6 +2,8 @@ let returnFocus: HTMLElement | null = null;
 let modalWasOpen = false;
 
 function currentDialog(): HTMLElement | null {
+  const preview = document.querySelector<HTMLElement>("#cirvo-emoji-picker dialog.ep-preview[open]");
+  if (preview) return preview;
   const status = document.querySelector<HTMLElement>(".status-menu");
   if (status) return status;
   const picker = document.querySelector<HTMLElement>(".cirvo-input-picker:popover-open");
@@ -11,7 +13,7 @@ function currentDialog(): HTMLElement | null {
   const confirmation = document.querySelector<HTMLElement>("#cirvo-dialogs .dlg-backdrop:last-child .dlg-card");
   if (confirmation) return confirmation;
   const region = document.querySelector("#region-modal");
-  const dialogs = region?.querySelectorAll<HTMLElement>(':is([role="dialog"], .modal):not([data-nonmodal-profile])');
+  const dialogs = region?.querySelectorAll<HTMLElement>(':is([role="dialog"], .modal):not([data-nonmodal-profile], [popover]:not(:popover-open))');
   return dialogs?.length ? dialogs[dialogs.length - 1] : null;
 }
 

@@ -105,16 +105,13 @@ test("member management and access grant controls exclude the assistant", async 
   await expect(page.locator('[data-cc-role="qa-assistant-role"]')).toHaveCount(0);
   await page.keyboard.press("Escape");
 
-  await page.route("**/api/v1/channels/qa-chat/permissions", (route) => route.fulfill({ json: {
-    channelId: "qa-chat", roles: [assistantRole.code, humanRole.code], actions: ["message.write"], overrides: [],
-  } }));
-  await page.route("**/api/v1/channels/qa-chat/user-permissions", (route) => route.fulfill({ json: {
-    channelId: "qa-chat", actions: ["message.write"], overrides: [],
-  } }));
+  await page.route("**/api/v1/channels/qa-chat/audience", route => route.fulfill({ json: {
+    restricted:true, availableRoles:[humanRole.code], roles:[], members:[], legacy:false,
+  }}));
   await page.locator('[data-ch-settings="qa-chat"]').click();
   await page.locator('[data-cs-tab="permissions"]').click();
-  await expect(page.locator('.perm-select[data-key="assistant"]')).toBeVisible();
-  await expect(page.locator('.perm-select[data-key="bot.assistant"]')).toHaveCount(0);
-  await expect(page.locator('#cs-user-add option[value="qa-user-1"]')).toHaveCount(1);
-  await expect(page.locator('#cs-user-add option[value="assistant"]')).toHaveCount(0);
+  await expect(page.locator('[data-audience-role="assistant"]')).toBeVisible();
+  await expect(page.locator('[data-audience-role="bot.assistant"]')).toHaveCount(0);
+  await expect(page.locator('[data-audience-member="qa-user-1"]')).toBeVisible();
+  await expect(page.locator('[data-audience-member="assistant"]')).toHaveCount(0);
 });

@@ -6,6 +6,8 @@ import { openChannelSettings } from "./channelSettings";
 import {
   applyPttModeToActiveSessions,
   enterDMMode,
+  notificationWorkspace,
+  openNotification,
   exitDMMode,
   selectChannel,
 } from "./loaders";
@@ -32,6 +34,11 @@ export function attachSidebarRegion(): void {
       () => {
         const id = el.dataset.ws;
         if (!id) return;
+        const unread = uiContext.state.notifications.find(n => !n.readAt && notificationWorkspace(n) === id);
+        if (unread) {
+          void openNotification(unread);
+          return;
+        }
         if (uiContext.state.dmMode) {
           exitDMMode(id);
         } else if (id !== uiContext.state.selectedWorkspaceId) {

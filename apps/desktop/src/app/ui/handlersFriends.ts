@@ -3,6 +3,7 @@ import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
+import { hideTooltip } from "../tooltips";
 import type { FriendsTab } from "../types";
 import { describePeer } from "./callView";
 import { setTransientStatus } from "./helpers";
@@ -10,12 +11,19 @@ import {
   friendAction,
   loadFriends,
   openDMWith,
+  openNotification,
   selectChannel,
   sendFriendRequest,
 } from "./loaders";
 import { openUserProfile } from "./profile";
 
+const pendingNotes = new Set<string>();
+
 export function attachFriendsRegion(): void {
+  delegate<HTMLButtonElement, "click">(uiContext.rootEl, "[data-personal-event]", "click", (_event, button) => {
+    const item = uiContext.state.notifications.find(n => n.id === button.dataset.personalEvent);
+    if (item) void openNotification(item);
+  }, "open-personal-event");
   // G.8: клик на DM-айтем в sidebar или home-карточку
   delegate<HTMLElement, "click">(
     uiContext.rootEl,
@@ -257,45 +265,84 @@ export function attachFriendsRegion(): void {
     },
     "delegate-462717",
   );
-  // Wave 3: приватная заметка в profile-popup. Кеш — чтобы re-render'ы
-  // попапа не дёргали GET повторно; PUT на change (blur).
-  const noteEl =
-    uiContext.rootEl.querySelector<HTMLTextAreaElement>("#user-note-input");
-  if (noteEl) {
-    const noteUserId = noteEl.dataset.noteUser!;
-    if (uiContext.userNoteCache.has(noteUserId)) {
-      if (!noteEl.value)
-        noteEl.value = uiContext.userNoteCache.get(noteUserId)!;
-    } else {
-      uiContext.userNoteCache.set(noteUserId, "");
-      void uiContext.httpClient
-        .get<{ note: string }>(`/api/v1/users/${noteUserId}/note`)
-        .then((res) => {
-          uiContext.userNoteCache.set(noteUserId, res.note ?? "");
-          const fresh = uiContext.rootEl.querySelector<HTMLTextAreaElement>(
-            `#user-note-input[data-note-user="${CSS.escape(noteUserId)}"]`,
-          );
-          if (fresh && !fresh.value) fresh.value = res.note ?? "";
-        })
-        .catch(() => {
-          /* нет заметки/сети — оставляем пустую */
-        });
+  const editor = uiContext.rootEl.querySelector<HTMLElement>(".user-profile-note-editor");
+  if (!editor?.dataset.noteUser) return;
+  const noteUserId = editor.dataset.noteUser;
+  const path = `/api/v1/users/${encodeURIComponent(noteUserId)}/note`;
+  const client = uiContext.httpClient;
+  const sessionId = client.getTokens()?.sessionId;
+  const matchingEditor = () => uiContext.httpClient === client && client.getTokens()?.sessionId === sessionId
+    ? uiContext.rootEl.querySelector<HTMLElement>(`[data-note-user="${CSS.escape(noteUserId)}"]`) : null;
+  const updateNote = (note: string, close = false) => {
+    const fresh = matchingEditor();
+    if (!fresh) return;
+    const field = fresh.querySelector<HTMLTextAreaElement>("textarea");
+    const trigger = fresh.querySelector<HTMLButtonElement>("[data-profile-note-toggle]");
+    const remove = fresh.querySelector<HTMLButtonElement>("[data-profile-note-clear]");
+    if (field && (close || field.value === field.defaultValue)) {
+      field.defaultValue = note;
+      field.value = note;
     }
-    bindEvent(
-      noteEl,
-      "change",
-      () => {
-        const text = noteEl.value.trim();
-        uiContext.userNoteCache.set(noteUserId, text);
-        void uiContext.httpClient
-          .put(`/api/v1/users/${noteUserId}/note`, { note: text })
-          .then(() => setTransientStatus("Заметка сохранена"))
-          .catch((err) => {
-            uiContext.state.status = describeError(err);
-            render();
-          });
-      },
-      "bind-463277",
-    );
+    const hint = note || "Добавить заметку · видна только вам";
+    trigger?.setAttribute("data-tooltip", hint);
+    trigger?.setAttribute("aria-description", hint);
+    if (remove) remove.hidden = !note;
+    const panel = fresh.querySelector("form");
+    if (close && panel?.matches(":popover-open")) {
+      panel.hidePopover();
+      trigger?.focus({preventScroll: true});
+    }
+  };
+  const pendingKey = `${sessionId}:${noteUserId}`;
+  if (!uiContext.userNoteCache.has(noteUserId) && !pendingNotes.has(pendingKey)) {
+    pendingNotes.add(pendingKey);
+    void client.get<{ note: string }>(path).then(({note}) => {
+      if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId || uiContext.userNoteCache.has(noteUserId)) return;
+      uiContext.userNoteCache.set(noteUserId, note ?? "");
+      updateNote(note ?? "");
+    }).catch(() => {
+      const currentStatus = matchingEditor()?.querySelector<HTMLElement>("[role=status]");
+      if (currentStatus) currentStatus.textContent = "Не удалось загрузить заметку";
+    }).finally(() => pendingNotes.delete(pendingKey));
   }
+  const form = editor.querySelector("form")!;
+  bindEvent(form, "beforetoggle", (event) => {
+    if ((event as ToggleEvent).newState !== "open") return;
+    hideTooltip();
+    const field = form.querySelector("textarea")!;
+    field.value = field.defaultValue;
+  }, "profile-note-open");
+  bindEvent(form, "keydown", (event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    form.hidePopover();
+    editor.querySelector<HTMLButtonElement>("[data-profile-note-toggle]")?.focus({preventScroll: true});
+  }, "profile-note-escape");
+  const save = async (note: string) => {
+    if (form.dataset.saving) return;
+    const status = form.querySelector<HTMLElement>("[role=status]")!;
+    const buttons = Array.from(form.querySelectorAll("button"));
+    form.dataset.saving = "true";
+    buttons.forEach((button) => { button.disabled = true; });
+    status.textContent = "";
+    try {
+      await client.put(path, {note});
+      if (client.getTokens()?.sessionId !== sessionId || uiContext.httpClient !== client) return;
+      uiContext.userNoteCache.set(noteUserId, note);
+      updateNote(note, true);
+    } catch (error) {
+      const currentStatus = matchingEditor()?.querySelector<HTMLElement>("[role=status]");
+      if (currentStatus) currentStatus.textContent = describeError(error);
+    } finally {
+      delete form.dataset.saving;
+      buttons.forEach((button) => { button.disabled = false; });
+    }
+  };
+  bindEvent(form, "submit", (event) => {
+    event.preventDefault();
+    void save(form.querySelector("textarea")!.value.trim());
+  }, "profile-note-save");
+  const remove = form.querySelector<HTMLButtonElement>("[data-profile-note-clear]");
+  if (remove) bindEvent(remove, "click", () => { void save(""); }, "profile-note-clear");
 }

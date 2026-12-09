@@ -107,6 +107,7 @@ func deleteOrphanMedia(ctx context.Context, logger *slog.Logger, db *postgres.Po
 		select mo.id, mo.object_key, mo.size_bytes
 		from media_objects mo
 		where not exists (select 1 from message_attachments ma where ma.media_id = mo.id)
+		  and not exists (select 1 from channel_emojis ce where ce.media_id = mo.id)
 		  and mo.created_at < now() - make_interval(secs => $1)
 		order by mo.created_at
 		limit 10000`,

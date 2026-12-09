@@ -80,7 +80,6 @@ function renderProfileMediaActions(me: Me): string {
     { kind: "banner", label: t("pf.media.banner"), update: t("pf.banner.upload"), remove: t("pf.banner.remove"), uploaded: me.bannerMediaId },
   ];
   return `
-    <input id="profile-banner-input" type="file" accept="image/*" hidden />
     <div class="profile-media-actions">
       ${media.map(({ kind, label, update, remove, uploaded }) => `
         <div class="profile-media-row">
@@ -95,10 +94,23 @@ function renderProfileMediaActions(me: Me): string {
   `;
 }
 
+type StyleCatalog = "effect" | "decoration" | "message-card";
+let activeCatalog: StyleCatalog | null = null;
+const catalogKeys = { effect: "ps.all.effects", decoration: "ps.all.frames", "message-card": "ps.all.cards" } as const;
+
+function catalogButton(kind: StyleCatalog): string {
+  return `<button type="button" class="style-choice catalog-open" data-open-catalog="${kind}">${escapeHtml(t(catalogKeys[kind]))} ›</button>`;
+}
+
 export function renderSettingsProfileTab(): string {
   const me = uiContext.state.me;
   if (!me) return "";
   const editing = uiContext.state.profileEdit.field;
+  if (activeCatalog) {
+    const draft = ensureStyleDraft();
+    return `<section class="appearance-catalog"><button type="button" class="ghost" data-catalog-back>‹ ${t("ps.title")}</button>
+      ${activeCatalog === "message-card" ? renderMessageCardSettings(me, draft) : profileChoices(activeCatalog, draft)}</section>`;
+  }
   return `
     <div class="profile-editor">
       <aside class="profile-editor-preview" aria-labelledby="profile-preview-title">
@@ -111,6 +123,7 @@ export function renderSettingsProfileTab(): string {
         <section class="profile-editor-section">
           <h3>${t("pf.section.public")}</h3>
           ${renderProfileMediaActions(me)}
+          <div class="settings-hint" role="status">${escapeHtml(uiContext.state.profileEdit.mediaStatus ?? "")}</div>
           <div class="profile-card-fields">
       ${renderProfileField({
         label: t("pf.displayname"),
@@ -293,12 +306,21 @@ const stylePresets = [
 ] as const;
 
 function renderStyleChoices(kind: "effect" | "decoration", label: string, value: string, options: { id: string; name: string }[]): string {
-  return `<fieldset class="style-choices"><legend>${label}</legend><div class="style-options">${options.map(o => {
+  return `<fieldset class="style-choices"><legend>${label}</legend><div class="style-options">${options.filter((o,i) => activeCatalog === kind || i < 2 || o.id === value).map(o => {
     const sample = kind === "effect"
       ? `<span aria-hidden="true" class="effect-sample"><i class="profile-effect profile-effect-${o.id}"></i></span>`
       : `<span aria-hidden="true" class="avatar-pic deco-sample ${o.id ? "avatar-deco-" + o.id : ""}">A</span>`;
     return `<label class="style-choice"><input type="radio" name="ps-${kind}" value="${o.id}" ${o.id === value ? "checked" : ""} />${sample}<span>${escapeHtml(o.name)}</span></label>`;
-  }).join("")}</div></fieldset>`;
+  }).join("")}${activeCatalog ? "" : catalogButton(kind)}</div></fieldset>`;
+}
+
+function profileChoices(kind: "effect" | "decoration", draft: ProfileStyleDraft): string {
+  const effects = kind === "effect";
+  const prefix = effects ? "fx" : "deco";
+  const items = effects ? uiContext.PROFILE_EFFECTS : uiContext.AVATAR_DECORATIONS;
+  return renderStyleChoices(kind, t(`ps.${prefix}`), draft[kind], [
+    {id: "", name:t(`ps.${prefix}.none`)}, ...items.map(item => ({id:item.id, name:t(`${prefix}.${item.id}`)}))
+  ]);
 }
 
 function renderProfileGradient(
@@ -341,14 +363,8 @@ export function renderProfileStyleSection(me: Me): string {
           <input type="text" id="ps-badge-label" maxlength="48" aria-label="${t("ps.badge.label.ph")}" placeholder="${t("ps.badge.label.ph")}" value="${escapeHtml(sd.badgeLabel)}" />
         </div>
       </fieldset>
-      ${renderStyleChoices("decoration", t("ps.deco"), sd.decoration, [
-        { id: "", name: t("ps.deco.none") },
-        ...uiContext.AVATAR_DECORATIONS.map(d => ({ id: d.id, name: t(`deco.${d.id}`) }))
-      ])}
-      ${renderStyleChoices("effect", t("ps.fx"), sd.effect, [
-        { id: "", name: t("ps.fx.none") },
-        ...uiContext.PROFILE_EFFECTS.map(e => ({ id: e.id, name: t(`fx.${e.id}`) }))
-      ])}
+      ${profileChoices("decoration", sd)}
+      ${profileChoices("effect", sd)}
       ${renderMessageCardSettings(me, sd)}
       </fieldset>
       <div class="profile-section-footer">
@@ -366,13 +382,14 @@ function renderMessageCardSettings(me: Me, draft: ProfileStyleDraft): string {
     { id: "", label: t("ps.message_card.none") },
     { id: "outline", label: t("ps.message_card.outline") },
     { id: "glass", label: t("ps.message_card.glass") },
+    { id: "ribbon", label: t("ps.message_card.ribbon") },
+    { id: "paper", label: t("ps.message_card.paper") },
   ];
   return `
     <fieldset class="style-choices profile-message-card-settings">
       <legend>${t("ps.message_card")}</legend>
-      <small class="settings-hint">${t("ps.message_card.hint")}</small>
       <div class="style-options">
-        ${options.map(({ id, label }) => `
+        ${options.filter((o,i) => activeCatalog === "message-card" || i < 2 || o.id === draft.messageCard).map(({ id, label }) => `
           <label class="style-choice">
             <input type="radio" name="ps-message-card" value="${id}" ${draft.messageCard === id ? "checked" : ""} />
             <span class="profile-message-card-swatch${messageCardClass(id)}" aria-hidden="true"></span>
@@ -380,6 +397,7 @@ function renderMessageCardSettings(me: Me, draft: ProfileStyleDraft): string {
           </label>
         `).join("")}
       </div>
+      ${activeCatalog ? "" : catalogButton("message-card")}
       <div class="profile-message-card-preview">
         ${renderMessageCardExample(me, draft)}
       </div>
@@ -493,6 +511,7 @@ export function attachSettingsHandlers(): void {
   // I.10: при закрытии модалки сбрасываем sessions-кеш, чтобы следующее
   // открытие privacy-таба перетянуло актуальный список.
   if (uiContext.state.modal !== "settings") {
+    activeCatalog = null;
     uiContext._sessions = null;
     uiContext._sessionsError = null;
     uiContext.profileStyleDraft = null;
@@ -654,6 +673,17 @@ export function attachSettingsHandlers(): void {
       },
     });
   }, "profile-badge-picker");
+  delegate<HTMLElement, "click">(uiContext.rootEl, "[data-open-catalog]", "click", (_, el) => {
+    activeCatalog = el.dataset.openCatalog as StyleCatalog;
+    render();
+    uiContext.rootEl.querySelector<HTMLButtonElement>("[data-catalog-back]")?.focus();
+  }, "profile-catalog-open");
+  delegate(uiContext.rootEl, "[data-catalog-back]", "click", () => {
+    const previous = activeCatalog;
+    activeCatalog = null;
+    render();
+    uiContext.rootEl.querySelector<HTMLButtonElement>(`[data-open-catalog="${previous}"]`)?.focus();
+  }, "profile-catalog-back");
   delegate<HTMLElement, "click">(uiContext.rootEl, "[data-style-preset]", "click", (_, el) => {
     const preset = stylePresets.find(p => p.id === el.dataset.stylePreset);
     if (!preset) return;
@@ -667,6 +697,7 @@ export function attachSettingsHandlers(): void {
     if (input.name === "ps-decoration") draft.decoration = input.value;
     else if (input.name === "ps-effect") draft.effect = input.value;
     else if (input.name === "ps-message-card") draft.messageCard = normalizeMessageCard(input.value);
+    activeCatalog = null;
     styleFeedback = null;
     render();
   }, "profile-style-choice");
@@ -736,12 +767,11 @@ export function attachSettingsLanguageHandlers(): void {
         "bind-409193",
       )
     : undefined;
-  delegate<HTMLInputElement, "change">(
+  delegate<HTMLSelectElement, "change">(
     uiContext.rootEl,
-    'input[name="settings-time-format"]',
+    'select[name="settings-time-format"]',
     "change",
     (_event, r) => {
-      if (!r.checked) return;
       setTimeFormat(r.value as TimeFormat);
       render();
     },

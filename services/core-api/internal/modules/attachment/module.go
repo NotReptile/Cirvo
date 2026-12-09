@@ -58,6 +58,10 @@ func (m *Module) RegisterRoutes(router routing.Router) {
 	router.Protected("POST /api/v1/uploads", uploadLimited)
 	router.Protected("GET /api/v1/media/{mediaId}", m.handleDownload)
 	router.Protected("GET /api/v1/media/{mediaId}/thumb", m.handleThumbnail)
+	router.Protected("GET /api/v1/emojis", m.handleListEmojis)
+	router.Protected("POST /api/v1/workspaces/{workspaceId}/emojis", m.handleCreateEmoji)
+	router.Protected("POST /api/v1/channels/{channelId}/emojis", m.handleCreateEmoji)
+	router.Protected("GET /api/v1/emojis/{mediaId}", m.handleDownloadEmoji)
 }
 
 func userIDKey(r *http.Request) string {
@@ -379,7 +383,8 @@ func (m *Module) canAccess(ctx context.Context, mediaID, userID uuid.UUID, owner
 		   or exists (select 1 from users where banner_media_id = $1)
 		   -- H.2: иконка воркспейса — публично читаемая (видят все, кто
 		   -- получит инвайт-код; в self-host сценарии аудитория ограничена).
-		   or exists (select 1 from workspaces where avatar_media_id = $1)`,
+		   or exists (select 1 from workspaces where avatar_media_id = $1)
+		   or exists (select 1 from channel_emojis where media_id = $1)`,
 		mediaID, userID,
 	).Scan(&allowed)
 	if err != nil {

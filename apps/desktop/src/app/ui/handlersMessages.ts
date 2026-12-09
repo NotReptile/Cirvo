@@ -1,5 +1,6 @@
 import { confirmDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
+import { channelEmojiLibrary } from "./channelEmojis";
 import { openEmojiPicker } from "../emojiPicker";
 import { describeError } from "../errors";
 import { t } from "../i18n";
@@ -7,6 +8,7 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import { toggleReaction } from "./events";
 import { setTransientStatus } from "./helpers";
+import { removeHistoryMessage } from "./history";
 import { attachDropZoneHandlers, uploadFiles } from "./voiceView";
 
 export function attachMessagesRegion(): void {
@@ -76,8 +78,14 @@ export function attachMessagesRegion(): void {
         danger: true,
       });
       if (!ok) return;
+      const channel = uiContext.state.selectedChannelId;
       try {
         await uiContext.httpClient.del(`/api/v1/messages/${id}`);
+        if (channel === uiContext.state.selectedChannelId) {
+          const wasReplying = uiContext.state.replyingTo?.messageId === id;
+          removeHistoryMessage(id);
+          render(wasReplying ? undefined : new Set(["messages"]));
+        }
       } catch (err) {
         uiContext.state.status = describeError(err);
         render();
@@ -97,6 +105,7 @@ export function attachMessagesRegion(): void {
       openEmojiPicker({
         anchor: btn,
         allowCustom: true,
+        library: channelEmojiLibrary(),
         onPick: (emoji) => {
           void toggleReaction(messageId, emoji);
         },

@@ -11,7 +11,7 @@ use image::{ImageBuffer, Rgba};
 use jpeg_encoder::{ColorType, Encoder};
 use serde::Serialize;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -31,14 +31,9 @@ pub struct SourceInfo {
     pub thumbnail: String, // base64 JPEG, ~320px
 }
 
-// Последний готовый кадр: монотонный номер + JPEG-байты.
-struct FrameSlot {
-    seq: u64,
-    jpeg: Arc<Vec<u8>>,
-}
-
 struct Shared {
-    frame: Mutex<Option<FrameSlot>>,
+    // The encoder replaces unconsumed frames. IPC takes ownership of the latest buffer.
+    frame: Mutex<Option<Vec<u8>>>,
     ready: Condvar,
 }
 
@@ -51,7 +46,6 @@ struct Session {
     last_read: Arc<Mutex<Instant>>,
     quality: Arc<AtomicU8>,
     fps: Arc<AtomicU32>,
-    served_seq: AtomicU64,
 }
 
 // Глобальный реестр живых capture-сессий. Ключ — `monitor:<id>` / `window:<id>`.
@@ -187,7 +181,6 @@ fn next_frame(id: &str, quality: u8, fps: u32) -> Result<Vec<u8>, String> {
     session.quality.store(quality, Ordering::Relaxed);
     session.fps.store(fps, Ordering::Relaxed);
 
-    let served = session.served_seq.load(Ordering::Relaxed);
     let mut guard = session
         .shared
         .frame
@@ -195,11 +188,8 @@ fn next_frame(id: &str, quality: u8, fps: u32) -> Result<Vec<u8>, String> {
         .map_err(|_| "frame lock poisoned".to_string())?;
     let deadline = Instant::now() + FRAME_WAIT;
     loop {
-        if let Some(slot) = guard.as_ref() {
-            if slot.seq > served {
-                session.served_seq.store(slot.seq, Ordering::Relaxed);
-                return Ok(slot.jpeg.as_ref().clone());
-            }
+        if let Some(jpeg) = guard.take() {
+            return Ok(jpeg);
         }
         if session.dead.load(Ordering::Relaxed) {
             return Err("capture source is gone".to_string());
@@ -239,7 +229,6 @@ fn ensure_session(id: &str, quality: u8, fps: u32) -> Result<Arc<Session>, Strin
         last_read: Arc::new(Mutex::new(Instant::now())),
         quality: Arc::new(AtomicU8::new(quality)),
         fps: Arc::new(AtomicU32::new(fps)),
-        served_seq: AtomicU64::new(0),
     });
     let worker = session.clone();
     let id_owned = id.to_string();
@@ -289,11 +278,7 @@ fn publish_frame(session: &Session, jpeg: Vec<u8>) {
         return;
     }
     if let Ok(mut slot) = session.shared.frame.lock() {
-        let seq = slot.as_ref().map_or(1, |frame| frame.seq + 1);
-        *slot = Some(FrameSlot {
-            seq,
-            jpeg: Arc::new(jpeg),
-        });
+        *slot = Some(jpeg);
         session.shared.ready.notify_all();
     }
 }

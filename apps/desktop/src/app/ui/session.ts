@@ -24,6 +24,7 @@ import { setTransientStatus } from "./helpers";
 import { VOICE_CONNECTION_FAILED } from "../../call/mediaConfig";
 import {
   applyPttModeToActiveSessions,
+  readOpenChannelNotifications,
   initUpdateCheck,
   installGlobalKeyboardShortcuts,
   loadDMs,
@@ -153,6 +154,7 @@ export function renderApp(
   };
   window.addEventListener("online", nudgeReconnect);
   document.addEventListener("visibilitychange", nudgeReconnect);
+  document.addEventListener("visibilitychange", readOpenChannelNotifications);
   callManager.subscribe((snap) => {
     const wasActive = isConversationActive(uiContext.state.voiceSnapshot?.state, uiContext.state.callSnapshot?.state);
     const next = snap.state === "idle" ? null : snap;
@@ -187,6 +189,7 @@ export function renderApp(
     if (!tokens) {
       resetPresence();
       resetProfileAppearance();
+      uiContext.userNoteCache.clear();
       workspaceCapabilities.clear();
       channelCapabilities.clear();
       Object.assign(uiContext.state, {
@@ -210,7 +213,6 @@ export function renderApp(
         channelPinsLoading: false,
         channelPinsChannelId: null,
         notifications: [],
-        notificationsUnread: 0,
         dmMode: false,
         dms: [],
         dmUnreadTotal: 0,

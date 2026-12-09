@@ -155,6 +155,48 @@ test("member mini-profile follows live presence and dismisses without losing com
   await expect(page.locator("#send-form textarea[name=body]")).toHaveValue("Черновик сообщения");
 });
 
+test("quick messages stay in the profile and a private note can be edited and removed", async ({page}) => {
+  let note = "Знакомы по голосовому";
+  await page.route("**/api/v1/users/qa-user-0/note", (route) => {
+    if (route.request().method() === "PUT") note = route.request().postDataJSON().note;
+    return route.fulfill({json: {note}});
+  });
+  await page.route("**/api/v1/dm", (route) => route.fulfill({json: {
+    channelId: "qa-dm", peer: {userId: "qa-user-0", username: "qa_user_0"},
+  }}));
+  const sent: string[] = [];
+  await page.route("**/api/v1/channels/qa-dm/messages", (route) => {
+    const body = route.request().postDataJSON().body;
+    sent.push(body);
+    return route.fulfill({status: 201, json: {id: "qa-quick", body, channelId: "qa-dm"}});
+  });
+  await page.locator('[data-member-user="qa-user-0"]').click();
+  const profile = page.locator(".user-profile-popup");
+  const message = profile.getByRole("textbox", {name: "Личное сообщение"});
+  await message.fill("Быстрое сообщение");
+  await message.press("Enter");
+  await expect(profile.getByText("Сообщение отправлено")).toBeVisible();
+  await expect(message).toHaveValue("");
+  expect(sent).toEqual(["Быстрое сообщение"]);
+  const trigger = profile.locator("[data-profile-note-toggle]");
+  await expect(trigger).toHaveAttribute("data-tooltip", note);
+  await trigger.hover();
+  await expect(page.getByRole("tooltip")).toHaveText(note);
+  const compactHeight = (await profile.boundingBox())!.height;
+  await trigger.click();
+  await profile.getByRole("textbox", {name: "Личная заметка", exact: true}).fill("Новая заметка");
+  expect((await profile.boundingBox())!.height).toBe(compactHeight);
+  await profile.getByRole("button", {name: "Сохранить", exact: true}).click();
+  await expect(trigger).toHaveAttribute("data-tooltip", "Новая заметка");
+  await profile.locator(".user-profile-username").hover();
+  await trigger.hover();
+  await expect(page.getByRole("tooltip")).toHaveText("Новая заметка");
+  await trigger.click();
+  await profile.getByRole("button", {name: "Удалить заметку", exact: true}).click();
+  await expect(trigger).toHaveAttribute("data-tooltip", /Добавить заметку/);
+  expect(note).toBe("");
+});
+
 test("message authors open the same anchored mini-profile by keyboard", async ({ page }) => {
   const author = page.locator('.message .profile-name-button').first();
   await author.focus();

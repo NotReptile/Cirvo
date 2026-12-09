@@ -4,12 +4,12 @@ import {
   applySenderTuning,
   buildSendParameters,
   contentHintFor,
-  degradationPreferenceFor,
   orderCodecs,
   resolveCodec,
   resolveMode,
   sanitizeScreenShareOptions,
   scaleDownFor,
+  tuneScreenReceiver,
 } from "./screenShareTuning";
 
 const q1080p60 = { width: 1920, height: 1080, frameRate: 60, maxBitrate: 10_000_000 };
@@ -19,6 +19,7 @@ const q1440p60 = { width: 2560, height: 1440, frameRate: 60, maxBitrate: 18_000_
 describe("режим плавность / чёткость", () => {
   it("авто: плавность для 60 FPS, баланс для 30", () => {
     expect(resolveMode("auto", q1080p60)).toBe("smooth");
+    expect(resolveMode("auto", q1440p60)).toBe("sharp");
     expect(resolveMode("auto", q1080p30)).toBe("balanced");
   });
   it("явный выбор не зависит от пресета", () => {
@@ -29,17 +30,24 @@ describe("режим плавность / чёткость", () => {
     expect(contentHintFor("smooth")).toBe("motion");
     expect(contentHintFor("sharp")).toBe("detail");
     expect(contentHintFor("balanced")).toBe("");
-    expect(degradationPreferenceFor("smooth")).toBe("maintain-framerate");
-    expect(degradationPreferenceFor("sharp")).toBe("maintain-resolution");
-    expect(degradationPreferenceFor("balanced")).toBe("balanced");
   });
 });
 
 describe("кодек и способ захвата", () => {
-  it("авто выбирает H.264 только для тяжёлых пресетов", () => {
+  it("uses a short QHD screen buffer and releases it after a resolution change", () => {
+    const receiver = { jitterBufferTarget: null } as RTCRtpReceiver;
+    tuneScreenReceiver(receiver, 1440);
+    expect(receiver.jitterBufferTarget).toBe(100);
+    tuneScreenReceiver(receiver, 720);
+    expect(receiver.jitterBufferTarget).toBeNull();
+    expect(() => tuneScreenReceiver({} as RTCRtpReceiver, 1440)).not.toThrow();
+  });
+  it("выбирает VP9 для QHD60 и сохраняет явный выбор кодека", () => {
     expect(resolveCodec("auto", q1080p30)).toBe("default");
     expect(resolveCodec("auto", q1080p60)).toBe("h264");
-    expect(resolveCodec("auto", q1440p60)).toBe("h264");
+    expect(resolveCodec("auto", q1440p60)).toBe("vp9");
+    expect(resolveCodec("auto", { ...q1440p60, height: 2160 })).toBe("h264");
+    expect(resolveCodec("h264", q1440p60)).toBe("h264");
     expect(resolveCodec("vp8", q1440p60)).toBe("vp8");
   });
   it("битые значения из localStorage заменяются значениями по умолчанию", () => {
@@ -49,6 +57,7 @@ describe("кодек и способ захвата", () => {
       capture: "native",
     });
     expect(sanitizeScreenShareOptions(null).capture).toBe("auto");
+    expect(sanitizeScreenShareOptions({ capture: "compat" }).capture).toBe("auto");
   });
 });
 
@@ -69,7 +78,7 @@ describe("scaleResolutionDownBy", () => {
 describe("параметры sender'а", () => {
   it("задаёт потолки, приоритет и degradationPreference", () => {
     const params = { encodings: [{}] } as unknown as RTCRtpSendParameters;
-    buildSendParameters(params, q1440p60, "smooth", { width: 2560, height: 1440 });
+    buildSendParameters(params, q1440p60, { width: 2560, height: 1440 });
     const enc = params.encodings[0] as unknown as Record<string, unknown>;
     expect(enc.maxBitrate).toBe(18_000_000);
     expect(enc.maxFramerate).toBe(60);
@@ -77,12 +86,12 @@ describe("параметры sender'а", () => {
     expect(enc.networkPriority).toBe("high");
     expect(enc.priority).toBe("high");
     expect((params as unknown as { degradationPreference: string }).degradationPreference).toBe(
-      "maintain-framerate",
+      "maintain-resolution",
     );
   });
   it("создаёт encodings, если их нет", () => {
     const params = {} as RTCRtpSendParameters;
-    buildSendParameters(params, q1080p30, "balanced");
+    buildSendParameters(params, q1080p30);
     expect(params.encodings).toHaveLength(1);
   });
   it("при отказе в расширенных полях откатывается на битрейт и FPS", async () => {
@@ -114,6 +123,22 @@ describe("параметры sender'а", () => {
     await applySenderTuning(sender, q1080p30, "balanced", [1, 1, 1]);
     // 2 вызова на первую попытку (полная + базовая) и 1 успешный на повторе.
     expect(n).toBe(3);
+  });
+  it("не возвращает старый пресет при запоздалом повторе", async () => {
+    const rates: number[] = [];
+    const sender = {
+      getParameters: () => ({ encodings: [{}] }),
+      setParameters: async (params: RTCRtpSendParameters) => {
+        const fps = params.encodings[0].maxFramerate!;
+        rates.push(fps);
+        if (fps === 30) throw new Error("not negotiated");
+      },
+    } as unknown as RTCRtpSender;
+    const earlier = applySenderTuning(sender, q1080p30, "balanced", [10]);
+    await Promise.resolve();
+    await applySenderTuning(sender, q1080p60, "smooth", []);
+    await earlier;
+    expect(rates.slice(rates.indexOf(60))).toEqual([60]);
   });
 });
 

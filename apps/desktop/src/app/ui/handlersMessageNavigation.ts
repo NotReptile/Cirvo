@@ -78,7 +78,7 @@ export function attachMessageNavigationRegion(): void {
     (_event, el) => {
       const id = el.dataset.jumpId;
       if (!id) return;
-      void jumpToMessage(id);
+      void jumpToMessage(id, true);
     },
     "delegate-510270",
   );

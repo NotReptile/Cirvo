@@ -2,6 +2,73 @@ import { expect, test, type Page } from "@playwright/test";
 
 const composer = "#send-form textarea[name=body]";
 
+test("assistant cards share message actions and immediately update deleted quotations", async ({page}) => {
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__, state = qa.state();
+    const prompt = {...state.messages[0], id:"prompt", kind:"user", authorId:state.me.id, body:"Prompt"};
+    state.messages = [prompt, {...prompt, id:"answer", kind:"bot_assistant", authorId:"assistant",
+      body:"**Answer**", replyTo:{messageId:"prompt",authorId:prompt.authorId,body:prompt.body}}];
+    qa.render();
+  });
+  const bot = page.locator('.message[data-id="answer"]');
+  await bot.hover();
+  for (const action of ["react","reply","pin","delete"]) await expect(bot.locator(".action-"+action)).toBeVisible();
+  await expect(bot.locator(".action-edit")).toHaveCount(0);
+  const pinned = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith("/messages/answer/pin"));
+  await bot.locator(".action-pin").click();
+  await pinned;
+  await bot.locator(".action-reply").click();
+  await expect(page.locator(".reply-bar")).toContainText("Ассистент Cirvo");
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.event({event:"message.deleted",channelId:"qa-chat",payload:{id:"prompt"}});
+  });
+  await expect(bot.locator(".reply-snippet")).toHaveText(/Исходное сообщение удалено/);
+  await expect(bot.locator("[data-jump-id]")).toHaveCount(0);
+  await bot.hover();
+  await bot.locator(".action-react").click();
+  const reaction = page.waitForRequest(r => r.url().includes("/messages/answer/reactions/"));
+  await page.locator("#cirvo-emoji-picker .ep-emoji").first().click();
+  await reaction;
+  await bot.hover();
+  await bot.locator(".action-delete").click();
+  await page.getByRole("dialog").getByRole("button", {name:"Удалить", exact:true}).click();
+  await expect(bot).toHaveCount(0);
+});
+
+test("deleting an original updates its quote even without a socket event", async ({page}) => {
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__, state = qa.state();
+    const original = {...state.messages[0], id:"original", kind:"user", authorId:state.me.id};
+    state.messages = [original, {...original, id:"followup", body:"Follow-up",
+      replyTo:{messageId:original.id, authorId:original.authorId, body:original.body}}];
+    qa.render();
+  });
+  const original = page.locator('.message[data-id="original"]');
+  await original.hover();
+  await original.locator(".action-delete").click();
+  await page.getByRole("dialog").getByRole("button", {name:"Удалить", exact:true}).click();
+  const reply = page.locator('.message[data-id="followup"]');
+  await expect(reply.locator(".reply-snippet")).toHaveText(/Исходное сообщение удалено/);
+  await expect(reply.locator("[data-jump-id]")).toHaveCount(0);
+});
+
+test("a stale quote becomes unavailable when its original returns 404", async ({page}) => {
+  await page.route("**/messages?*around=missing", route => route.fulfill({
+    status:404, json:{error:{code:"resource_not_found_or_not_visible",message:"message not found"}},
+  }));
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__, state = qa.state();
+    state.messages = [{...state.messages[0], id:"reply", kind:"user", body:"Follow-up",
+      replyTo:{messageId:"missing", authorId:state.me.id, body:"Previously visible"}}];
+    qa.render();
+  });
+  const snippet = page.locator('.message[data-id="reply"] .reply-snippet');
+  await snippet.click();
+  await expect(snippet).toHaveText(/Сообщение удалено или недоступно/);
+  await expect(snippet).not.toHaveAttribute("data-jump-id");
+});
+
 test.beforeEach(async ({ page }) => {
   await page.route("**/api/**", route => route.fulfill({ json: { items: [] } }));
   await page.routeWebSocket("**/ws*", () => {});

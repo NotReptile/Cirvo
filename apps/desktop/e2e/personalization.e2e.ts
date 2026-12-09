@@ -16,6 +16,7 @@ test("profile presets, effects and a saved app palette work at narrow and wide s
   await page.locator('[data-style-preset="north"]').click();
   await expect(page.locator('input[name="ps-decoration"][value="frost"]')).toBeChecked();
   await expect(page.locator(".settings-profile-head .profile-effect-aurora")).toHaveCount(1);
+  await page.locator('[data-open-catalog="effect"]').click();
   await page.locator('label:has(input[name="ps-effect"][value="rain"])').click();
   await expect(page.locator(".settings-profile-head .profile-effect-rain")).toHaveCount(1);
   for (const width of [800, 1440]) {
@@ -23,12 +24,43 @@ test("profile presets, effects and a saved app palette work at narrow and wide s
     expect(await page.locator(".settings-content-body").evaluate(e => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
   }
   await page.locator('[data-settings-tab="appearance"]').click();
+  await page.locator('#ap-theme-catalog').click();
   await page.locator(".theme-forest").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "forest");
+  await page.locator('#ap-theme-catalog').click();
   await page.locator("#ap-motion").check();
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "forest");
   await expect(page.locator("html")).toHaveAttribute("data-reduce-motion", "");
+});
+
+test("notification sound and ringtone keep separate local files after restart", async ({ page }) => {
+  const settings = async () => page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().modal = "settings"; qa.state().settings.tab = "notifications"; qa.render();
+  });
+  const wav = Buffer.alloc(44 + 1600);
+  wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(1600, 40);
+  await settings();
+  for (const [slot, id] of [["notification","sound"],["ring","ring"]]) {
+    await page.locator(`[data-audio-file="${slot}"]`).setInputFiles({name: slot+".wav", mimeType:"audio/wav", buffer:wav});
+    await expect(page.locator(`#notif-${id}-kind`)).toHaveValue("custom");
+  }
+  await page.reload();
+  await page.evaluate(() => (window as any).__CIRVO_QA__.seed(10));
+  await settings();
+  for (const [slot,id] of [["notification","sound"],["ring","ring"]]) {
+    await expect(page.locator(`#notif-${id}-kind option:checked`)).toHaveText(slot+".wav");
+    const duration = await page.evaluate(async slot => {
+      const path = "/src/app/customAlertAudio.ts";
+      const ctx = new AudioContext();
+      try { return (await (await import(path)).alertBuffer(slot,ctx)).duration; } finally { await ctx.close(); }
+    }, slot);
+    expect(duration).toBeCloseTo(0.1);
+  }
 });
 
 test("Prism keeps send at the right edge and restores a local background", async ({ page }) => {
@@ -52,7 +84,9 @@ test("Prism keeps send at the right edge and restores a local background", async
     qa.state().modal = "settings"; qa.state().settings.tab = "appearance"; qa.render();
   });
   const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/rLkAAAAASUVORK5CYII=", "base64");
+  await page.locator("#ap-theme-catalog").click();
   await page.locator(".theme-prism").click();
+  await page.locator("#ap-theme-catalog").click();
   await page.locator("#ap-opacity").fill("25");
   await page.locator("#ap-blur").fill("0");
   await page.locator("#ap-wallpaper").setInputFiles({ name: "background.png", mimeType: "image/png", buffer: pixel });
@@ -74,26 +108,26 @@ test("Prism keeps send at the right edge and restores a local background", async
   await expect(page.locator("#cirvo-wallpaper img")).toHaveCount(1);
 });
 
-test("notification inbox marks visible rows on screen, keeps unseen rows unread and stays open", async ({ page }) => {
-  const reads = new Set<string>();
-  await page.route("**/notifications/*/read", r => { reads.add(new URL(r.request().url()).pathname.split("/").at(-2)!); return r.fulfill({ status: 204 }); });
+test("personal alerts and workspace mentions have independent badges", async ({ page }) => {
   await page.evaluate(() => {
     const qa = (window as any).__CIRVO_QA__, s = qa.state();
-    s.notifications = Array.from({ length: 28 }, (_, i) => ({ id: "n"+i, kind: "mention", createdAt: new Date().toISOString(), payload: { actorId: "qa-user-1", snippet: "Вопрос "+i } }));
-    s.notificationsUnread = 28;
-    s.modal = "notifications"; qa.render();
+    const base = {createdAt:new Date().toISOString(), payload:{actorId:"qa-user-1"}};
+    s.notifications = [{...base,id:"request",kind:"friend_request"},
+      {...base,id:"ping",kind:"mention",payload:{workspaceId:"qa-ws",channelId:"other"}}];
+    qa.render();
   });
-  await expect.poll(() => reads.has("n0")).toBe(true);
-  expect(reads.has("n27")).toBe(false);
-  await page.locator('[data-notif-id="n0"] .notif-title').click();
-  await expect(page.locator(".notif-list")).toBeVisible();
-  await page.locator('[data-notif-id="n27"]').scrollIntoViewIfNeeded();
-  await expect.poll(() => reads.has("n27")).toBe(true);
+  const personal = page.locator("#ws-rail-dm");
+  await expect(personal.locator(".ws-rail-badge")).toHaveText("1");
+  await personal.click();
+  await page.locator('[data-personal-event="request"]').click();
+  await expect(page.locator('[data-friends-tab="pending"]')).toHaveClass(/active/);
+  await expect(personal.locator(".ws-rail-badge")).toHaveCount(0);
+  await expect(page.locator('[data-ws="qa-ws"] .ws-rail-badge')).toHaveText("1");
 });
 
 test("channel player uses shared commands and retains the local search during state refresh", async ({ page }, testInfo) => {
   await page.route("**/api/v1/music/config", r => r.fulfill({ json: { enabled: true } }));
-  const track = { id: "fixture", title: "Тестовая запись — Четвёртая часть", source: "local", provider: "RUTUBE", sourcePage: "https://rutube.ru/video/00000000000000000000000000000000/" };
+  const track = { id: "fixture", durationMs: 120000, title: "Тестовая запись — Четвёртая часть", source: "local", provider: "RUTUBE", sourcePage: "https://rutube.ru/video/00000000000000000000000000000000/" };
   const onlineTrack = { id: "remote-fixture", title: "Тестовая запись · live", source: "remote" };
   const added: string[] = [];
   const queueNames = ["Маяк", "Тихая вода", "До рассвета", "Пятый причал", "Полярный круг"];
@@ -281,6 +315,9 @@ test("channel player uses shared commands and retains the local search during st
   await page.locator(".music-seek input").fill("0:24");
   await page.locator(".music-seek button").click();
   await expect.poll(() => seek).toBe(24000);
+  const timeline = player.locator(".music-timeline");
+  await expect(timeline).toHaveValue("24000");
+  await expect.poll(() => timeline.evaluate(el => el.style.getPropertyValue("--val"))).toContain("20%");
   await page.locator("[data-action=resume]").click();
   await expect(page.locator("[data-action=pause]")).toBeVisible();
   await page.locator("[data-action=clear]").click();
@@ -293,4 +330,25 @@ test("channel player uses shared commands and retains the local search during st
   await expect(page.locator(".channel-header").getByRole("button", { name: "Музыка" })).toBeVisible();
   await music.click();
   await expect(page.locator(".music-dialog")).toBeVisible();
+  // Bot was disconnected: simulate the next fresh playback in the same open window.
+  paused = true; queued = true; seek = 0;
+  await expect(timeline).toBeVisible();
+  await expect(timeline).toHaveValue("0");
+  await expect.poll(() => timeline.evaluate(el => el.style.getPropertyValue("--val"))).toBe("calc(0% + 8px)");
+  seek = 60000;
+  await expect(timeline).toHaveValue("60000");
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().voiceSnapshot = null; qa.render();
+  });
+  await expect(player).toHaveCount(0);
+  seek = 0;
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().voiceSnapshot = {state:"active",channelId:"qa-voice",selfSessionId:"qa-self",participants:[],muted:false,cameraOn:false,screenSharing:false};
+    qa.render();
+  });
+  await music.click();
+  await expect(timeline).toHaveValue("0");
+  await expect.poll(() => timeline.evaluate(el => el.style.getPropertyValue("--val"))).toBe("calc(0% + 8px)");
 });

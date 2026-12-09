@@ -4,8 +4,10 @@ import { gifStaticCache, mediaBlobCache } from "../mediaCache";
 import { uiContext } from "../state";
 import { openImageLightbox } from "./messageView";
 import { extractFirstFrame, insertWsRailImg } from "./session";
+import { hydrateChannelEmojis } from "./channelEmojis";
 
 export function hydrateMedia(fragment: ParentNode): void {
+  hydrateChannelEmojis(fragment);
   fragment.querySelectorAll<HTMLDivElement>(".attach-image").forEach((slot) => {
     const url = slot.dataset.mediaUrl;
     if (!url) return;
@@ -190,15 +192,15 @@ export function hydrateMedia(fragment: ParentNode): void {
       if (!mediaId) return;
       if (slot.dataset.bannerLoaded === mediaId) return;
       const url = `/api/v1/media/${mediaId}`;
-      const apply = (blobUrl: string) => {
-        slot.style.backgroundImage = `url("${blobUrl}")`;
-        slot.style.backgroundSize = "cover";
-        slot.style.backgroundPosition = "center";
-        slot.dataset.bannerLoaded = mediaId;
+      const apply = (target: HTMLElement, blobUrl: string) => {
+        target.style.backgroundImage = `url("${blobUrl}")`;
+        target.style.backgroundSize = "cover";
+        target.style.backgroundPosition = "center";
+        target.dataset.bannerLoaded = mediaId;
       };
       const cached = mediaBlobCache.get(url);
       if (cached) {
-        apply(cached);
+        apply(slot, cached);
         return;
       }
       void (async () => {
@@ -212,11 +214,7 @@ export function hydrateMedia(fragment: ParentNode): void {
             )
             .forEach((s) => {
               if (s.dataset.bannerLoaded === mediaId) return;
-              apply.call(null, blobUrl);
-              s.style.backgroundImage = `url("${blobUrl}")`;
-              s.style.backgroundSize = "cover";
-              s.style.backgroundPosition = "center";
-              s.dataset.bannerLoaded = mediaId;
+              apply(s, blobUrl);
             });
         } catch {
           /* fallback на bannerColor / default gradient */

@@ -23,7 +23,7 @@ let revision = 0;
 const updates = new Map<string, { revision: number; patch: AppearancePatch; timestamp: number }>();
 
 export function normalizeMessageCard(value: unknown): MessageCardPreset {
-  return value === "outline" || value === "glass" ? value : "";
+  return value === "outline" || value === "glass" || value === "ribbon" || value === "paper" ? value : "";
 }
 
 export function profileAppearanceRevision(): number {

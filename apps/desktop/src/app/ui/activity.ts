@@ -5,7 +5,6 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type {
   AuditEntry,
-  NotificationItem,
   SearchHit,
   SettingsSearchEntry,
   SettingsTab,
@@ -16,65 +15,6 @@ import { formatTime, formatTimeSmart } from "../util/format";
 import { escapeHtml } from "../util/html";
 import { describeAuditEntry, describePeer } from "./callView";
 import { setTransientStatus } from "./helpers";
-import { notificationBody, notificationTitle } from "./loaders";
-
-export function renderNotificationsModal(): string {
-  const items = uiContext.state.notifications;
-  const body = (() => {
-    if (uiContext.state.notificationsLoading)
-      return `<div class="search-empty">${t("common.loading")}</div>`;
-    if (items.length === 0)
-      return `<div class="search-empty">${t("notifmodal.empty")}</div>`;
-    return `<ul class="notif-list">
-      ${items.map(renderNotificationItem).join("")}
-    </ul>`;
-  })();
-  return `
-    <div class="modal-backdrop" data-modal-close>
-      <div class="modal modal-wide activity-modal notifications-modal" role="dialog" aria-labelledby="notifications-title">
-        <div class="modal-header">
-          <h3 id="notifications-title">${icon("bell")} ${t("modal.notifications")}</h3>
-          <div class="modal-header-actions">
-            ${
-              uiContext.state.notificationsUnread > 0
-                ? `<button id="notif-mark-all" class="ghost">${t("notifmodal.markall")}</button>`
-                : ""
-            }
-            <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">${icon("x")}</button>
-          </div>
-        </div>
-        <div class="modal-body">${body}</div>
-      </div>
-    </div>
-  `;
-}
-
-export function renderNotificationItem(n: NotificationItem): string {
-  const unread = !n.readAt;
-  const title = notificationTitle(n);
-  const body = notificationBody(n);
-  const kindIcon =
-    n.kind === "call_incoming"
-      ? icon("phone-incoming", {size:16})
-      : n.kind === "reply"
-        ? icon("reply", {size:16})
-        : n.kind === "mention_everyone"
-          ? icon("bell", {size:16})
-          : n.kind === "friend_request" || n.kind === "friend_accept"
-            ? icon("users", {size:16})
-            : "@";
-  return `
-    <li class="notif-item ${unread ? "unread" : ""}" data-notif-id="${escapeHtml(n.id)}">
-      <span class="notif-kind">${kindIcon}</span>
-      <div class="notif-body">
-        <div class="notif-title">${escapeHtml(title)}</div>
-        ${body ? `<div class="notif-snippet">${escapeHtml(body)}</div>` : ""}
-        <div class="notif-time" data-tooltip="${escapeHtml(formatTime(n.createdAt))}">${escapeHtml(formatTimeSmart(n.createdAt))}</div>
-      </div>
-      <button class="ghost notif-open" type="button" data-open-notif="${escapeHtml(n.id)}" aria-label="Перейти: ${escapeHtml(title)}">Перейти</button>
-    </li>
-  `;
-}
 
 export function renderSearchModal(): string {
   const ws = uiContext.state.workspaces.find(
@@ -165,7 +105,7 @@ export function renderAuditModal(): string {
                       .map((e) => {
                         const d = describeAuditEntry(e);
                         const verbHtml = d.raw
-                          ? `<code>${escapeHtml(d.verb)}</code>`
+                          ? `<span data-tooltip="${escapeHtml(d.verb)}">выполнил действие</span>`
                           : escapeHtml(d.verb);
                         return `
                           <li class="audit-item${d.raw ? " audit-raw" : ""}">
@@ -207,10 +147,11 @@ export function renderAuditFilter(): string {
       uiContext.state.auditEntries.map((e) => e.targetType).filter(Boolean),
     ),
   ).sort();
+  const typeNames: Record<string,string> = {user:"Участники", workspace:"Сервер", channel:"Каналы", channel_member:"Участники канала", message:"Сообщения", role:"Роли", category:"Категории", invite:"Приглашения",server_settings:"Настройки сервера"};
   const targetOpts = targetTypes
     .map(
       (t) =>
-        `<option value="${escapeHtml(t)}"${f.targetType === t ? " selected" : ""}>${escapeHtml(t)}</option>`,
+        `<option value="${escapeHtml(t)}"${f.targetType === t ? " selected" : ""}>${escapeHtml(typeNames[t] ?? "Другие объекты")}</option>`,
     )
     .join("");
   const hasAnyFilter = !!(

@@ -1,14 +1,15 @@
 import { getAppearance } from "../appearance";
 import { patchElement } from "../dom";
 import { describeError } from "../errors";
-import { getLocale, getTimeFormat } from "../i18n";
+import { getLocale, getTimeFormat, t } from "../i18n";
+import type { ApiError } from "../../network/httpClient";
 import { layoutMessages } from "../layoutMessages";
 import { uiContext } from "../state";
 import type { Message } from "../types";
 import { dayLabel } from "../util/dates";
 import { escapeHtml } from "../util/html";
 import { setTransientStatus } from "./helpers";
-import { focusHistory, mergeHistory, visibleRange } from "./history";
+import { focusHistory, markMissingOriginal, mergeHistory, visibleRange } from "./history";
 import { updateTypingLine } from "./loaders";
 import { hydrateMedia } from "./media";
 import { messageListState } from "./messageListState";
@@ -170,7 +171,7 @@ export function rememberRenderedRows(): void {
   }
 }
 
-export async function jumpToMessage(id: string): Promise<void> {
+export async function jumpToMessage(id: string, fromReply = false): Promise<void> {
   const channelId = uiContext.state.selectedChannelId;
   if (!channelId) return;
   let index = uiContext.state.messages.findIndex(
@@ -192,11 +193,16 @@ export async function jumpToMessage(id: string): Promise<void> {
         (message) => message.id === id,
       );
       if (index < 0) {
-        setTransientStatus("Сообщение удалено или недоступно");
+        if (fromReply) { markMissingOriginal(id, "unavailable"); updateMessageList(); }
+        else setTransientStatus(t("msg.unavailable"));
         return;
       }
     } catch (error) {
-      setTransientStatus(describeError(error));
+      if (uiContext.state.selectedChannelId !== channelId) return;
+      if ((error as ApiError | null)?.status === 404) {
+        if (fromReply) { markMissingOriginal(id, "unavailable"); updateMessageList(); }
+        else setTransientStatus(t("msg.unavailable"));
+      } else setTransientStatus(describeError(error));
       return;
     }
   }

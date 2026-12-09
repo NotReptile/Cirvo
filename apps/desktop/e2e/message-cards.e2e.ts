@@ -112,6 +112,7 @@ test("the author's preset updates older messages and preserves edit, grouping an
   await expect(last).toHaveClass(/message-grouped/);
   await expect(last.locator(".message-card")).toHaveCount(0);
   await page.locator("#open-profile").click();
+  await page.locator('[data-open-catalog="message-card"]').click();
   await page.locator('label:has(input[name="ps-message-card"][value="glass"])').click();
   await expect(page.locator(".profile-message-card-preview .message-card-glass")).toBeVisible();
   await page.locator("#ps-style-save").click();

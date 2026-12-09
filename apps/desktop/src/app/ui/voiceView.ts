@@ -29,10 +29,9 @@ import {
 } from "./voiceLayout";
 import { attachVoiceOverlays, closeVoicePip, getStageVideoStream, isStageScreenActive } from "./voiceStageMedia";
 
-// Селект качества демонстрации экрана (рядом с кнопкой «Поделиться
-// экраном»). Применяется при следующем toggleScreenShare; если уже
-// шарим — applyScreenShareQuality переприменяет cap на лету.
+// В голосовом канале пресет можно менять во время демонстрации.
 export function renderScreenQualitySelect(): string {
+  if (uiContext.state.callSnapshot?.screenSharing) return "";
   const cur = uiContext.state.screenShareQuality;
   const opts = (
     Object.keys(uiContext.SCREEN_SHARE_PRESETS) as ScreenShareQualityKey[]
@@ -45,12 +44,12 @@ export function renderScreenQualitySelect(): string {
   return `<select class="screen-quality-select ghost" aria-label="${t("voice.quality")}">${opts}</select>`;
 }
 
-export function renderActiveVoiceAudioControls(): string {
+export function renderActiveVoiceAudioControls(includeIdle = false): string {
   const voice = uiContext.state.voiceSnapshot;
-  if (!voice?.channelId) return "";
-  const busy = voice.state === "joining" || voice.state === "leaving";
+  if (!voice?.channelId && !includeIdle) return "";
+  const busy = voice?.state === "joining" || voice?.state === "leaving";
   const deafened = isDeafened();
-  const muted = voice.muted || deafened;
+  const muted = (voice?.muted ?? uiContext.voiceMgr.getSnapshot()?.muted ?? false) || deafened;
   return `
     ${callIconButton("voice-mute", muted ? "mic-off" : "mic", muted ? t("voice.unmute") : t("voice.mute"), muted ? "danger" : "", busy || deafened, muted)}
     ${callIconButton("voice-deafen", deafened ? "headphones-off" : "headphones", deafened ? t("voice.undeafen") : t("voice.deafen"), deafened ? "danger" : "", busy, deafened)}
@@ -293,6 +292,16 @@ export function attachVoiceVideoStreams(): void {
     const sid = el.dataset.voiceScreenVideo ?? el.dataset.voicePeer ?? self;
     const stream = sid ? getStageVideoStream(sid, el.dataset.voiceScreenVideo !== undefined ? "screen" : "camera") : null;
     if (el.srcObject !== stream) el.srcObject = stream;
+    if (el.dataset.voiceScreenVideo && sid && sid !== self && stream) {
+      const updatePlayout = () => {
+        const track = stream.getVideoTracks()[0];
+        if (track && el.srcObject === stream) uiContext.voiceMgr.updateRemoteScreenPlayout(sid, track, el.videoHeight);
+      };
+      el.onresize = updatePlayout;
+      updatePlayout();
+    } else {
+      el.onresize = null;
+    }
     const tile = el.closest(".voice-tile");
     const hasVideo = !!stream?.getVideoTracks().some(track => track.readyState === "live");
     tile?.classList.toggle("has-video", hasVideo);

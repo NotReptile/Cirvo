@@ -7,6 +7,14 @@ This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) and must match the release tag.
 
+## [0.6.0]
+
+- Share a monitor from the Cirvo picker on Windows. Desktop Duplication supplies frames to the existing WebRTC connection. The SFU now requests screen keyframes when viewers join or need recovery.
+- Channel visibility can be limited to selected roles and people. Server role management enforces role hierarchy and has its own permission.
+- Added server emoji, profile customization, notification sounds and improvements to the floating player and voice controls.
+
+Server operators upgrading from 0.5.0 should apply migrations through `000060` and rebuild the services using the [deployment guide](docs/runbooks/single-node.md).
+
 ## [0.5.0]
 
 - The floating voice-channel player has one search for local and online tracks, a scrollable queue with cover art, individual removal, and a Play now action. The optional online cache reuses audio and album artwork on the server.
@@ -242,6 +250,14 @@ for Windows. Single-node deployment runs in Docker with Caddy and coturn.
 [SemVer](https://semver.org/lang/ru/). Версия приложения хранится в трёх файлах
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) и должна совпадать с тегом релиза.
+
+## [0.6.0]
+
+- На Windows можно выбрать монитор в Cirvo. Кадры Desktop Duplication передаются через действующее соединение WebRTC. Голосовой сервер запрашивает опорный кадр экрана при подключении зрителя и при восстановлении изображения.
+- Видимость канала можно ограничить выбранными ролями и участниками. Управление ролями получило отдельное право с проверкой иерархии на сервере.
+- Добавлены эмодзи сервера, настройки оформления профиля и звуков уведомлений. Обновлены плавающий плеер и элементы управления голосом.
+
+При обновлении с 0.5.0 примените миграции по `000060` включительно и пересоберите службы по [инструкции](docs/runbooks/single-node.md).
 
 ## [0.5.0]
 

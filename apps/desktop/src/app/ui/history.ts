@@ -6,6 +6,7 @@ import { setTransientStatus } from "./helpers";
 import { updateMessageList } from "./messageList";
 
 const gaps = new Set<string>();
+const missingOriginals = new Map<string, "deleted" | "unavailable">();
 let loadingGap: number | null = null;
 let generation = 0;
 type HistoryChange = { id: string; update: ((message: Message) => Message) | null };
@@ -15,6 +16,7 @@ const edge = (a: Message, b: Message) => `${a.id}|${b.id}`;
 
 export function beginInitialHistory(channelId: string): InitialHistory {
   gaps.clear();
+  missingOriginals.clear();
   loadingGap = null;
   generation++;
   initialHistory = { channelId, changes: [] };
@@ -45,7 +47,7 @@ export function finishInitialHistory(request: InitialHistory, page: Message[]): 
     if (!update) byId.delete(id);
     else if (message) byId.set(id, update(message));
   }
-  uiContext.state.messages = [...byId.values()].sort(compareMessages);
+  uiContext.state.messages = [...byId.values()].map(refreshReply).sort(compareMessages);
   return true;
 }
 
@@ -57,8 +59,22 @@ export function updateHistoryMessage(id: string, update: (message: Message) => M
   rememberHistoryChange({ id, update });
   uiContext.state.messages = uiContext.state.messages.map(message => message.id === id ? update(message) : message);
 }
+function refreshReply(message: Message): Message {
+  const reply = message.replyTo;
+  const missing = reply && missingOriginals.get(reply.messageId);
+  if (!reply || !missing || reply.deleted || reply.unavailable && missing === "unavailable") return message;
+  return { ...message, replyTo: { ...reply, body: "", deleted: missing === "deleted", unavailable: missing === "unavailable" } };
+}
+
+export function markMissingOriginal(id: string, reason: "deleted" | "unavailable"): void {
+  if (missingOriginals.get(id) !== "deleted") missingOriginals.set(id, reason);
+  uiContext.state.messages = uiContext.state.messages.map(refreshReply);
+  if (uiContext.state.replyingTo?.messageId === id) uiContext.state.replyingTo = null;
+}
+
 export function removeHistoryMessage(id: string): void {
   rememberHistoryChange({ id, update: null });
+  markMissingOriginal(id, "deleted");
   const messages = uiContext.state.messages;
   const index = messages.findIndex((message) => message.id === id);
   if (index < 0) return;
@@ -84,7 +100,7 @@ export function mergeHistory(page: Message[]): void {
   const known = new Set<string>();
   for (let i = 0; i + 1 < previous.length; i++)
     if (!hasHistoryGap(i)) known.add(edge(previous[i], previous[i + 1]));
-  const ordered = page.slice().sort(compareMessages);
+  const ordered = page.filter(m => !missingOriginals.has(m.id)).map(refreshReply).sort(compareMessages);
   for (let i = 0; i + 1 < ordered.length; i++)
     known.add(edge(ordered[i], ordered[i + 1]));
   const byId = new Map(previous.map((message) => [message.id, message]));

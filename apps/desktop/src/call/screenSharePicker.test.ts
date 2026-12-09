@@ -1,9 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { acquireScreenShareStream, isScreenShareCancelled, watchScreenAudio } from "./screenSharePicker";
+import { acquireScreenShareStream, isScreenShareCancelled, updateScreenCaptureQuality, watchScreenAudio } from "./screenSharePicker";
 import { isAvailable, listSources } from "./tauriScreenCapture";
 import { startScreenAudio } from "./screenAudio";
 
-vi.mock("./tauriScreenCapture", () => ({ isAvailable: vi.fn(), listSources: vi.fn() }));
+vi.mock("./tauriScreenCapture", () => ({ isAvailable: vi.fn(), listSources: vi.fn(), updateNativeCapture: vi.fn() }));
 vi.mock("./screenAudio", () => ({ isAudioAvailable: async () => true, startScreenAudio: vi.fn() }));
 const options = { capture: "native", codec: "auto", mode: "auto" } as const;
 const hardwareTrack = { stop: vi.fn() } as unknown as MediaStreamTrack;
@@ -26,6 +26,15 @@ beforeEach(() => {
   vi.mocked(startScreenAudio).mockResolvedValue(isolatedTrack);
 });
 afterEach(() => vi.unstubAllGlobals());
+
+it("raises the existing system capture limits and preserves the other constraints", async () => {
+  const applyConstraints = vi.fn();
+  const track = { applyConstraints, getConstraints: () => ({ cursor: "always", frameRate: { max: 30 } }) };
+  await updateScreenCaptureQuality(track as unknown as MediaStreamTrack, { width: 2560, height: 1440, frameRate: 60 });
+  expect(applyConstraints).toHaveBeenCalledWith({
+    cursor: "always", width: { ideal: 2560, max: 2560 }, height: { ideal: 1440, max: 1440 }, frameRate: { ideal: 60, max: 60 }
+  });
+});
 
 it("reports a stopped screen audio track once, including a stop during startup", () => {
   const live = Object.assign(new EventTarget(), { readyState: "live" }) as MediaStreamTrack;
@@ -75,11 +84,12 @@ it("does not reopen the desktop picker after a fast cancellation", async () => {
 });
 
 
-it("tries the Cirvo picker for a desktop 1440p60 share and falls back when no source is available", async () => {
+it("keeps a desktop share in Cirvo when no source is available", async () => {
   vi.mocked(listSources).mockResolvedValue([]);
-  const stream = media("monitor");
-  const result = await acquireScreenShareStream({width: 2560, height: 1440, frameRate: 60});
+  const systemPicker = vi.fn();
+  vi.stubGlobal("navigator", { mediaDevices: { getDisplayMedia: systemPicker } });
+  await expect(acquireScreenShareStream({width: 2560, height: 1440, frameRate: 60}))
+    .rejects.toMatchObject({ name: "NotFoundError" });
   expect(listSources).toHaveBeenCalledOnce();
-  expect(result.stream).toBe(stream);
-  expect(stream.getAudioTracks()).toEqual([isolatedTrack]);
+  expect(systemPicker).not.toHaveBeenCalled();
 });

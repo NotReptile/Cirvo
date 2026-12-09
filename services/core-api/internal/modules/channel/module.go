@@ -53,6 +53,8 @@ func (m *Module) RegisterRoutes(router routing.Router) {
 	router.Protected("GET /api/v1/channels/{channelId}/members", m.handleListMembers)
 	router.Protected("POST /api/v1/channels/{channelId}/members", m.handleAddMember)
 	router.Protected("DELETE /api/v1/channels/{channelId}/members/{userId}", m.handleRemoveMember)
+	router.Protected("GET /api/v1/channels/{channelId}/audience", m.channelAudience)
+	router.Protected("PUT /api/v1/channels/{channelId}/audience", m.channelAudience)
 	router.Protected("GET /api/v1/channels/{channelId}/permissions", m.handleGetPermissions)
 	router.Protected("PUT /api/v1/channels/{channelId}/permissions", m.handleUpdatePermissions)
 	// Wave 5: точечные права конкретных участников в канале.
@@ -301,8 +303,8 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 	channelID := uuid.New()
 	now := time.Now().UTC()
 	_, err = tx.Exec(r.Context(),
-		`insert into channels (id, workspace_id, kind, name, topic, is_private, position, created_at, updated_at, category_id)
-		 values ($1, $2, $3, $4, nullif($5, ''), $6, 0, $7, $7, $8)`,
+		`insert into channels (id, workspace_id, kind, name, topic, is_private, audience_configured, position, created_at, updated_at, category_id)
+		 values ($1, $2, $3, $4, nullif($5, ''), $6, $6, 0, $7, $7, $8)`,
 		channelID, workspaceID, req.Kind, req.Name, req.Topic, req.IsPrivate, now, createCategoryID,
 	)
 	if err != nil {

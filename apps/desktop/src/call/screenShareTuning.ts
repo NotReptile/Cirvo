@@ -14,19 +14,18 @@ export interface ScreenShareQualityLike {
 // Для выбора режима/кодека/способа захвата достаточно FPS и высоты.
 type PresetShape = Pick<ScreenShareQualityLike, "frameRate" | "height">;
 
-// Что важнее при нехватке канала/CPU: плавность (держим FPS, снижаем
-// разрешение) или чёткость (держим разрешение, роняем FPS).
+// Режим подсказывает кодировщику, что важнее для содержимого кадра:
+// движение или мелкие детали. Целевое разрешение задаётся пресетом.
 export type ScreenShareMode = "auto" | "smooth" | "sharp";
 export type ResolvedScreenShareMode = "smooth" | "balanced" | "sharp";
 
-// Кодек отправки. `auto` — H.264 для тяжёлых пресетов (аппаратное
-// кодирование есть почти везде, программный VP8 на 1440p60 не успевает),
-// для лёгких остаётся порядок браузера.
+// Явный выбор сохраняется при любом пресете. В автоматическом режиме
+// для QHD60 предпочтителен VP9, остальные пресеты сохраняют свой порядок.
 export type ScreenShareCodec = "auto" | "h264" | "vp9" | "vp8";
 export type ResolvedScreenShareCodec = "default" | "h264" | "vp9" | "vp8";
 
-// auto prefers the desktop picker, native uses the system picker, compat requires the desktop path.
-export type ScreenCaptureMethod = "auto" | "native" | "compat";
+// Older profiles used "compat" for the Cirvo picker. It is now the default.
+export type ScreenCaptureMethod = "auto" | "native";
 
 export interface ScreenShareOptions {
   mode: ScreenShareMode;
@@ -48,7 +47,7 @@ export function sanitizeScreenShareOptions(
   return {
     mode: pick(raw?.mode, ["auto", "smooth", "sharp"] as const, "auto"),
     codec: pick(raw?.codec, ["auto", "h264", "vp9", "vp8"] as const, "auto"),
-    capture: pick(raw?.capture, ["auto", "native", "compat"] as const, "auto"),
+    capture: pick(raw?.capture, ["auto", "native"] as const, "auto"),
   };
 }
 
@@ -58,6 +57,7 @@ export function resolveMode(
 ): ResolvedScreenShareMode {
   if (mode === "smooth") return "smooth";
   if (mode === "sharp") return "sharp";
+  if (quality.height >= 1440) return "sharp";
   return quality.frameRate >= 60 ? "smooth" : "balanced";
 }
 
@@ -70,14 +70,6 @@ export function contentHintFor(mode: ResolvedScreenShareMode): "motion" | "detai
   return "";
 }
 
-export function degradationPreferenceFor(
-  mode: ResolvedScreenShareMode,
-): "maintain-framerate" | "maintain-resolution" | "balanced" {
-  if (mode === "smooth") return "maintain-framerate";
-  if (mode === "sharp") return "maintain-resolution";
-  return "balanced";
-}
-
 export function isHeavyPreset(quality: PresetShape): boolean {
   return quality.frameRate >= 60 || quality.height > 1080;
 }
@@ -86,8 +78,9 @@ export function resolveCodec(
   codec: ScreenShareCodec,
   quality: PresetShape,
 ): ResolvedScreenShareCodec {
-  if (codec === "auto") return isHeavyPreset(quality) ? "h264" : "default";
-  return codec;
+  if (codec !== "auto") return codec;
+  if (quality.height === 1440 && quality.frameRate === 60) return "vp9";
+  return isHeavyPreset(quality) ? "h264" : "default";
 }
 
 // Во сколько раз нужно уменьшить захваченную картинку, чтобы она влезла в
@@ -117,7 +110,6 @@ type EncodingExt = RTCRtpEncodingParameters & {
 export function buildSendParameters(
   params: RTCRtpSendParameters,
   quality: ScreenShareQualityLike,
-  mode: ResolvedScreenShareMode,
   source?: { width?: number; height?: number } | null,
 ): RTCRtpSendParameters {
   if (!params.encodings || params.encodings.length === 0) {
@@ -130,37 +122,55 @@ export function buildSendParameters(
   enc.networkPriority = "high";
   enc.priority = "high";
   (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
-    degradationPreferenceFor(mode);
+    "maintain-resolution";
   return params;
 }
 
 // Применяет параметры к sender. До первого согласования setParameters
 // бывает недоступен, поэтому при ошибке повторяем несколько раз. Если
 // какое-то поле рантайм не принимает, пробуем только базовые (битрейт и FPS).
+const latestTuning = new WeakMap<RTCRtpSender, symbol>();
+
+// QHD screen packets can arrive in bursts. Let the receiver absorb a short
+// burst while keeping its normal playout policy at other resolutions.
+export function tuneScreenReceiver(receiver: RTCRtpReceiver, height: number): void {
+  if (!height || !("jitterBufferTarget" in receiver)) return;
+  const target = height === 1440 ? 100 : null;
+  if (receiver.jitterBufferTarget === target) return;
+  try { receiver.jitterBufferTarget = target; } catch { /* Optional runtime hint. */ }
+}
+
 export async function applySenderTuning(
   sender: RTCRtpSender,
   quality: ScreenShareQualityLike,
   mode: ResolvedScreenShareMode,
   retryDelaysMs: number[] = [250, 1000, 3000],
 ): Promise<void> {
+  const request = Symbol();
+  latestTuning.set(sender, request);
   const settings = sender.track?.getSettings?.();
+  if (sender.track) applyContentHint(sender.track, mode);
   const source = settings ? { width: settings.width, height: settings.height } : null;
   const attempt = async (full: boolean): Promise<void> => {
     const params = sender.getParameters();
     if (full) {
-      buildSendParameters(params, quality, mode, source);
+      buildSendParameters(params, quality, source);
     } else {
       if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
       params.encodings[0].maxBitrate = quality.maxBitrate;
       params.encodings[0].maxFramerate = quality.frameRate;
+      params.encodings[0].scaleResolutionDownBy = scaleDownFor(quality, source);
+      params.degradationPreference = "maintain-resolution";
     }
     await sender.setParameters(params);
   };
   const tryOnce = async (): Promise<boolean> => {
+    if (latestTuning.get(sender) !== request) return true;
     try {
       await attempt(true);
       return true;
     } catch {
+      if (latestTuning.get(sender) !== request) return true;
       try {
         await attempt(false);
         return true;
