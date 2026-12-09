@@ -37,6 +37,7 @@ test.beforeEach(async ({ page }) => {
       getLocalVideoStream: () => null,
       getRemoteVideoStream: () => remote,
       getRemoteAudioTracks: () => ({ voice: remote.getAudioTracks()[0] ?? null, screen: null }),
+      updateRemoteScreenPlayout: () => {},
       toggleMute: () => update({ muted: !s.voiceSnapshot.muted }),
       setMute: (muted: boolean) => { if (s.voiceSnapshot) update({ muted }); },
       setDeafened: () => {},
