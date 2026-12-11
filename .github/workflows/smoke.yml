@@ -152,6 +152,7 @@ jobs:
         run: |
           go test -tags=smoke -count=1 -v ./libs/shared-go/wsticket/
           go test -tags=smoke -count=1 -v ./libs/shared-go/channelacl/
+          go test -tags=smoke -count=1 -v ./libs/shared-go/retention/
           go test -tags=smoke -count=1 -v ./services/realtime/internal/eventjournal/
           go test -tags=smoke -count=1 -v ./services/core-api/smoketests/
           go test -tags=smoke -count=1 -v ./services/core-api/internal/modules/voice/

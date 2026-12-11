@@ -8,9 +8,8 @@
 //
 //  1. Сообщения старше message_retention_days (если > 0). Cascade удаляет
 //     message_attachments, reactions, mentions, read_receipts и т.п.
-//  2. Orphan media_objects — те, что не привязаны ни к одному
-//     message_attachment'у и созданы дольше getOrphanGrace назад. Параллельно
-//     решает техдолг про auto-cleanup orphaned media.
+//  2. Неиспользуемые медиа старше orphanGrace. Аватары, баннеры,
+//     значки серверов и эмодзи защищены также при превышении квоты.
 //  3. Storage quota: если storage_quota_bytes > 0 и текущий sum(size_bytes)
 //     превышает квоту — удаляет самые старые media_objects (с cascade на
 //     attachment'ы) пока не уложимся. Сами сообщения остаются без файлов.
@@ -37,6 +36,12 @@ import (
 // этот интервал. Защищает свежие аплоады (юзер только что POST'нул
 // /uploads и сейчас прикрепляет к сообщению — не убивать).
 const orphanGrace = 1 * time.Hour
+
+const disposableMedia = `not exists (select 1 from users u where u.avatar_media_id = mo.id or u.banner_media_id = mo.id)
+	and not exists (select 1 from workspaces w where w.avatar_media_id = mo.id)
+	and not exists (select 1 from channel_emojis e where e.media_id = mo.id)`
+
+const orphanMedia = disposableMedia + ` and not exists (select 1 from message_attachments a where a.media_id = mo.id)`
 
 // Settings — поля server_settings, влияющие на sweep. Передаются явно,
 // чтобы пакет не зависел от serversettings.Provider (core-api-specific).
@@ -106,8 +111,7 @@ func deleteOrphanMedia(ctx context.Context, logger *slog.Logger, db *postgres.Po
 	rows, err := db.Query(ctx, `
 		select mo.id, mo.object_key, mo.size_bytes
 		from media_objects mo
-		where not exists (select 1 from message_attachments ma where ma.media_id = mo.id)
-		  and not exists (select 1 from channel_emojis ce where ce.media_id = mo.id)
+		where `+orphanMedia+`
 		  and mo.created_at < now() - make_interval(secs => $1)
 		order by mo.created_at
 		limit 10000`,
@@ -131,11 +135,18 @@ func deleteOrphanMedia(ctx context.Context, logger *slog.Logger, db *postgres.Po
 		batch = append(batch, r)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
 
 	var count, bytes int64
 	for _, r := range batch {
-		if err := removeBlobAndRow(ctx, logger, db, store, r.id, r.objectKey); err != nil {
+		removed, err := removeBlobAndRow(ctx, logger, db, store, r.id, r.objectKey, orphanMedia)
+		if err != nil {
 			logger.Warn("retention: orphan delete failed", "media_id", r.id, "error", err)
+			continue
+		}
+		if !removed {
 			continue
 		}
 		count++
@@ -159,7 +170,8 @@ func enforceQuota(ctx context.Context, logger *slog.Logger, db *postgres.Pool, s
 
 	rows, err := db.Query(ctx, `
 		select id, object_key, size_bytes
-		from media_objects
+		from media_objects mo
+		where `+disposableMedia+`
 		order by created_at asc
 		limit 10000`)
 	if err != nil {
@@ -185,11 +197,18 @@ func enforceQuota(ctx context.Context, logger *slog.Logger, db *postgres.Pool, s
 		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, 0, err
+	}
 
 	var count, bytes int64
 	for _, r := range batch {
-		if err := removeBlobAndRow(ctx, logger, db, store, r.id, r.objectKey); err != nil {
+		removed, err := removeBlobAndRow(ctx, logger, db, store, r.id, r.objectKey, disposableMedia)
+		if err != nil {
 			logger.Warn("retention: quota delete failed", "media_id", r.id, "error", err)
+			continue
+		}
+		if !removed {
 			continue
 		}
 		count++
@@ -198,7 +217,24 @@ func enforceQuota(ctx context.Context, logger *slog.Logger, db *postgres.Pool, s
 	return count, bytes, nil
 }
 
-func removeBlobAndRow(ctx context.Context, logger *slog.Logger, db *postgres.Pool, store *objectstore.Client, mediaID uuid.UUID, objectKey string) error {
+func removeBlobAndRow(ctx context.Context, logger *slog.Logger, db *postgres.Pool, store *objectstore.Client, mediaID uuid.UUID, objectKey, predicate string) (bool, error) {
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	// Acquire the lock used by FK checks, then read references in a fresh
+	// READ COMMITTED snapshot. An upload may have been assigned since selection.
+	if _, err := tx.Exec(ctx, `select id from media_objects where id = $1 for update`, mediaID); err != nil {
+		return false, err
+	}
+	tag, err := tx.Exec(ctx, `delete from media_objects mo where mo.id = $1 and `+predicate, mediaID)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, err
+	}
 	if store != nil {
 		// best-effort: если blob уже удалён или MinIO недоступен — лог и продолжаем.
 		// Иначе ряд в media_objects остался бы вечно и блокировал квоту.
@@ -206,10 +242,7 @@ func removeBlobAndRow(ctx context.Context, logger *slog.Logger, db *postgres.Poo
 			logger.Warn("retention: minio remove failed", "object_key", objectKey, "error", err)
 		}
 	}
-	if _, err := db.Exec(ctx, `delete from media_objects where id = $1`, mediaID); err != nil {
-		return err
-	}
-	return nil
+	return true, nil
 }
 
 // LoadSettings — хелпер для воркера и admin-эндпоинта: одна выборка

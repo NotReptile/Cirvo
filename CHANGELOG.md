@@ -7,6 +7,12 @@ This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) and must match the release tag.
 
+## [0.6.1]
+
+- **Profile images.** Server cleanup could remove an avatar or profile banner that was still in use. Both routine cleanup and storage quota enforcement now preserve profile images, server icons and custom emoji.
+
+Self-hosted servers upgrading from 0.6.0 should rebuild and restart `core-api` and `worker` from this release. Images lost before the update can be restored from a backup or uploaded again.
+
 ## [0.6.0]
 
 - **Joining voice channels.** Fixed a missed join event that could leave an existing participant unable to see someone who had just connected. Cirvo now checks the member list against the server and restores the missing participant without a manual rejoin. Muting the microphone before joining also carries into the call.
@@ -253,6 +259,12 @@ for Windows. Single-node deployment runs in Docker with Caddy and coturn.
 [SemVer](https://semver.org/lang/ru/). Версия приложения хранится в трёх файлах
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) и должна совпадать с тегом релиза.
+
+## [0.6.1]
+
+- **Аватары и баннеры.** Серверная очистка могла удалить изображение, которое ещё использовалось в профиле. Плановая очистка и освобождение места при превышении квоты теперь сохраняют аватары, баннеры, значки серверов и пользовательские эмодзи.
+
+При обновлении своего сервера с 0.6.0 пересоберите и перезапустите `core-api` и `worker` из этой версии. Ранее утраченные изображения можно восстановить из резервной копии или загрузить заново.
 
 ## [0.6.0]
 
