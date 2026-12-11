@@ -265,7 +265,7 @@ func (m *Module) handleSession(w http.ResponseWriter, r *http.Request) {
 }
 
 func readMembership(ctx context.Context, tx pgx.Tx, current membership, userID, sessionID uuid.UUID) (joinResponse, error) {
-	self, err := readSelf(ctx, tx, current.channelID, userID, sessionID, current.id, current.joinedAt)
+	response, err := readSelfMembership(ctx, tx, current.channelID, userID, sessionID, current.id, current.joinedAt)
 	if err != nil {
 		return joinResponse{}, err
 	}
@@ -277,7 +277,7 @@ func readMembership(ctx context.Context, tx pgx.Tx, current membership, userID, 
 	if err != nil {
 		return joinResponse{}, err
 	}
-	response := joinResponse{ChannelID: current.channelID.String(), Self: self, Others: others}
+	response.Others = others
 	if current.owner != nil {
 		response.LeaseOwner = current.owner.String()
 	}

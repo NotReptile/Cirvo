@@ -8,6 +8,29 @@ import { assistantEnabled, assistantName } from "./assistantProfile";
 import { hasHistoryGap, loadHistoryGap, visibleRange } from "./history";
 import { loadOlderMessages } from "./loaders";
 import { updateMessageList } from "./messageList";
+import { membersByUsername } from "./indexes";
+
+const draftMention = /(^|[^\p{L}\p{N}_@])@([a-z0-9_]{3,32})(?![a-z0-9_])/gu;
+
+export function renderDraftMentions(text: string, assistant: boolean): string | null {
+  const members = membersByUsername();
+  let html = "";
+  let offset = 0;
+  for (const match of text.matchAll(draftMention)) {
+    const username = match[2];
+    const start = match.index! + match[1].length;
+    let end = match.index! + match[0].length;
+    if (assistant && username === "assistant" && text[end] === ":" && !text.slice(0, start).trim()) {
+      end++;
+    } else if (!members.has(username) && uiContext.state.me?.username !== username &&
+      (uiContext.state.dmMode || (username !== "here" && username !== "everyone"))) {
+      continue;
+    }
+    html += escapeHtml(text.slice(offset, start)) + `<span class="composer-mention">${escapeHtml(text.slice(start, end))}</span>`;
+    offset = end;
+  }
+  return offset ? html + escapeHtml(text.slice(offset)) + (text.endsWith("\n") ? "\n" : "") : null;
+}
 
 export function updateStickyDate(list: HTMLDivElement): void {
   const pill = uiContext.rootEl.querySelector<HTMLElement>("#sticky-date");
@@ -79,7 +102,7 @@ export function filterMentionMatches(query: string): MentionOption[] {
   const meId = uiContext.state.me?.id;
   const out: MentionOption[] = [];
   if (assistantEnabled() && uiContext.rootEl.querySelector("#composer-assistant") && "assistant".startsWith(q)) {
-    out.push({ username: "assistant:", displayName: assistantName });
+    out.push({ username: "assistant:", displayName: assistantName() });
   }
   for (const m of uiContext.state.members) {
     if (m.bot || m.userId === meId) continue;
@@ -93,12 +116,12 @@ export function filterMentionMatches(query: string): MentionOption[] {
     if ("everyone".startsWith(q))
       out.push({
         username: "everyone",
-        displayName: "Уведомить всех участников",
+        displayName: t("chat.ui.notifyAll"),
       });
     if ("here".startsWith(q))
       out.push({
         username: "here",
-        displayName: "Уведомить участников онлайн",
+        displayName: t("chat.ui.notifyOnline"),
       });
   }
   return out;
@@ -312,10 +335,10 @@ export function ensureSlowModeTicker(): void {
         (c) => c.id === uiContext.state.selectedChannelId,
       );
       if (rem > 0) {
-        input.placeholder = `Медленный режим: ${rem}с до следующего сообщения`;
+        input.placeholder = t("chat.ui.slowCountdown", { seconds: rem });
         if (submit) submit.disabled = true;
       } else if (ch) {
-        input.placeholder = `Сообщение в #${ch.name}`;
+        input.placeholder = t("chat.composer.message_in", { name: ch.name });
         if (submit) submit.disabled = false;
       }
     }

@@ -16,7 +16,7 @@ import { applyVoiceModerationToPeek } from "./voicePeeks";
 import { syncRemoteAudio } from "./voiceView";
 import { assignableRolesFor } from "./workspaceRoles";
 
-const profileDrafts = new Map<string, {body: string; id: string; pending?: boolean; status?: string}>();
+const profileDrafts = new Map<string, {body: string; id: string; pending?: boolean; sent?: boolean; error?: string}>();
 
 const memberAnchors = ".member-sidebar-item[data-member-user], #open-self-profile, [data-voice-channel][data-voice-user]";
 const mainSelector = "#member-context-main";
@@ -234,9 +234,9 @@ export function attachMemberMenuRegion(): void {
         closeMenu(true);
         try {
           await navigator.clipboard.writeText(userId);
-          uiContext.state.status = "ID участника скопирован";
+          uiContext.state.status = t("profile.memberIdCopied");
         } catch {
-          uiContext.state.status = "Не удалось скопировать";
+          uiContext.state.status = t("profile.copyFailed");
         }
         render();
         return;
@@ -350,7 +350,7 @@ export function attachMemberMenuRegion(): void {
     const key = `${sessionId ?? state.me?.id ?? ""}:${userId}`;
     const existing = profileDrafts.get(key);
     input.value = existing?.body ?? "";
-    status.textContent = existing?.status ?? "";
+    status.textContent = existing?.sent ? t("profile.dmSent") : existing?.error ?? "";
     input.disabled = button.disabled = !!existing?.pending;
     bindEvent(input, "input", () => {
       if (input.value) profileDrafts.set(key, {body: input.value, id: crypto.randomUUID()});
@@ -364,15 +364,16 @@ export function attachMemberMenuRegion(): void {
       const draft = profileDrafts.get(key) ?? {body, id: crypto.randomUUID()};
       profileDrafts.set(key, draft);
       draft.pending = true;
-      draft.status = "";
+      draft.sent = false;
+      draft.error = "";
       input.disabled = button.disabled = true;
       try {
         await sendProfileMessage(userId, body, draft.id);
         draft.body = "";
-        draft.status = "Сообщение отправлено";
+        draft.sent = true;
         draft.id = crypto.randomUUID();
       } catch (error) {
-        draft.status = describeError(error);
+        draft.error = describeError(error);
       } finally {
         draft.pending = false;
         const fresh = rootEl.querySelector<HTMLFormElement>(`[data-profile-message="${CSS.escape(userId)}"]`);
@@ -380,7 +381,7 @@ export function attachMemberMenuRegion(): void {
           const currentInput = fresh.querySelector("input")!;
           currentInput.value = draft.body;
           currentInput.disabled = fresh.querySelector("button")!.disabled = false;
-          fresh.querySelector<HTMLElement>("[role=status]")!.textContent = draft.status ?? "";
+          fresh.querySelector<HTMLElement>("[role=status]")!.textContent = draft.sent ? t("profile.dmSent") : draft.error ?? "";
           currentInput.focus({preventScroll: true});
         }
       }

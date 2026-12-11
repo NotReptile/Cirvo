@@ -101,7 +101,9 @@ type channelView struct {
 	// Wave 8: soft-archive. NULL = активный канал.
 	ArchivedAt *time.Time `json:"archivedAt,omitempty"`
 	// Wave 8: hex-цвет имени канала в sidebar, "" = цвет темы.
-	NameColor string `json:"nameColor,omitempty"`
+	NameColor       string  `json:"nameColor,omitempty"`
+	VoiceJoinSound  *string `json:"voiceJoinSound,omitempty"`
+	VoiceLeaveSound *string `json:"voiceLeaveSound,omitempty"`
 	// Wave 9 (форум): для kind='thread' — id родительского форума.
 	// Клиент по нему строит breadcrumb и прячет треды из sidebar.
 	ParentChannelID *string `json:"parentChannelId,omitempty"`
@@ -170,7 +172,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	//     соответствующего channel_role_overrides. base_action_mask на приватные
 	//     каналы НЕ распространяется (H.6).
 	rows, err := m.db.Query(r.Context(),
-		`select c.id, c.workspace_id, c.kind, c.name, coalesce(c.topic, ''), c.is_private, c.position, c.created_at, c.slow_mode_seconds, c.is_nsfw, c.category_id, c.archived_at, coalesce(c.name_color, ''), c.parent_channel_id, c.root_message_id
+		`select c.id, c.workspace_id, c.kind, c.name, coalesce(c.topic, ''), c.is_private, c.position, c.created_at, c.slow_mode_seconds, c.is_nsfw, c.category_id, c.archived_at, coalesce(c.name_color, ''), c.parent_channel_id, c.root_message_id, c.voice_join_sound, c.voice_leave_sound
 		 from channels c
 		 where c.workspace_id = $1
 		 order by c.position, c.created_at`,
@@ -187,7 +189,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 		var v channelView
 		var id, wsID uuid.UUID
 		var catUUID, parentUUID, rootMsgUUID *uuid.UUID
-		if err := rows.Scan(&id, &wsID, &v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &catUUID, &v.ArchivedAt, &v.NameColor, &parentUUID, &rootMsgUUID); err != nil {
+		if err := rows.Scan(&id, &wsID, &v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &catUUID, &v.ArchivedAt, &v.NameColor, &parentUUID, &rootMsgUUID, &v.VoiceJoinSound, &v.VoiceLeaveSound); err != nil {
 			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "row scan failed")
 			return
 		}
@@ -378,7 +380,9 @@ type updateRequest struct {
 	// nil = не трогать. Повторная архивация не двигает archived_at.
 	Archived *bool `json:"archived"`
 	// Wave 8: '#rrggbb'; пустая строка = сбросить на цвет темы (NULL).
-	NameColor *string `json:"nameColor"`
+	NameColor       *string `json:"nameColor"`
+	VoiceJoinSound  *string `json:"voiceJoinSound"`
+	VoiceLeaveSound *string `json:"voiceLeaveSound"`
 }
 
 // nameColorRe — синхронен с CHECK channels_name_color_chk (миграция 37).
@@ -388,6 +392,17 @@ var nameColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 // kind менять нельзя: это поменяло бы UX-контракт (voice vs text), а
 // связанные с типом записи (channel_participants для voice) остались бы
 // неконсистентны.
+func validChannelSound(sound *string) bool {
+	if sound == nil {
+		return true
+	}
+	switch *sound {
+	case "rise", "fall", "bell", "tap", "off":
+		return true
+	}
+	return false
+}
+
 func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	userID := authctx.MustUserID(r.Context())
 	channelID, ok := parseUUID(r, "channelId")
@@ -486,6 +501,13 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.VoiceJoinSound != nil || req.VoiceLeaveSound != nil {
+		if oldKind != "voice" || !validChannelSound(req.VoiceJoinSound) || !validChannelSound(req.VoiceLeaveSound) {
+			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid voice channel sound")
+			return
+		}
+	}
+
 	now := time.Now().UTC()
 	_, err := m.db.Exec(r.Context(),
 		`update channels set
@@ -498,10 +520,12 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		   position          = coalesce($11, position),
 		   archived_at       = case when $12::bool then (case when $13::bool then coalesce(archived_at, $6) end) else archived_at end,
 		   name_color        = case when $14::bool then nullif($15, '') else name_color end,
+		   voice_join_sound  = coalesce($16, voice_join_sound),
+		   voice_leave_sound = coalesce($17, voice_leave_sound),
 		   updated_at        = $6
 		 where id = $1`,
 		channelID, req.Name, req.Topic != nil, derefString(req.Topic), req.IsPrivate, now, req.SlowModeSeconds, req.IsNsfw, categoryTouch, newCategoryID, req.Position,
-		req.Archived != nil, req.Archived != nil && *req.Archived, req.NameColor != nil, derefString(req.NameColor),
+		req.Archived != nil, req.Archived != nil && *req.Archived, req.NameColor != nil, derefString(req.NameColor), req.VoiceJoinSound, req.VoiceLeaveSound,
 	)
 	if err != nil {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
@@ -514,10 +538,10 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	var v channelView
 	var reloadCat, reloadParent, reloadRoot *uuid.UUID
 	err = m.db.QueryRow(r.Context(),
-		`select id, workspace_id, kind, name, coalesce(topic, ''), is_private, position, created_at, slow_mode_seconds, is_nsfw, category_id, archived_at, coalesce(name_color, ''), parent_channel_id, root_message_id
+		`select id, workspace_id, kind, name, coalesce(topic, ''), is_private, position, created_at, slow_mode_seconds, is_nsfw, category_id, archived_at, coalesce(name_color, ''), parent_channel_id, root_message_id, voice_join_sound, voice_leave_sound
 		 from channels where id = $1`,
 		channelID,
-	).Scan(&v.ID, &v.WorkspaceID, &v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &reloadCat, &v.ArchivedAt, &v.NameColor, &reloadParent, &reloadRoot)
+	).Scan(&v.ID, &v.WorkspaceID, &v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &reloadCat, &v.ArchivedAt, &v.NameColor, &reloadParent, &reloadRoot, &v.VoiceJoinSound, &v.VoiceLeaveSound)
 	if reloadCat != nil {
 		s := reloadCat.String()
 		v.CategoryID = &s
@@ -637,10 +661,10 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	var v channelView
 	var getCat, getParent, getRoot *uuid.UUID
 	err := m.db.QueryRow(r.Context(),
-		`select kind, name, coalesce(topic, ''), is_private, position, created_at, slow_mode_seconds, is_nsfw, category_id, archived_at, coalesce(name_color, ''), parent_channel_id, root_message_id
+		`select kind, name, coalesce(topic, ''), is_private, position, created_at, slow_mode_seconds, is_nsfw, category_id, archived_at, coalesce(name_color, ''), parent_channel_id, root_message_id, voice_join_sound, voice_leave_sound
 		 from channels where id = $1`,
 		channelID,
-	).Scan(&v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &getCat, &v.ArchivedAt, &v.NameColor, &getParent, &getRoot)
+	).Scan(&v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &getCat, &v.ArchivedAt, &v.NameColor, &getParent, &getRoot, &v.VoiceJoinSound, &v.VoiceLeaveSound)
 	if getCat != nil {
 		s := getCat.String()
 		v.CategoryID = &s

@@ -1,3 +1,4 @@
+import { roleDisplayName } from "../roleName";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { t } from "../i18n";
@@ -15,11 +16,11 @@ export function renderCreateChannelModal(): string {
   const rolesBlock = !cc.isPrivate
     ? ``
     : cc.rolesLoading
-      ? `<div class="modal-hint">Загрузка ролей…</div>`
+      ? `<div class="modal-hint">${t("chat.ui.rolesLoading")}</div>`
       : cc.roles.length === 0
-        ? `<div class="modal-hint">Нет ролей в воркспейсе.</div>`
+        ? `<div class="modal-hint">${t("chat.ui.noRoles")}</div>`
         : `
-          <div class="cc-roles-label">Выбери роли, которые увидят канал</div>
+          <div class="cc-roles-label">${t("chat.ui.chooseRoles")}</div>
           <ul class="cc-roles-list">
             ${cc.roles
               .map((r) => {
@@ -35,8 +36,8 @@ export function renderCreateChannelModal(): string {
                     <input type="checkbox" data-cc-role="${escapeHtml(r.id)}"
                            ${checked ? "checked" : ""} ${isOwner ? "disabled" : ""} />
                     ${colorDot}
-                    <span class="cc-role-name">${escapeHtml(r.name)}</span>
-                    ${isOwner ? `<span class="cc-role-pill">всегда</span>` : ""}
+                    <span class="cc-role-name">${escapeHtml(roleDisplayName(r))}</span>
+                    ${isOwner ? `<span class="cc-role-pill">${t("chat.ui.always")}</span>` : ""}
                   </label>
                 </li>
               `;
@@ -51,40 +52,40 @@ export function renderCreateChannelModal(): string {
     <div class="modal-backdrop" data-modal-close>
       <div class="modal cc-modal" role="dialog">
         <div class="modal-header">
-          <h3>Создать канал<small class="cc-workspace">${escapeHtml(ws.name)}</small></h3>
-          <button class="ghost modal-close-btn" aria-label="Закрыть" data-modal-close>${icon("x", { size: 18 })}</button>
+          <h3>${t("chat.ui.createChannel")}<small class="cc-workspace">${escapeHtml(ws.name)}</small></h3>
+          <button class="ghost modal-close-btn" aria-label="${t("common.close")}" data-modal-close>${icon("x", { size: 18 })}</button>
         </div>
         <div class="modal-body">
           <div class="cc-field">
-            <span class="cc-field-label">Тип канала</span>
+            <span class="cc-field-label">${t("chat.ui.channelType")}</span>
             <div class="settings-radio-group cc-kind-grid">
               <label class="settings-radio">
                 <input type="radio" name="cc-kind" value="text" ${cc.kind === "text" ? "checked" : ""} />
-                <span>${icon("channel-text", { size: 14 })} Текстовый</span>
+                <span>${icon("channel-text", { size: 14 })} ${t("chat.ui.text")}</span>
               </label>
               <label class="settings-radio">
                 <input type="radio" name="cc-kind" value="voice" ${cc.kind === "voice" ? "checked" : ""} />
-                <span>${icon("channel-voice", { size: 14 })} Голосовой</span>
+                <span>${icon("channel-voice", { size: 14 })} ${t("chat.ui.voice")}</span>
               </label>
               <label class="settings-radio">
                 <input type="radio" name="cc-kind" value="forum" ${cc.kind === "forum" ? "checked" : ""} />
-                <span>${icon("channel-forum", { size: 14 })} Форум</span>
+                <span>${icon("channel-forum", { size: 14 })} ${t("chat.ui.forum")}</span>
               </label>
             </div>
           </div>
           <label class="cc-field">
-            <span class="cc-field-label">Название</span>
+            <span class="cc-field-label">${t("pw.name.ph")}</span>
             <input id="create-channel-name" type="text" autocomplete="off"
-                   maxlength="64" placeholder="новый-канал" value="${escapeHtml(cc.name)}" />
+                   maxlength="64" placeholder="${t("chat.ui.channelPlaceholder")}" value="${escapeHtml(cc.name)}" />
           </label>
           ${
             cc.kind === "forum"
-              ? `<div class="modal-hint">Форум — доска постов: участники создают темы и обсуждают их в тредах. Приватные форумы пока не поддерживаются.</div>`
+              ? `<div class="modal-hint">${t("chat.ui.forumHelp")}</div>`
               : `<label class="cc-field cc-field-toggle">
             <input id="create-channel-private" type="checkbox" ${cc.isPrivate ? "checked" : ""} />
             <span class="cc-field-toggle-body">
-              <span class="cc-field-label">Приватный канал</span>
-              <span class="cc-field-hint">Доступ только для выбранных ролей и администраторов.</span>
+              <span class="cc-field-label">${t("chat.ui.privateChannel")}</span>
+              <span class="cc-field-hint">${t("chat.ui.privateHint")}</span>
             </span>
           </label>
           <div class="cc-roles">${rolesBlock}</div>`
@@ -92,9 +93,9 @@ export function renderCreateChannelModal(): string {
           ${errBlock}
         </div>
         <div class="modal-footer">
-          <button class="ghost" data-modal-close>Отмена</button>
+          <button class="ghost" data-modal-close>${t("common.cancel")}</button>
           <button id="create-channel-submit" class="primary" ${cc.saving ? "disabled" : ""}>
-            ${cc.saving ? "Создание…" : "Создать"}
+            ${cc.saving ? t("forum.post.saving") : t("chat.ui.create")}
           </button>
         </div>
       </div>
@@ -214,7 +215,7 @@ export async function submitCreateChannel(): Promise<void> {
   if (!cc.workspaceId) return;
   const name = cc.name.trim();
   if (!name) {
-    cc.error = "Введи название канала";
+    cc.error = t("chat.ui.enterName");
     render();
     return;
   }
@@ -250,7 +251,7 @@ export async function submitCreateChannel(): Promise<void> {
           );
         } catch (err) {
           // Канал уже создан — не валим целиком, просто сообщим в status.
-          uiContext.state.status = `Канал создан, но не удалось выдать доступ: ${describeError(err)}`;
+          uiContext.state.status = t("chat.ui.partialChannel", { error: describeError(err) });
         }
       }
     }
@@ -286,7 +287,7 @@ export function renderCreateForumPostModal(): string {
       <div class="modal cc-modal forum-post-modal" role="dialog">
         <div class="modal-header">
           <h3>${t("forum.newPost")} · ${escapeHtml(ch.name)}</h3>
-          <button class="ghost modal-close-btn" aria-label="Закрыть" data-modal-close>${icon("x", { size: 18 })}</button>
+          <button class="ghost modal-close-btn" aria-label="${t("common.close")}" data-modal-close>${icon("x", { size: 18 })}</button>
         </div>
         <div class="modal-body">
           <label class="cc-field">

@@ -29,6 +29,9 @@ export function polishStatusMenu(): void {
     : rect.top - margin - height;
   menu.style.left = `${Math.max(margin, Math.min(x, innerWidth - margin - width))}px`;
   menu.style.top = `${Math.max(margin, Math.min(y, innerHeight - margin - height))}px`;
+  const beside = menu.getBoundingClientRect();
+  menu.classList.toggle("duration-left", beside.right + 120 > innerWidth && beside.left >= 120);
+  menu.classList.toggle("duration-inset", beside.right + 120 > innerWidth && beside.left < 120);
   menu.style.visibility = "visible";
 }
 
@@ -77,12 +80,9 @@ function fitStatusText(text: string): string {
 
 export function attachPresenceRegion(): void {
   const root = uiContext.rootEl;
-  delegate(root, "#open-status", "click", () => {
+  const open = (focus: boolean) => {
     if (!uiContext.state.me) return;
-    if (uiContext.state.statusMenu) {
-      closeStatusMenu();
-      return;
-    }
+    if (uiContext.state.statusMenu) return;
     uiContext.state.statusMenu = {
       pendingMode: null,
       draftCustom: uiContext.state.me.customStatus ?? "",
@@ -90,8 +90,14 @@ export function attachPresenceRegion(): void {
       customState: "idle",
     };
     render(new Set(["presence"]));
-    root.querySelector<HTMLElement>('.status-menu-option[aria-checked="true"]')?.focus({ preventScroll: true });
-  }, "presence-status-open");
+    if (focus) root.querySelector<HTMLElement>('.status-menu-option[aria-checked="true"]')?.focus({ preventScroll: true });
+  };
+  delegate(root, "#open-status", "click", () => open(true), "presence-status-open");
+  delegate(root, "#open-status", "pointerover", (event, anchor) => {
+    if (event.pointerType === "mouse" && !uiContext.state.statusMenu) {
+      window.setTimeout(() => { if (anchor.isConnected && anchor.matches(":hover")) open(false); }, 180);
+    }
+  }, "presence-status-hover");
 
   delegate(root, "[data-status-menu-close]", "click", closeStatusMenu, "presence-status-close");
   bindEvent(window, "keydown", (event) => {
@@ -102,13 +108,13 @@ export function attachPresenceRegion(): void {
     }
   }, "presence-menu-escape", true);
 
-  delegate<HTMLButtonElement, "click">(root, "[data-status-mode]", "click", (_event, button) => {
+  delegate<HTMLButtonElement, "click">(root, "[data-status-mode], [data-duration-mode]", "click", (_event, button) => {
     const menu = uiContext.state.statusMenu;
-    const mode = button.dataset.statusMode as PresenceMode | undefined;
+    const mode = (button.dataset.statusMode ?? button.dataset.durationMode) as PresenceMode | undefined;
     if (!menu || !mode) return;
     const version = ++modeWrite;
     menu.pendingMode = mode;
-    const request = saveStatus(mode);
+    const request = saveStatus(mode, false, Number(button.dataset.minutes || 0));
     render(new Set(["presence"]));
     void request.then(() => {
       if (uiContext.state.statusMenu === menu && modeWrite === version) {

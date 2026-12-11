@@ -1,3 +1,4 @@
+import { t } from "../app/i18n";
 import type { HttpClient } from "../network/httpClient";
 
 // Wave 0: диагностика ICE/TURN из админ-панели. Два клиента за NAT не соединятся
@@ -55,7 +56,7 @@ export async function runIceCheck(http: HttpClient): Promise<IceCheckResult> {
     const resp = await http.get<IceServersResponse>("/api/v1/media/config");
     servers = resp.iceServers ?? [];
   } catch (err) {
-    result.error = `Не удалось получить /ice-servers: ${err instanceof Error ? err.message : String(err)}`;
+    result.error = t("voice.iceConfigError", { reason: err instanceof Error ? err.message : String(err) });
     result.elapsedMs = Date.now() - startedAt;
     return result;
   }

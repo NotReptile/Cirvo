@@ -1,3 +1,5 @@
+import type { ChannelSoundSettings } from "./voiceChannelSounds";
+import { t } from "../app/i18n";
 import type { HttpClient } from "../network/httpClient";
 import type { RealtimeClient, RealtimeEvent } from "../realtime/realtimeClient";
 import { buildAudioConstraints, buildVideoConstraints, getScreenShareOptions } from "./voiceSettings";
@@ -43,6 +45,8 @@ export interface VoiceParticipant extends VoiceModerationFlags {
   // MediaStreamTrack — нужен отдельный сигналинг.
   screenSharing?: boolean;
   cameraOn?: boolean;
+  selfMuted?: boolean;
+  selfDeafened?: boolean;
   // id аудио-трека системного звука демонстрации (если участник его шлёт).
   // Нужен, чтобы отделить его от голоса: оба едут в одном стриме участника.
   screenAudioTrackId?: string | null;
@@ -70,7 +74,7 @@ export interface ScreenShareQuality {
   maxBitrate: number;
 }
 
-export interface VoiceSnapshot {
+export interface VoiceSnapshot extends ChannelSoundSettings {
   channelId: string | null;
   pendingChannelId?: string | null;
   participants: VoiceParticipant[];
@@ -82,7 +86,7 @@ export interface VoiceSnapshot {
   error: string | null;
 }
 
-interface JoinResponse {
+interface JoinResponse extends ChannelSoundSettings {
   channelId: string;
   workspaceId?: string;
   self: VoiceParticipant;
@@ -110,6 +114,8 @@ interface RelayPayload {
 }
 
 interface PeerStatePayload {
+  self_muted?: boolean;
+  self_deafened?: boolean;
   screen_sharing?: boolean;
   camera_on?: boolean;
   screen_audio_track_id?: string | null;
@@ -207,6 +213,7 @@ export class VoiceChannelManager {
   private readonly leaseOwner = globalThis.crypto?.randomUUID?.();
   private changing: Promise<void> | null = null;
   private leaving: Promise<void> | null = null;
+  private cancelMediaConnect?: () => void;
   private syncRequested = false;
   private mediaEpoch = 0;
 
@@ -387,6 +394,7 @@ export class VoiceChannelManager {
       }
     }
     this.closeTransport();
+    this.cancelMediaConnect?.();
     this.tearDownLocal();
     return this.leaving;
   }
@@ -407,7 +415,7 @@ export class VoiceChannelManager {
     const self = participants.find(participant => participant.sessionId === this.snapshot.selfSessionId);
     if (self?.userId === state.userId && !this.sfuUrl && (self.serverMuted || self.serverDeafened)) {
       this.closeTransport();
-      this.notify?.(VOICE_MESH_RESTRICTED);
+      this.notify?.(t(VOICE_MESH_RESTRICTED));
       this.requestMembershipSync();
     }
   }
@@ -453,6 +461,7 @@ export class VoiceChannelManager {
           if (!this.leaving) await this.handleJoinFailure(current, error);
         }
       } else {
+        this.updateChannelSounds(current);
         void this.reloadVoiceRoster(current.channelId);
         if (typeof current.self.revision !== "number") return;
         this.applyModeration({
@@ -478,22 +487,37 @@ export class VoiceChannelManager {
     }
     this.update({
       channelId, pendingChannelId: channelId, state: "joining", selfSessionId: self.sessionId,
+      voiceJoinSound: joined.voiceJoinSound, voiceLeaveSound: joined.voiceLeaveSound,
       participants: [self, ...others.map(participant => this.withTrackState(channelId, participant))], cameraOn: false, screenSharing: false, error: null,
     });
-    if (this.sfuUrl) {
-      await this.startSfu(channelId, self.membershipId);
-    } else {
-      this.realtime.setVoiceLease?.(joined.leaseOwner && self.membershipId ? self.membershipId : null, joined.leaseOwner);
-      for (const other of others) {
-        if (this.leaving) return;
-        if (!this.peers.has(other.sessionId)) await this.dialPeer(other);
-      }
+    if (this.leaving) return;
+    // Closing a peer can leave a pending SDP operation unresolved. Release the
+    // server membership as soon as the user cancels this media connection.
+    const cancelled = new Promise<void>(resolve => { this.cancelMediaConnect = resolve; });
+    try {
+      await Promise.race([this.connectMembershipMedia(joined, this.mediaEpoch), cancelled]);
+    } finally {
+      this.cancelMediaConnect = undefined;
     }
     if (!this.leaving) {
       this.update({ state: "active", pendingChannelId: null });
+      if (this.sfu) this.broadcastState();
       clearInterval(this.rosterTimer);
       void this.reloadVoiceRoster(channelId);
       this.rosterTimer = setInterval(() => void this.reloadVoiceRoster(channelId), 15000);
+    }
+  }
+
+  private async connectMembershipMedia(joined: JoinResponse, epoch: number): Promise<void> {
+    const { channelId, self, leaseOwner } = joined;
+    if (this.sfuUrl) {
+      await this.startSfu(channelId, self.membershipId);
+      return;
+    }
+    this.realtime.setVoiceLease?.(leaseOwner && self.membershipId ? self.membershipId : null, leaseOwner);
+    for (const other of joined.others ?? []) {
+      if (epoch !== this.mediaEpoch) return;
+      if (!this.peers.has(other.sessionId)) await this.dialPeer(other);
     }
   }
 
@@ -545,6 +569,7 @@ export class VoiceChannelManager {
     if (this.snapshot.muted === muted) return muted;
     this.update({ muted });
     this.applyAudioEnabled();
+    this.broadcastState();
     return muted;
   }
 
@@ -561,8 +586,10 @@ export class VoiceChannelManager {
   }
 
   setDeafened(value: boolean): void {
+    if (this.deafened === value) return;
     this.deafened = value;
     this.applyAudioEnabled();
+    this.broadcastState();
   }
 
   // Микрофонный трек активен только если пользователь не замьютил И PTT-гейт
@@ -651,7 +678,7 @@ export class VoiceChannelManager {
         audioNotice = result.audioNotice;
       } catch (err) {
         if (isScreenShareCancelled(err)) return false;
-        throw new Error("Не удалось начать демонстрацию. Выбери источник ещё раз.");
+        throw new Error(t("share.startFailed"));
       } finally {
         this.pickingScreen = false;
       }
@@ -929,7 +956,7 @@ export class VoiceChannelManager {
     } catch {
       // Поля не трогаем: неудачный ответ не кэшируется, следующий вход в
       // канал запросит конфигурацию заново.
-      throw new Error(MEDIA_CONFIG_UNAVAILABLE);
+      throw new Error(t(MEDIA_CONFIG_UNAVAILABLE));
     }
     this.iceServers = r.iceServers ?? [];
     this.sfuUrl = r.sfuUrl?.trim() ? r.sfuUrl.trim() : null;
@@ -1033,7 +1060,19 @@ export class VoiceChannelManager {
     this.applyAudioEnabled();
   }
 
+  private updateChannelSounds(settings: ChannelSoundSettings): void {
+    const { voiceJoinSound, voiceLeaveSound } = settings;
+    if (voiceJoinSound !== this.snapshot.voiceJoinSound || voiceLeaveSound !== this.snapshot.voiceLeaveSound) {
+      this.update({ voiceJoinSound, voiceLeaveSound });
+    }
+  }
+
   private async onEvent(event: RealtimeEvent): Promise<void> {
+    if (event.event === "channel.updated") {
+      const channel = event.payload as ({ id: string } & ChannelSoundSettings) | undefined;
+      if (channel?.id && channel.id === this.snapshot.channelId) this.updateChannelSounds(channel);
+      return;
+    }
     if (event.event === "voice.moderation_updated") {
       const state = readVoiceModeration(event.payload);
       if (state) this.applyModeration(state, event.channelId);
@@ -1153,17 +1192,19 @@ export class VoiceChannelManager {
   }
 
   private withTrackState(channelId: string, participant: VoiceParticipant): VoiceParticipant {
+    const pending = this.pendingStates.get(participant.sessionId);
+    const state = pending?.channelId === channelId &&
+      (!pending.state.membership_id || !participant.membershipId || pending.state.membership_id === participant.membershipId)
+      ? pending.state : undefined;
+    const audio = { selfMuted: state?.self_muted === true, selfDeafened: state?.self_deafened === true };
     const forwarded = this.sfu?.getRemoteSlots(participant.sessionId);
     if (forwarded && (!participant.membershipId || forwarded.membershipId === participant.membershipId)) {
       const { camera, screen, screenAudio, microphone } = forwarded.slots;
-      return { ...participant, cameraOn: Boolean(camera), screenSharing: Boolean(screen),
+      return { ...participant, ...audio, cameraOn: Boolean(camera), screenSharing: Boolean(screen),
         cameraTrackId: camera, screenVideoTrackId: screen, screenAudioTrackId: screenAudio, microphoneTrackId: microphone };
     }
-    const pending = this.pendingStates.get(participant.sessionId);
-    if (!pending || pending.channelId !== channelId) return participant;
-    const state = pending.state;
-    if (state.membership_id && participant.membershipId && state.membership_id !== participant.membershipId) return participant;
-    return { ...participant, screenSharing: !!state.screen_sharing, cameraOn: !!state.camera_on,
+    if (!state) return participant;
+    return { ...participant, ...audio, screenSharing: !!state.screen_sharing, cameraOn: !!state.camera_on,
       cameraTrackId: state.camera_track_id, screenVideoTrackId: state.screen_video_track_id,
       screenAudioTrackId: state.screen_audio_track_id ?? null, microphoneTrackId: state.microphone_track_id };
   }
@@ -1187,6 +1228,8 @@ export class VoiceChannelManager {
         call_id: this.peers.get(sessionId)?.callId ?? "state",
         target_session_id: sessionId,
         state: {
+          self_muted: this.snapshot.muted,
+          self_deafened: this.deafened,
           screen_sharing: !!slots.screen,
           camera_on: !!slots.camera,
           camera_track_id: slots.camera,
@@ -1370,6 +1413,6 @@ function randomId(): string {
 }
 
 function voiceError(error: unknown): string {
-  if ((error as { code?: string } | null)?.code === "voice_mesh_restricted") return VOICE_MESH_RESTRICTED;
+  if ((error as { code?: string } | null)?.code === "voice_mesh_restricted") return t(VOICE_MESH_RESTRICTED);
   return error instanceof Error ? error.message : "join failed";
 }

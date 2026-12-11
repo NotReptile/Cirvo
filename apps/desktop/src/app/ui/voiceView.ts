@@ -12,6 +12,7 @@ import type { AttachmentDraft, Channel, PendingUpload, ScreenShareQualityKey } f
 import { escapeHtml } from "../util/html";
 import { authorBadge, authorColorStyle, callIconButton, describePeer } from "./callView";
 import { channelPrefix } from "./channelView";
+import { channelAgeBadge } from "./channelAge";
 import { membersById } from "./indexes";
 import { isDeafened } from "./loaders";
 import { resolveVoiceAppearance } from "./profileAppearance";
@@ -27,7 +28,7 @@ import {
   selectStream,
   togglePinnedSession,
 } from "./voiceLayout";
-import { attachVoiceOverlays, closeVoicePip, getStageVideoStream, isStageScreenActive } from "./voiceStageMedia";
+import { attachVoiceOverlays, bindStageVideo, closeVoicePip, getStageVideoStream, isScreenInPip, isStageScreenActive } from "./voiceStageMedia";
 
 // В голосовом канале пресет можно менять во время демонстрации.
 export function renderScreenQualitySelect(): string {
@@ -91,6 +92,11 @@ export function renderVoiceChannelView(channel: Channel): string {
     const presence = resolveVoicePresence(p.userId);
     const avatarMediaId = appearance.avatarMediaId ?? resolvePeerAvatarMediaId(p.userId);
     const speaking = p.bot === "music" && isVoiceSpeaking(p.sessionId);
+    const deafen = p.serverDeafened ? "voice.tile.serverDeafened" : (self ? isDeafened() : p.selfDeafened) ? "voice.tile.deafened" : null;
+    const mute = p.serverMuted ? "voice.tile.micServerMuted" : (self ? voice?.muted : p.selfMuted) ? "voice.tile.micMuted" : null;
+    const localMute = !self && participantVolumes.isMuted(p.userId);
+    const audioBadge = (key: string, glyph: "mic-off" | "headphones-off") =>
+      `<span class="voice-tile-audio-status" role="img" aria-label="${t(key)}" data-tooltip="${t(key)}">${icon(glyph, {size: 14})}</span>`;
     const drag = voiceDragAttributes(p, channel.id, self);
     return `<div class="voice-tile${self ? " self" : ""}${speaking ? " speaking" : ""}" data-voice-stage-key="${escapeHtml(key)}" data-voice-tile="${escapeHtml(p.sessionId)}" data-voice-user="${escapeHtml(p.userId)}"${drag}>
       <video class="voice-tile-video" ${tag} autoplay playsinline muted disablepictureinpicture></video>
@@ -108,7 +114,9 @@ export function renderVoiceChannelView(channel: Channel): string {
         <button type="button" class="voice-name ghost" data-profile-user="${escapeHtml(p.userId)}"${authorColorStyle(p.userId, appearance)}>${escapeHtml(name)}${self ? ` ${t("voice.you")}` : ""}</button>
         ${p.bot ? "" : authorBadge(p.userId, appearance)}
         ${p.bot === "music" ? `<span class="voice-music-playing" aria-label="${t("voice.music.playing")}" data-tooltip="${t("voice.music.playing")}">${icon("music", { size: 15 })}</span>` : ""}
-        ${self && (voice?.muted || isDeafened()) ? icon("mic-off", { size: 14 }) : ""}
+        ${mute ? audioBadge(mute, "mic-off") : ""}
+        ${deafen ? audioBadge(deafen, "headphones-off") : ""}
+        ${localMute ? audioBadge("voice.tile.mutedForMe", "headphones-off") : ""}
       </div>
     </div>`;
   };
@@ -120,15 +128,16 @@ export function renderVoiceChannelView(channel: Channel): string {
     const primary = layoutClass === "primary";
     const sid = escapeHtml(p.sessionId);
     const key = `screen:${sid}`;
-    const pinLabel = t(pinned ? "voice.stage.unpin" : "voice.stage.pin");
-    const pinHint = t(pinned ? "voice.stage.unpin_hint" : "voice.stage.pin_hint");
+    const pinLabel = t(pinned ? "voice.pin.release" : "voice.pin.focus");
     const focusLabel = t(primary ? "voice.stage.unfocus" : "voice.stage.focus");
     const fullscreenLabel = t("voice.stage.fullscreen");
-    const pipLabel = t("voice.stage.pip");
+    const inPip = isScreenInPip(p.sessionId);
+    const pipLabel = t(inPip ? "voice.pip.return" : "voice.stage.pip");
     const canChoose = joined && streams.length > 1 && (!primary || !pinned);
     return `<div class="voice-tile sharing ${layoutClass}${self ? " self" : ""}${pinned ? " pinned" : ""}" data-voice-stage-key="${key}" data-voice-stream="${sid}" data-voice-user="${escapeHtml(p.userId)}" data-voice-channel="${escapeHtml(channel.id)}" role="group" aria-label="${t("voice.stage.screen")} · ${escapeHtml(name)}">
-      <video class="voice-tile-video" data-voice-screen-video="${sid}" autoplay playsinline muted></video>
-      <div class="voice-screen-loading"><span>${t("voice.stage.loading")}</span></div>
+      <video class="voice-tile-video" data-voice-screen-video="${sid}" autoplay playsinline muted disablepictureinpicture ${inPip ? "hidden" : ""}></video>
+      ${inPip ? `<div class="voice-pip-placeholder" role="status">${icon("pip", {size: 24})}<span>${t("voice.pip.playingElsewhere")}</span></div>`
+        : `<div class="voice-screen-loading"><span>${t("voice.stage.loading")}</span></div>`}
       ${canChoose ? `<button type="button" class="voice-stream-select" data-voice-select="${sid}" aria-label="${focusLabel} · ${escapeHtml(name)}" aria-pressed="${primary}"></button>` : ""}
       <div class="voice-tile-overlay voice-screen-caption">
         <span class="voice-tile-live">${t("voice.live")}</span>
@@ -136,9 +145,9 @@ export function renderVoiceChannelView(channel: Channel): string {
         ${p.bot ? "" : authorBadge(p.userId, appearance)}
       </div>
       ${joined ? `<div class="voice-tile-tools">
-        <button type="button" class="voice-tile-tool ghost" data-voice-pin="${sid}" aria-pressed="${pinned}" data-tooltip="${pinHint}" aria-label="${pinLabel}">${icon(pinned ? "pin-off" : "pin", { size: 16 })}</button>
+        <button type="button" class="voice-tile-tool ghost" data-voice-pin="${sid}" aria-pressed="${pinned}" data-tooltip="${pinLabel}" aria-label="${pinLabel}">${icon(pinned ? "pin-off" : "pin", { size: 16 })}</button>
         <button type="button" class="voice-tile-tool ghost" data-voice-fs="${key}" data-tooltip="${fullscreenLabel}" aria-label="${fullscreenLabel}">${icon("maximize", { size: 16 })}</button>
-        <button type="button" class="voice-tile-tool ghost" data-voice-pip="${sid}" aria-pressed="false" data-tooltip="${pipLabel}" aria-label="${pipLabel}">${icon("pip", { size: 16 })}</button>
+        <button type="button" class="voice-tile-tool ghost" data-voice-pip="${sid}" aria-pressed="${inPip}" data-tooltip="${pipLabel}" aria-label="${pipLabel}">${icon("pip", { size: 16 })}</button>
       </div>` : ""}
     </div>`;
   };
@@ -154,6 +163,7 @@ export function renderVoiceChannelView(channel: Channel): string {
     <header class="channel-header">
       <div class="channel-header-title">
         <h2>${channelPrefix(channel)}<span class="channel-header-name">${escapeHtml(channel.name)}</span></h2>
+        ${channelAgeBadge(channel)}
         ${isArchived ? `<span class="channel-archived-badge">${t("chat.header.archived")}</span>` : ""}
         ${channel.topic ? `<span class="channel-header-sep">·</span><span class="channel-header-topic">${escapeHtml(channel.topic)}</span>` : ""}
       </div>
@@ -291,17 +301,8 @@ export function attachVoiceVideoStreams(): void {
   for (const el of uiContext.rootEl.querySelectorAll<HTMLVideoElement>(".voice-tile-video")) {
     const sid = el.dataset.voiceScreenVideo ?? el.dataset.voicePeer ?? self;
     const stream = sid ? getStageVideoStream(sid, el.dataset.voiceScreenVideo !== undefined ? "screen" : "camera") : null;
-    if (el.srcObject !== stream) el.srcObject = stream;
-    if (el.dataset.voiceScreenVideo && sid && sid !== self && stream) {
-      const updatePlayout = () => {
-        const track = stream.getVideoTracks()[0];
-        if (track && el.srcObject === stream) uiContext.voiceMgr.updateRemoteScreenPlayout(sid, track, el.videoHeight);
-      };
-      el.onresize = updatePlayout;
-      updatePlayout();
-    } else {
-      el.onresize = null;
-    }
+    const displayed = el.dataset.voiceScreenVideo && sid && isScreenInPip(sid) ? null : stream;
+    bindStageVideo(el, displayed, el.dataset.voiceScreenVideo && sid !== self ? sid ?? undefined : undefined);
     const tile = el.closest(".voice-tile");
     const hasVideo = !!stream?.getVideoTracks().some(track => track.readyState === "live");
     tile?.classList.toggle("has-video", hasVideo);
@@ -358,7 +359,10 @@ export function attachVoiceTileFullscreen(): void {
   }, "voice-select-stream");
   delegate<HTMLButtonElement, "click">(root, "[data-voice-fs]", "click", (_event, button) => {
     const tile = button.closest<HTMLElement>("[data-voice-stage-key]");
-    if (tile && openVoiceFullscreen(root, tile)) closeVoicePip();
+    if (!tile) return;
+    const sid = tile.dataset.voiceStream;
+    const pipStream = sid && isScreenInPip(sid) ? getStageVideoStream(sid, "screen") : undefined;
+    if (openVoiceFullscreen(root, tile, pipStream)) closeVoicePip();
   }, "voice-fullscreen");
 }
 
@@ -409,7 +413,7 @@ export async function uploadFiles(files: File[]): Promise<void> {
   const slotsLeft =
     uiContext.MAX_ATTACHMENTS - draft.uploads.length - draft.uploading - draft.sending;
   if (slotsLeft <= 0) {
-    uiContext.state.status = `Достигнут лимит вложений (${uiContext.MAX_ATTACHMENTS}).`;
+    uiContext.state.status = t("attachment.limit", { count: uiContext.MAX_ATTACHMENTS });
     render();
     return;
   }
@@ -438,7 +442,7 @@ export async function uploadFiles(files: File[]): Promise<void> {
   if (firstError) {
     uiContext.state.status = describeError(firstError);
   } else if (truncated) {
-    uiContext.state.status = `Часть файлов отброшена — лимит ${uiContext.MAX_ATTACHMENTS} вложений.`;
+    uiContext.state.status = t("attachment.skipped", { count: uiContext.MAX_ATTACHMENTS });
   }
   render();
 }

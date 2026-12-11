@@ -1,4 +1,16 @@
 {
+  "app": {
+    "windows": [{
+      "label": "main",
+      "create": false,
+      "title": "Cirvo",
+      "width": 1280,
+      "height": 800,
+      "minWidth": 800,
+      "minHeight": 600,
+      "dragDropEnabled": false
+    }]
+  },
   "bundle": {
     "resources": { "icons/icon.ico": "icons/cirvo-loop.ico" },
     "windows": {

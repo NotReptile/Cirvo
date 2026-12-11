@@ -1,3 +1,4 @@
+import { t } from "../app/i18n";
 // fetch с таймаутом. Без него зависший сервер подвешивал интерфейс навсегда:
 // браузерный fetch сам по себе ждёт ответ минутами. Таймер действует до
 // получения заголовков ответа; чтение тела (в том числе большой загрузки)
@@ -5,7 +6,7 @@
 
 export class FetchTimeoutError extends Error {
   constructor(readonly timeoutMs: number) {
-    super(`Запрос не завершился за ${Math.round(timeoutMs / 1000)} с`);
+    super(t("network.requestTimeout", { seconds: Math.round(timeoutMs / 1000) }));
     this.name = "FetchTimeoutError";
   }
 }

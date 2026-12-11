@@ -1,3 +1,4 @@
+import { roleDisplayName } from "../roleName";
 import { participantVolumes } from "../../call/participantVolumes";
 export { renderMemberContextMenu as renderMemberMenu } from "./memberContextMenu";
 import { assistantEnabled, assistantOnline } from "./assistantProfile";
@@ -9,11 +10,13 @@ import { uiContext } from "../state";
 import { resolvePresence, resolveUserPresence } from "../presence";
 import type {
   AvatarOpts,
+  Me,
   Member,
   PresenceMode,
   UserProfileData,
   WorkspaceRole,
 } from "../types";
+import { formatTimeSmartShort } from "../util/format";
 import { escapeHtml } from "../util/html";
 import { authorBadge, authorColorStyle, badgeHtml, nameGradientStyle } from "./callView";
 import { channelPrefix } from "./channelView";
@@ -154,14 +157,14 @@ export function renderVoiceVolumeMenu(): string {
           )
         : "");
   } else {
-    body = row("call", "Громкость", uiContext.state.voiceVolumes[menu.key] ?? 1);
+    body = row("call", t("chat.ui.volume"), uiContext.state.voiceVolumes[menu.key] ?? 1);
   }
   return `
     <div class="channel-menu-backdrop" data-voice-volume-close></div>
     <div class="voice-volume-menu" style="left:${menu.x}px;top:${menu.y}px;" role="menu">
       <div class="channel-menu-header">${escapeHtml(menu.label)}</div>
       ${body}
-      <button class="channel-menu-item" data-voice-volume-reset>Сбросить</button>
+      <button class="channel-menu-item" data-voice-volume-reset>${t("chat.ui.reset")}</button>
     </div>
   `;
 }
@@ -191,20 +194,30 @@ export function presenceLabel(mode: PresenceMode | undefined | null): string {
   return t(`presence.mode.${mode ?? "online"}`);
 }
 
+export function privateStatusDuration(me: Me | null): string {
+  if (!me || !me.presenceMode || me.presenceMode === "online" || me.presenceMode === "offline") return "";
+  if (me.autoIdle) return t("presence.menu.automatic");
+  if (!me.presenceExpiresAt || !Number.isFinite(Date.parse(me.presenceExpiresAt))) return "";
+  return t("presence.duration.until", { time: formatTimeSmartShort(me.presenceExpiresAt) });
+}
+
 export function renderStatusMenu(): string {
   const menu = uiContext.state.statusMenu;
   if (!menu) return "";
   const me = uiContext.state.me;
+  const duration = privateStatusDuration(me);
   const selectedMode = menu.pendingMode ?? me?.presenceMode ?? "online";
   const options = (["online", "idle", "dnd", "invisible"] as const).map((mode) => {
     const active = selectedMode === mode;
     return `
-      <button type="button" class="status-menu-option${active ? " active" : ""}" data-status-mode="${mode}" role="radio" aria-checked="${active}" tabindex="${active ? 0 : -1}">
+      <div class="status-mode-row"><button type="button" class="status-menu-option${active ? " active" : ""}" data-status-mode="${mode}" role="radio" aria-checked="${active}" tabindex="${active ? 0 : -1}">
         <span class="presence-dot ${presenceDotClass(mode)}" aria-hidden="true"></span>
         <span class="status-menu-label">${escapeHtml(presenceLabel(mode))}</span>
-        ${mode === "idle" && active && !menu.pendingMode && me?.autoIdle ? `<span class="status-menu-auto">${t("presence.menu.automatic")}</span>` : ""}
+        ${active && !menu.pendingMode && duration ? `<span class="status-menu-auto">${escapeHtml(duration)}</span>` : ""}
         <span class="status-menu-check" aria-hidden="true"></span>
       </button>
+      ${mode === "online" ? "" : `<button type="button" class="status-duration-toggle" aria-label="${t("presence.duration")} · ${presenceLabel(mode)}">›</button>
+      <div class="status-duration-list">${[15,60,480,1440,4320,0].map(minutes => `<button type="button" data-duration-mode="${mode}" data-minutes="${minutes}">${t("presence.duration."+minutes)}</button>`).join("")}</div>`}</div>
     `;
   }).join("");
   return `
@@ -351,7 +364,7 @@ export function renderAccountIdentity(userId: string, surface: "strip" | "member
 
 export function renderMemberSidebar(): string {
   if (uiContext.state.membersLoading && uiContext.state.members.length === 0) {
-    return `<aside class="member-sidebar"><div class="member-sidebar-empty">Загрузка…</div></aside>`;
+    return `<aside class="member-sidebar"><div class="member-sidebar-empty">${t("common.loading")}</div></aside>`;
   }
   const sorted = uiContext.state.members.filter(m => !m.bot || assistantEnabled()).sort((a, b) => {
     const an = a.displayName || a.username;
@@ -410,7 +423,7 @@ export function renderMemberSidebar(): string {
           (role.memberUserIds.includes(m.userId) || m.role === role.code),
       );
       members.forEach((m) => used.add(m.userId));
-      sections.push(renderGroup(role.name, members));
+      sections.push(renderGroup(roleDisplayName(role), members));
     }
     const rest = online.filter((m) => !used.has(m.userId));
     sections.push(renderGroup(t("members.online"), rest));

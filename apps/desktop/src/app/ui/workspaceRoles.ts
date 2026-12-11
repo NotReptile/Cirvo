@@ -1,6 +1,7 @@
 import { confirmDialog, promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
+import { roleDisplayName } from "../roleName";
 import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
@@ -79,8 +80,8 @@ export function renderWorkspaceRolesModal(embedded = false): string {
   const list = `
     <div class="roles-list">
       <div class="roles-list-header">
-        <span>Роли</span>
-        <button id="role-create" class="ghost">Создать роль</button>
+        <span>${t("modal.roles")}</span>
+        <button id="role-create" class="ghost">${t("roles.createRole")}</button>
       </div>
       <ul>
         ${rs.roles
@@ -88,9 +89,9 @@ export function renderWorkspaceRolesModal(embedded = false): string {
             (r) => `
           <li class="roles-list-item ${r.id === rs.selectedRoleId ? "active" : ""}" data-select-role="${r.id}" draggable="${isOwner && r.code !== "owner"}">
             <span class="role-color-dot" style="background:${r.color ?? "var(--text-mute)"};"></span>
-            <span class="role-name">${escapeHtml(r.name)}</span>
-            ${isAssistantWorkspaceRole(r) ? `<span class="role-badge">Бот</span>` : r.system ? `<span class="role-badge" data-tooltip="Встроенная роль">Системная</span>` : ""}
-            <span class="role-count" data-tooltip="Участников с ролью">${roleMemberCount(r)}</span>
+            <span class="role-name">${escapeHtml(roleDisplayName(r))}</span>
+            ${isAssistantWorkspaceRole(r) ? `<span class="role-badge">${t("roles.bot")}</span>` : r.system ? `<span class="role-badge" data-tooltip="${t("roles.builtInRole")}">${t("roles.system")}</span>` : ""}
+            <span class="role-count" data-tooltip="${t("roles.membersWithThisRole")}">${roleMemberCount(r)}</span>
           </li>
         `,
           )
@@ -101,50 +102,50 @@ export function renderWorkspaceRolesModal(embedded = false): string {
 
   const detail = (() => {
     if (!selected || !draft)
-      return `<div class="roles-empty">Выберите роль или создайте новую</div>`;
+      return `<div class="roles-empty">${t("roles.chooseARoleOrCreateOne")}</div>`;
     const dirty = workspaceRoleDraftIsDirty(selected, draft);
     const isAssistant = isAssistantWorkspaceRole(selected);
     const editable = mayEdit(selected);
     const ownRole = selected.memberUserIds.includes(actor) || selected.code === ws.role;
     const roleGroups = [
-      ["Управление", /^(workspace|role|member|audit|invite)\./],
-      ["Каналы", /^channel\./],
-      ["Сообщения", /^message\./],
-      ["Голос", /^voice\./],
+      [t("roles.management"), /^(workspace|role|member|audit|invite)\./],
+      [t("hk.cat.channels"), /^channel\./],
+      [t("hk.cat.messages"), /^message\./],
+      [t("volume.voice"), /^voice\./],
     ] as const;
     return `
       <div class="roles-detail">
         <div class="roles-detail-header">
-          <input id="role-name" class="role-name-input" aria-label="Название роли" value="${escapeHtml(draft.name)}" maxlength="64" ${!editable || selected.code === "owner" ? "disabled" : ""} />
-          ${!editable ? `<span class="settings-hint">Можно редактировать только роли ниже своей.</span>` : ""}
+          <input id="role-name" class="role-name-input" aria-label="${t("roles.roleName")}" value="${escapeHtml(draft.name === selected.name ? roleDisplayName(selected) : draft.name)}" maxlength="64" ${!editable || selected.code === "owner" ? "disabled" : ""} />
+          ${!editable ? `<span class="settings-hint">${t("roles.hierarchyLimit")}</span>` : ""}
         </div>
         <fieldset class="roles-fieldset" ${editable ? "" : "disabled"}>
         <div class="roles-detail-row">
           <label class="role-field">
-            <span>Цвет</span>
+            <span>${t("ap.accent.label")}</span>
             <input id="role-color" type="color" value="${escapeHtml(draft.color || "#888888")}" />
-            ${draft.color ? `<button id="role-color-clear" class="ghost" data-tooltip="Без цвета">✕</button>` : ""}
+            ${draft.color ? `<button id="role-color-clear" class="ghost" data-tooltip="${t("roles.noColor")}">✕</button>` : ""}
           </label>
           <label class="role-field">
-            <span>Приоритет роли</span>
+            <span>${t("roles.rolePriority")}</span>
             <input id="role-position" type="number" min="0" step="1" aria-describedby="role-position-hint" value="${draft.position}" />
           </label>
           <label class="role-field role-field-check">
             <input id="role-hoisted" type="checkbox" ${draft.hoisted ? "checked" : ""} />
-            <span>Отдельная секция в списке участников</span>
+            <span>${t("roles.separateGroupInTheMemberList")}</span>
           </label>
         </div>
-        <p id="role-position-hint" class="settings-hint">Чем больше число, тем выше роль в списке. Равные и более высокие роли защищены от изменений.</p>
+        <p id="role-position-hint" class="settings-hint">${t("roles.priorityHint")}</p>
         <div class="roles-detail-section">
-          <div class="roles-section-title">Права</div>
-          ${isAssistant ? `<div class="settings-hint">Права ассистента задаются системой.</div>` : roleGroups.map(([label, group]) => `<div class="role-permission-group">
+          <div class="roles-section-title">${t("roles.permissions")}</div>
+          ${isAssistant ? `<div class="settings-hint">${t("roles.assistantPermissionsHint")}</div>` : roleGroups.map(([label, group]) => `<div class="role-permission-group">
             <h5>${label}</h5><div class="roles-actions-grid">
             ${uiContext.ALL_PERMISSION_ACTIONS.filter((action) => group.test(action)).map(
               (a) => `
               <label class="role-action-check">
                 <input type="checkbox" data-role-action="${a}" ${draft.baseActionMask.includes(a) ? "checked" : ""}
                   ${ownRole && a === "role.manage" || !draft.baseActionMask.includes(a) && !canWorkspace(a, ws.id) ? "disabled" : ""} />
-                <span>${escapeHtml(uiContext.ACTION_LABELS_RU[a] ?? a)}</span>
+                <span>${escapeHtml(uiContext.actionLabel(a))}</span>
               </label>
             `,
             ).join("")}
@@ -152,14 +153,14 @@ export function renderWorkspaceRolesModal(embedded = false): string {
         </div>
         </fieldset>
         <div class="roles-detail-section">
-          <div class="roles-section-title">Участники (${roleMemberCount(selected)})</div>
+          <div class="roles-section-title">${t("roles.members", { count: roleMemberCount(selected) })}</div>
           <div class="roles-members-grid">
             ${renderRoleMembersAssignment(selected)}
           </div>
         </div>
         <div class="roles-detail-actions">
-          <button id="role-save" class="primary" ${editable && dirty && !rs.saving ? "" : "disabled"}>${rs.saving ? "Сохраняем…" : "Сохранить"}</button>
-          ${editable && !selected.system && !(ownRole && selected.baseActionMask.includes("role.manage")) ? `<button id="role-delete" class="danger">Удалить роль</button>` : ""}
+          <button id="role-save" class="primary" ${editable && dirty && !rs.saving ? "" : "disabled"}>${rs.saving ? t("roles.saving") : t("common.save")}</button>
+          ${editable && !selected.system && !(ownRole && selected.baseActionMask.includes("role.manage")) ? `<button id="role-delete" class="danger">${t("roles.deleteRole")}</button>` : ""}
           ${rs.error ? `<span class="roles-error">${escapeHtml(rs.error)}</span>` : ""}
         </div>
       </div>
@@ -173,7 +174,7 @@ export function renderWorkspaceRolesModal(embedded = false): string {
       <div class="modal modal-wide roles-modal" role="dialog">
         <div class="modal-header">
           <h3>${t("modal.roles")} · ${escapeHtml(ws.name)}</h3>
-          <button class="ghost modal-close-btn" data-modal-close>✕</button>
+          <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">✕</button>
         </div>
         ${editor}
       </div>
@@ -417,16 +418,16 @@ export function attachWorkspaceRolesHandlers(): void {
           const wsId = rs.workspaceId;
           if (!wsId) return;
           const nameRaw = await promptDialog({
-            title: "Новая роль",
-            label: "Название",
-            placeholder: "например, Модератор",
+            title: t("roles.newRole"),
+            label: t("workspace.name"),
+            placeholder: t("roles.roleNamePlaceholder"),
           });
           const name = nameRaw?.trim();
           if (!name) return;
           const codeRaw = await promptDialog({
-            title: "Код роли",
-            body: "Только латиница (a-z), цифры, _ и -. Должен быть уникален в воркспейсе.",
-            label: "Код",
+            title: t("roles.roleCode"),
+            body: t("roles.roleCodeHint"),
+            label: t("msg.code.plain"),
             initial: slugify(name),
           });
           const code = codeRaw?.trim();
@@ -596,9 +597,9 @@ export function attachWorkspaceRolesHandlers(): void {
           const sel = rs.roles.find((r) => r.id === rs.selectedRoleId);
           if (!wsId || !sel) return;
           const ok = await confirmDialog({
-            title: "Удалить роль",
-            body: `Удалить роль «${sel.name}»? Назначения участникам исчезнут.`,
-            confirmLabel: "Удалить",
+            title: t("roles.deleteRole"),
+            body: t("roles.deleteConfirm", { name: roleDisplayName(sel) }),
+            confirmLabel: t("common.delete"),
             danger: true,
           });
           if (!ok) return;
@@ -669,13 +670,13 @@ export function renderRoleMembersAssignment(role: WorkspaceRole): string {
         <span>${escapeHtml(member.displayName || member.username)}</span>
         <span class="role-member-sub">@${escapeHtml(member.username)}</span>
       </label>
-    ` : `<div class="settings-hint">Ассистент не участвует в воркспейсе.</div>`;
+    ` : `<div class="settings-hint">${t("roles.assistantNotInWorkspace")}</div>`;
   }
   // state.members — участники текущего канала. Для назначения нужны все
   // участники воркспейса; на данный момент в state.members лежат участники
   // ws (member-sidebar). Если пусто — лениво подсказываем загрузить.
   if (uiContext.state.members.length === 0) {
-    return `<div class="roles-empty">Откройте панель участников хотя бы раз, чтобы прогрузить список — он используется здесь же.</div>`;
+    return `<div class="roles-empty">${t("roles.memberListHint")}</div>`;
   }
   const sorted = uiContext.state.members.filter((member) => !member.bot).sort((a, b) =>
     (a.displayName || a.username).localeCompare(

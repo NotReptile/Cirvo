@@ -134,9 +134,9 @@ export function attachSettingsPrivacyHandlers(): void {
       const sid = btn.dataset.sessionId;
       if (!sid) return;
       const ok = await confirmDialog({
-        title: "Завершить сеанс",
-        body: "Refresh-токен этой сессии будет отозван. Устройство выйдет из аккаунта.",
-        confirmLabel: "Завершить",
+        title: t("privacy.endSession"),
+        body: t("privacy.endSessionBody"),
+        confirmLabel: t("privacy.end"),
         danger: true,
       });
       if (!ok) return;
@@ -161,9 +161,9 @@ export function attachSettingsPrivacyHandlers(): void {
         "click",
         async () => {
           const ok = await confirmDialog({
-            title: "Выйти со всех устройств?",
-            body: "Все сессии кроме текущей будут завершены.",
-            confirmLabel: "Выйти со всех",
+            title: t("privacy.endOthersConfirm"),
+            body: t("privacy.endOthersBody"),
+            confirmLabel: t("privacy.endOthers"),
             danger: true,
           });
           if (!ok) return;
@@ -175,7 +175,7 @@ export function attachSettingsPrivacyHandlers(): void {
             uiContext._sessions = (uiContext._sessions ?? []).filter(
               (s) => s.current,
             );
-            setTransientStatus(`Завершено сеансов: ${resp.revoked}`);
+            setTransientStatus(t("privacy.revokedCount", {count: resp.revoked}));
             render();
           } catch (err) {
             uiContext._sessionsError = describeError(err);

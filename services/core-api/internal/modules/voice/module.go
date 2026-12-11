@@ -77,10 +77,12 @@ type participantView struct {
 }
 
 type joinResponse struct {
-	ChannelID  string            `json:"channelId"`
-	Self       participantView   `json:"self"`
-	Others     []participantView `json:"others"`
-	LeaseOwner string            `json:"leaseOwner,omitempty"`
+	VoiceJoinSound  *string           `json:"voiceJoinSound,omitempty"`
+	VoiceLeaveSound *string           `json:"voiceLeaveSound,omitempty"`
+	ChannelID       string            `json:"channelId"`
+	Self            participantView   `json:"self"`
+	Others          []participantView `json:"others"`
+	LeaseOwner      string            `json:"leaseOwner,omitempty"`
 }
 
 type listResponse struct {
@@ -260,16 +262,17 @@ func (m *Module) publish(event string, workspaceID, channelID uuid.UUID, userID 
 	}
 }
 
-func readSelf(ctx context.Context, tx pgx.Tx, channelID, userID, sessionID, membershipID uuid.UUID, joinedAt time.Time) (participantView, error) {
+func readSelfMembership(ctx context.Context, tx pgx.Tx, channelID, userID, sessionID, membershipID uuid.UUID, joinedAt time.Time) (joinResponse, error) {
 	var (
 		username    string
 		displayName *string
 	)
+	response := joinResponse{ChannelID: channelID.String()}
 	var policy voicePolicy
 	err := tx.QueryRow(ctx,
-		`select u.username, u.display_name, wm.voice_muted, wm.voice_deafened, wm.voice_revision from users u join workspace_members wm on wm.user_id=u.id join channels c on c.workspace_id=wm.workspace_id where u.id=$1 and c.id=$2`, userID, channelID).Scan(&username, &displayName, &policy.ServerMuted, &policy.ServerDeafened, &policy.Revision)
+		`select u.username, u.display_name, wm.voice_muted, wm.voice_deafened, wm.voice_revision, c.voice_join_sound, c.voice_leave_sound from users u join workspace_members wm on wm.user_id=u.id join channels c on c.workspace_id=wm.workspace_id where u.id=$1 and c.id=$2`, userID, channelID).Scan(&username, &displayName, &policy.ServerMuted, &policy.ServerDeafened, &policy.Revision, &response.VoiceJoinSound, &response.VoiceLeaveSound)
 	if err != nil {
-		return participantView{}, err
+		return joinResponse{}, err
 	}
 	v := participantView{
 		voicePolicy:  policy,
@@ -282,7 +285,8 @@ func readSelf(ctx context.Context, tx pgx.Tx, channelID, userID, sessionID, memb
 	if displayName != nil {
 		v.DisplayName = *displayName
 	}
-	return v, nil
+	response.Self = v
+	return response, nil
 }
 
 func readOthers(ctx context.Context, tx pgx.Tx, channelID, sessionID uuid.UUID) ([]participantView, error) {

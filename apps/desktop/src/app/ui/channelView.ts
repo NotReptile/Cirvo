@@ -36,17 +36,18 @@ import { isVoiceSpeaking } from "./speaking";
 import { voiceDragAttributes } from "./voiceParticipantDrag";
 import { renderVoiceChannelView } from "./voiceView";
 import { canChannel, canWorkspace } from "./capabilities";
+import { channelAgeBadge, needsChannelAgeConfirmation } from "./channelAge";
 
 export function renderEmpty(): string {
   if (uiContext.state.workspaces.length === 0) {
     return `
       <div class="empty">
-        <p>У вас пока нет воркспейсов.</p>
-        <p>Создайте новый слева или присоединитесь по коду инвайта.</p>
+        <p>${t("chat.ui.noWorkspaces")}</p>
+        <p>${t("chat.ui.createOrJoin")}</p>
       </div>
     `;
   }
-  return `<div class="empty"><p>Выберите канал</p></div>`;
+  return `<div class="empty"><p>${t("chat.ui.chooseChannel")}</p></div>`;
 }
 
 // J.5: рендер sidebar'а каналов. Каналы группируются по `categoryId`;
@@ -85,7 +86,7 @@ export function renderChannelsBlock(): string {
   const orphanChannels = channelsByCat.get(null) ?? [];
   const orphanBlock =
     orphanChannels.length > 0
-      ? renderChannelCategory(null, "Без категории", orphanChannels, canManage)
+      ? renderChannelCategory(null, t("chat.ui.noCategory"), orphanChannels, canManage)
       : "";
   const catBlocks = categories
     .map((cat) =>
@@ -131,13 +132,14 @@ export function renderArchivedBlock(
       const cls = ch.id === uiContext.state.selectedChannelId ? "active" : "";
       const actions = canManage
         ? `<span class="channel-item-actions">
-             <button class="ghost channel-item-settings" data-ch-settings="${escapeHtml(ch.id)}" data-tooltip="Настройки канала" aria-label="Настройки канала">${icon("settings")}</button>
+             <button class="ghost channel-item-settings" data-ch-settings="${escapeHtml(ch.id)}" data-tooltip="${t("chat.ui.channelSettings")}" aria-label="${t("chat.ui.channelSettings")}">${icon("settings")}</button>
            </span>`
         : "";
       return `
         <li class="${cls} archived" data-ch="${escapeHtml(ch.id)}">
           <span class="channel-prefix">${channelPrefix(ch)}</span>
           <span class="channel-name"${ch.nameColor ? ` style="--channel-tint:${escapeHtml(ch.nameColor)}"` : ""}>${escapeHtml(ch.name)}</span>
+          ${channelAgeBadge(ch)}
           ${actions}
         </li>
       `;
@@ -173,13 +175,13 @@ export function renderChannelCategory(
     ? `data-create-in-category="${escapeHtml(category.id)}"`
     : `data-create-orphan="1"`;
   const addBtn = canManage
-    ? `<button class="ghost ch-category-add" ${createDataAttr} data-tooltip="Создать канал" aria-label="Создать канал">${icon("plus")}</button>`
+    ? `<button class="ghost ch-category-add" ${createDataAttr} data-tooltip="${t("chat.ui.createChannel")}" aria-label="${t("chat.ui.createChannel")}">${icon("plus")}</button>`
     : "";
   // ⚙ для управления самой категорией (rename/delete) — только для реальных
   // (не orphan) категорий и canManage.
   const settingsBtn =
     canManage && category
-      ? `<button class="ghost ch-category-settings" data-category-id="${escapeHtml(category.id)}" data-tooltip="Управление категорией" aria-label="Управление категорией">${icon("settings")}</button>`
+      ? `<button class="ghost ch-category-settings" data-category-id="${escapeHtml(category.id)}" data-tooltip="${t("chat.ui.manageCategory")}" aria-label="${t("chat.ui.manageCategory")}">${icon("settings")}</button>`
       : "";
   const collapseAttr = category
     ? `data-category-collapse="${escapeHtml(category.id)}"`
@@ -204,13 +206,14 @@ export function renderChannelCategory(
         ch.kind === "voice" ? renderVoiceInlineParticipants(ch.id) : "";
       const actions = canManage
         ? `<span class="channel-item-actions">
-             <button class="ghost channel-item-settings" data-ch-settings="${escapeHtml(ch.id)}" data-tooltip="Настройки канала" aria-label="Настройки канала">${icon("settings")}</button>
+             <button class="ghost channel-item-settings" data-ch-settings="${escapeHtml(ch.id)}" data-tooltip="${t("chat.ui.channelSettings")}" aria-label="${t("chat.ui.channelSettings")}">${icon("settings")}</button>
            </span>`
         : "";
       return `
         <li class="${cls}" data-ch="${escapeHtml(ch.id)}" data-cat-id="${escapeHtml(catId ?? "")}"${ch.kind === "voice" && !ch.archivedAt ? ' data-voice-drop' : ""}${canManage ? ' draggable="true"' : ""}>
           <span class="channel-prefix">${channelPrefix(ch)}</span>
           <span class="channel-name"${ch.nameColor ? ` style="--channel-tint:${escapeHtml(ch.nameColor)}"` : ""}>${escapeHtml(ch.name)}</span>
+          ${channelAgeBadge(ch)}
           ${badge}
           ${actions}
         </li>
@@ -298,7 +301,7 @@ export function renderVoiceInlineParticipants(channelId: string): string {
 // G.8: список DM в ch-panel-body (заменяет renderChannelsBlock в dm-mode).
 export function renderDMSidebarList(): string {
   if (uiContext.state.dmsLoading && uiContext.state.dms.length === 0) {
-    return `<div class="ch-panel-empty">Загрузка…</div>`;
+    return `<div class="ch-panel-empty">${t("common.loading")}</div>`;
   }
   const items = [...uiContext.state.dms]
     .sort((a, b) => {
@@ -333,19 +336,19 @@ export function renderDMSidebarList(): string {
             ${presence.customStatus ? `<span class="dm-item-sub">${escapeHtml(presence.customStatus)}</span>` : ""}
           </span>
           ${badge}
-          <button class="ghost dm-item-close" data-dm-close="${escapeHtml(d.channelId)}" data-tooltip="Скрыть из списка" aria-label="Скрыть">${icon("x", { size: 14 })}</button>
+          <button class="ghost dm-item-close" data-dm-close="${escapeHtml(d.channelId)}" data-tooltip="${t("chat.ui.hideConversation")}" aria-label="${t("chat.ui.hide")}">${icon("x", { size: 14 })}</button>
         </li>
       `;
     })
     .join("");
   return `
     <div class="section-title dm-list-title">
-      <span>Прямые сообщения</span>
-      <button id="dm-find-btn" class="ghost ch-category-add" data-tooltip="Найти или начать беседу" aria-label="Найти">${icon("plus")}</button>
+      <span>${t("chat.ui.dmSection")}</span>
+      <button id="dm-find-btn" class="ghost ch-category-add" data-tooltip="${t("chat.ui.findConversation")}" aria-label="${t("chat.ui.find")}">${icon("plus")}</button>
     </div>
     ${
       uiContext.state.dms.length === 0
-        ? `<div class="ch-panel-empty">Пока нет личных бесед. Нажми <strong>+</strong> или открой DM из профиля участника.</div>`
+        ? `<div class="ch-panel-empty">${t("chat.ui.noConversations")}</div>`
         : `<ul class="dm-list">${items}</ul>`
     }
   `;
@@ -417,7 +420,7 @@ export function renderFriendsSection(): string {
                    <button class="friends-act danger" data-friend-remove-confirm="${escapeHtml(f.userId)}" data-tooltip="${t("friends.remove")}">✕</button>`;
             return `
           <li class="friends-row" data-friend-profile="${escapeHtml(f.userId)}">
-            <button class="dm-home-avatar profile-avatar-button" data-profile-user="${escapeHtml(f.userId)}" aria-label="Профиль ${escapeHtml(name)}">
+            <button class="dm-home-avatar profile-avatar-button" data-profile-user="${escapeHtml(f.userId)}" aria-label="${t("chat.ui.profileOf", { name: escapeHtml(name) })}">
               ${renderAvatar({ avatarMediaId: f.avatarMediaId, fallbackText: name, sizePx: 36 })}
               ${f.status === "blocked" ? "" : `<span class="presence-dot ${presenceDotClass(effMode)}"></span>`}
             </button>
@@ -497,7 +500,7 @@ export function renderDMChannelView(dm: DMItem): string {
   return `
     <header class="channel-header dm-channel-header">
       <div class="dm-header-info">
-        <button class="dm-header-avatar profile-avatar-button" data-profile-user="${escapeHtml(dm.peer.userId)}" aria-label="Профиль ${escapeHtml(name)}">
+        <button class="dm-header-avatar profile-avatar-button" data-profile-user="${escapeHtml(dm.peer.userId)}" aria-label="${t("chat.ui.profileOf", { name: escapeHtml(name) })}">
           ${renderAvatar({ avatarMediaId: dm.peer.avatarMediaId, fallbackText: name, sizePx: 36 })}
           <span class="presence-dot ${presenceDotClass(effMode)}"></span>
         </button>
@@ -530,6 +533,7 @@ export function renderDMChannelView(dm: DMItem): string {
         ${icon("paperclip")}
         <input type="file" id="attach-input" multiple hidden />
       </label>
+      <div class="composer-field">
       <textarea
         name="body"
         rows="1"
@@ -538,8 +542,12 @@ export function renderDMChannelView(dm: DMItem): string {
         placeholder="${t("dm.composer.message_for", { name: escapeHtml(name) })}"
       >
 ${escapeHtml(loadDraft(dm.channelId))}</textarea>
-      <button type="button" id="composer-emoji" class="composer-emoji-btn" data-tooltip="${t("chat.composer.emoji")}">${icon("smile")}</button>
-      <button type="submit" aria-label="${t("chat.send.action")}" ${uploading ? "disabled" : ""}>${uploading ? "…" : icon("send", { size: 17 })}</button>
+      <div class="composer-mentions" aria-hidden="true" hidden></div>
+      </div>
+      <div class="composer-actions">
+        <button type="button" id="composer-emoji" class="composer-emoji-btn" data-tooltip="${t("chat.composer.emoji")}">${icon("smile", { size: 18 })}</button>
+        <button type="submit" aria-label="${t("chat.send.action")}" ${uploading ? "disabled" : ""}>${uploading ? "…" : icon("send", { size: 17 })}</button>
+      </div>
     </form>
   `;
 }
@@ -568,9 +576,9 @@ export function channelPrefix(ch: Channel): string {
 // раздельно в sidebar; теперь сгруппированы по верхнему правому глифу.
 export async function createCategoryFlow(wsId: string): Promise<void> {
   const raw = await promptDialog({
-    title: "Новая категория",
-    label: "Название",
-    placeholder: "Игры, Музыка, ...",
+    title: t("chat.ui.newCategory"),
+    label: t("pw.name.ph"),
+    placeholder: t("chat.ui.categoryExample"),
   });
   const name = raw?.trim();
   if (!name) return;
@@ -594,10 +602,10 @@ export function renderWorkspaceHeaderMenu(
   const isOwnerOrAdmin = canWorkspace("workspace.update", ws.id);
   return `
     <div class="ws-menu" role="menu">
-      ${canWorkspace("invite.manage", ws.id) ? `<button class="ws-menu-item" data-ws-menu="invite">${icon("plus", { size: 14 })}<span>Пригласить</span></button>` : ""}
-      ${isOwnerOrAdmin ? `<button class="ws-menu-item" data-ws-menu="settings">${icon("settings", { size: 14 })}<span>Настройки сервера</span></button>` : ""}
-      ${canWorkspace("channel.create", ws.id) ? `<button class="ws-menu-item" data-ws-menu="create-channel">${icon("channel-text", { size: 14 })}<span>Создать канал</span></button>` : ""}
-      ${canWorkspace("channel.update", ws.id) ? `<button class="ws-menu-item" data-ws-menu="create-category">${icon("plus", { size: 14 })}<span>Создать категорию</span></button>` : ""}
+      ${canWorkspace("invite.manage", ws.id) ? `<button class="ws-menu-item" data-ws-menu="invite">${icon("plus", { size: 14 })}<span>${t("menu.invite")}</span></button>` : ""}
+      ${isOwnerOrAdmin ? `<button class="ws-menu-item" data-ws-menu="settings">${icon("settings", { size: 14 })}<span>${t("chat.ui.serverSettings")}</span></button>` : ""}
+      ${canWorkspace("channel.create", ws.id) ? `<button class="ws-menu-item" data-ws-menu="create-channel">${icon("channel-text", { size: 14 })}<span>${t("chat.ui.createChannel")}</span></button>` : ""}
+      ${canWorkspace("channel.update", ws.id) ? `<button class="ws-menu-item" data-ws-menu="create-category">${icon("plus", { size: 14 })}<span>${t("chat.ui.createCategory")}</span></button>` : ""}
       ${uiContext.state.me?.isRoot ? `<button class="ws-menu-item ws-menu-admin" id="open-admin" data-ws-menu="admin">${icon("shield", {size:14})}<span>${t("modal.admin")}</span></button>` : ""}
     </div>
   `;
@@ -609,15 +617,15 @@ export function renderInviteRow(i: Invite): string {
     <li data-invite="${escapeHtml(i.id)}"${isInviteExpired(i.expiresAt) ? ` class="invite-expired"` : ""}>
       <code class="invite-code">${escapeHtml(i.code)}</code>
       <span class="invite-meta">${i.usedCount}/${i.maxUses === 0 ? "∞" : i.maxUses}${expiry ? ` · ${escapeHtml(expiry)}` : ""}</span>
-      <button class="ghost invite-copy" data-code="${escapeHtml(i.code)}" data-tooltip="Копировать код">⧉</button>
-      <button class="ghost invite-revoke" data-invite="${escapeHtml(i.id)}" data-tooltip="Отозвать">✕</button>
+      <button class="ghost invite-copy" data-code="${escapeHtml(i.code)}" data-tooltip="${t("chat.ui.copyInvite")}">⧉</button>
+      <button class="ghost invite-revoke" data-invite="${escapeHtml(i.id)}" data-tooltip="${t("chat.ui.revoke")}">✕</button>
     </li>
   `;
 }
 
 export function renderInviteTtlSelect(): string {
-  return `<select name="ttl" aria-label="Срок действия">${INVITE_TTL_OPTIONS.map(
-    (o) => `<option value="${o.value}">${o.label}</option>`,
+  return `<select name="ttl" aria-label="${t("chat.ui.expires")}">${INVITE_TTL_OPTIONS.map(
+    (o) => `<option value="${o.value}">${t(o.labelKey)}</option>`,
   ).join("")}</select>`;
 }
 
@@ -629,9 +637,9 @@ export function renderInvitesModal(): string {
   // иначе при одних отозванных инвайтах получался пустой список без подписи.
   const activeInvites = uiContext.state.invites.filter((i) => !i.revokedAt);
   const list = uiContext.state.invitesLoading
-    ? `<div class="invites-empty">Загрузка…</div>`
+    ? `<div class="invites-empty">${t("common.loading")}</div>`
     : activeInvites.length === 0
-      ? `<div class="invites-empty">Активных инвайтов нет</div>`
+      ? `<div class="invites-empty">${t("chat.ui.noInvites")}</div>`
       : `<ul class="invite-list">${activeInvites.map(renderInviteRow).join("")}</ul>`;
   return `
     <div class="modal-backdrop" data-modal-close>
@@ -642,38 +650,15 @@ export function renderInvitesModal(): string {
         </div>
         <div class="modal-body">
           <form id="create-invite" class="inline-form">
-            <input name="maxUses" type="number" min="0" max="10000" placeholder="макс. использований (0 = ∞)" />
+            <input name="maxUses" type="number" min="0" max="10000" placeholder="${t("chat.ui.maxUses")}" />
             ${renderInviteTtlSelect()}
-            <button type="submit" class="primary">Создать инвайт</button>
+            <button type="submit" class="primary">${t("chat.ui.createInvite")}</button>
           </form>
           ${list}
         </div>
       </div>
     </div>
   `;
-}
-
-// J.3: per-channel NSFW-ack. Ключ хранится только локально — на новом
-// клиенте/девайсе юзер увидит overlay снова, это «фичерное» поведение
-// (Discord так же). Не реализуем server-side ack — он бы только нагружал API.
-export function nsfwAckKey(channelId: string): string {
-  return `cirvo:nsfw-ack:${channelId}`;
-}
-
-export function hasNsfwAck(channelId: string): boolean {
-  try {
-    return localStorage.getItem(nsfwAckKey(channelId)) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function setNsfwAck(channelId: string): void {
-  try {
-    localStorage.setItem(nsfwAckKey(channelId), "1");
-  } catch {
-    /* quota / disabled */
-  }
 }
 
 // Wave 9: форум-вью — карточки постов (title, автор, превью, счётчик,
@@ -719,6 +704,7 @@ export function renderForumView(channel: Channel): string {
     <header class="channel-header">
       <div class="channel-header-title">
         <h2>${channelPrefix(channel)}<span class="channel-header-name">${escapeHtml(channel.name)}</span></h2>
+        ${channelAgeBadge(channel)}
         ${isArchived ? `<span class="channel-archived-badge">${t("chat.header.archived")}</span>` : ""}
         ${channel.topic ? `<span class="channel-header-sep">·</span><span class="channel-header-topic">${escapeHtml(channel.topic)}</span>` : ""}
       </div>
@@ -734,35 +720,26 @@ export function renderForumView(channel: Channel): string {
 }
 
 export function renderChannelView(channel: Channel): string {
-  if (channel.kind === "voice") {
-    return renderVoiceChannelView(channel);
-  }
-  // Wave 9: форум — список постов вместо message-стрима.
-  if (channel.kind === "forum") {
-    return renderForumView(channel);
-  }
-  const attachments = uiContext.state.attachmentDrafts.get(channel.id);
-  const uploading = (attachments?.uploading ?? 0) > 0;
-  // J.3: NSFW gate — показываем overlay до явного подтверждения.
-  // DM-каналы исключаем (там нет per-channel настройки).
-  if (channel.kind === "text" && channel.isNsfw && !hasNsfwAck(channel.id)) {
+  if (needsChannelAgeConfirmation(channel)) {
     return `
       <div class="nsfw-gate">
         <div class="nsfw-gate-card">
-          <h2>Канал помечен 18+</h2>
+          <h2>${t("chat.ui.ageRestricted")}</h2>
           <p>
-            Канал <strong>#${escapeHtml(channel.name)}</strong> может содержать материалы,
-            подходящие только для взрослых. Если тебе ещё нет 18 или ты не хочешь видеть
-            такой контент — закрой канал.
+            ${t("chat.ui.ageWarning", { name: escapeHtml(channel.name) })}
           </p>
           <div class="nsfw-gate-actions">
-            <button id="nsfw-decline" class="ghost">Назад</button>
-            <button id="nsfw-accept" class="primary" data-channel-id="${escapeHtml(channel.id)}">Мне исполнилось 18, продолжить</button>
+            <button id="nsfw-decline" class="ghost">${t("chat.ui.back")}</button>
+            <button id="nsfw-accept" class="primary">${t("chat.ui.ageConfirm")}</button>
           </div>
         </div>
       </div>
     `;
   }
+  if (channel.kind === "voice") return renderVoiceChannelView(channel);
+  if (channel.kind === "forum") return renderForumView(channel);
+  const attachments = uiContext.state.attachmentDrafts.get(channel.id);
+  const uploading = (attachments?.uploading ?? 0) > 0;
   // Wave 8: архивный канал — read-only (бэк отдаст 403 на POST в любом случае).
   const isArchived = !!channel.archivedAt;
   // Wave 9: в тредах (постах форума) композер работает как в тексте.
@@ -794,6 +771,7 @@ export function renderChannelView(channel: Channel): string {
       <div class="channel-header-title">
         ${breadcrumb}
         <h2>${channelPrefix(channel)}<span class="channel-header-name">${escapeHtml(channel.name)}</span></h2>
+        ${channelAgeBadge(channel)}
         ${isArchived ? `<span class="channel-archived-badge">${t("chat.header.archived")}</span>` : ""}
         ${channel.topic ? `<span class="channel-header-sep">·</span><span class="channel-header-topic">${escapeHtml(channel.topic)}</span>` : ""}
       </div>
@@ -828,6 +806,7 @@ export function renderChannelView(channel: Channel): string {
         ${icon("paperclip")}
         <input type="file" id="attach-input" multiple hidden ${canSend && canChannel("message.attach", channel.id) ? "" : "disabled"} />
       </label>
+      <div class="composer-field">
       <textarea
         name="body"
         rows="1"
@@ -847,9 +826,13 @@ export function renderChannelView(channel: Channel): string {
         ${canSend ? "" : "disabled"}
       >
 ${escapeHtml(canSend ? loadDraft(channel.id) : "")}</textarea>
-      ${channel.kind === "text" && canSend && canChannel("message.mention", channel.id) ? `<button type="button" id="composer-assistant" data-assistant-visible hidden aria-label="Спросить ассистента" data-tooltip="Спросить ассистента">${icon("assistant")}</button>` : ""}
-      <button type="button" id="composer-emoji" class="composer-emoji-btn" data-tooltip="${t("chat.composer.emoji")}" ${canSend ? "" : "disabled"}>${icon("smile")}</button>
-      <button type="submit" aria-label="${t("chat.send.action")}" ${canSend && !uploading && slowModeRemainingSec(channel.id) === 0 ? "" : "disabled"}>${uploading ? "…" : icon("send", { size: 17 })}</button>
+      <div class="composer-mentions" aria-hidden="true" hidden></div>
+      </div>
+      <div class="composer-actions">
+        ${channel.kind === "text" && canSend && canChannel("message.mention", channel.id) ? `<button type="button" id="composer-assistant" class="composer-emoji-btn" data-assistant-visible hidden aria-label="${t("chat.ui.askAssistant")}" data-tooltip="${t("chat.ui.askAssistant")}">${icon("composer-spark", { size: 18 })}</button>` : ""}
+        <button type="button" id="composer-emoji" class="composer-emoji-btn" data-tooltip="${t("chat.composer.emoji")}" ${canSend ? "" : "disabled"}>${icon("smile", { size: 18 })}</button>
+        <button type="submit" aria-label="${t("chat.send.action")}" ${canSend && !uploading && slowModeRemainingSec(channel.id) === 0 ? "" : "disabled"}>${uploading ? "…" : icon("send", { size: 17 })}</button>
+      </div>
     </form>
   `;
 }

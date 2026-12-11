@@ -17,6 +17,21 @@
 
 .voice-tile.has-video .voice-screen-loading { display: none; }
 
+.voice-tile[data-voice-stream] video[hidden] { display: none; }
+.voice-pip-placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 18px;
+  color: #d3d8e6;
+  text-align: center;
+  font-size: 13px;
+}
+.voice-tile-audio-status { display: inline-flex; align-items: center; }
+
 .voice-stream-select {
   position: absolute;
   z-index: 1;

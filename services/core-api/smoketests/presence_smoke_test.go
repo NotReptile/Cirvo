@@ -31,6 +31,7 @@ func testPresenceStatusConsistency(t *testing.T) {
 	}
 	type status struct {
 		PresenceMode, CustomStatus, UpdatedAt string
+		PresenceExpiresAt                     *string
 		AutoIdle                              *bool
 	}
 	get := func() status {
@@ -83,13 +84,26 @@ func testPresenceStatusConsistency(t *testing.T) {
 	if denied.PresenceMode != "dnd" || denied.UpdatedAt != dnd.UpdatedAt {
 		t.Fatal("automatic idle overwrote manual DND")
 	}
-	invisible := put(map[string]any{"mode": "invisible", "customStatus": "self only"})
+	invisible := put(map[string]any{"mode": "invisible", "customStatus": "self only", "durationMinutes": 15})
+	if invisible.PresenceExpiresAt == nil {
+		t.Fatal("self status update did not return expiry")
+	}
+	refreshed := get()
+	if refreshed.PresenceExpiresAt == nil || *refreshed.PresenceExpiresAt != *invisible.PresenceExpiresAt {
+		t.Fatal("self profile did not preserve expiry")
+	}
 	if invisible.PresenceMode != "invisible" || invisible.CustomStatus != "self only" {
 		t.Fatal("self lost private invisible state")
 	}
 	var profile status
-	mustJSON(t, request("GET", "/api/v1/users/"+owner.User.ID, peer.AccessToken, nil, 200), &profile)
-	if profile.PresenceMode != "offline" || profile.CustomStatus != "" || profile.AutoIdle != nil {
+	publicProfile := request("GET", "/api/v1/users/"+owner.User.ID, peer.AccessToken, nil, 200)
+	var fields map[string]json.RawMessage
+	mustJSON(t, publicProfile, &fields)
+	if _, exists := fields["presenceExpiresAt"]; exists {
+		t.Fatal("public profile included private expiry")
+	}
+	mustJSON(t, publicProfile, &profile)
+	if profile.PresenceMode != "offline" || profile.CustomStatus != "" || profile.AutoIdle != nil || profile.PresenceExpiresAt != nil {
 		t.Fatal("profile disclosed invisible state")
 	}
 	var members struct {
@@ -125,22 +139,29 @@ func testPresenceStatusConsistency(t *testing.T) {
 	if err := dbPool.QueryRow(context.Background(), `select payload from realtime_events where event_type = 'presence.self.updated' and user_id = $1 order by seq desc limit 1`, owner.User.ID).Scan(&private); err != nil {
 		t.Fatal(err)
 	}
-	var own struct{ Mode, CustomStatus, SessionID string }
+	var own struct{ Mode, CustomStatus, SessionID, PresenceExpiresAt string }
 	if err := json.Unmarshal(private, &own); err != nil {
 		t.Fatal(err)
 	}
-	if own.Mode != "invisible" || own.CustomStatus != "self only" || own.SessionID != owner.SessionID {
+	if own.Mode != "invisible" || own.CustomStatus != "self only" || own.SessionID != owner.SessionID || own.PresenceExpiresAt != *invisible.PresenceExpiresAt {
 		t.Fatal("private self event contract wrong")
 	}
 	var public []byte
 	if err := dbPool.QueryRow(context.Background(), `select payload from realtime_events where event_type = 'presence.updated' and user_id = $1 and payload->>'userId' = $2 order by seq desc limit 1`, peer.User.ID, owner.User.ID).Scan(&public); err != nil {
 		t.Fatal(err)
 	}
-	var shared struct{ Mode, CustomStatus string }
+	var shared struct {
+		Mode, CustomStatus string
+		PresenceExpiresAt  json.RawMessage
+	}
 	if err := json.Unmarshal(public, &shared); err != nil {
 		t.Fatal(err)
 	}
-	if shared.Mode != "offline" || shared.CustomStatus != "" {
+	if shared.Mode != "offline" || shared.CustomStatus != "" || shared.PresenceExpiresAt != nil {
 		t.Fatal("public realtime disclosed invisible state")
+	}
+	forever := put(map[string]any{"mode": "invisible", "durationMinutes": 0})
+	if forever.PresenceExpiresAt != nil || get().PresenceExpiresAt != nil {
+		t.Fatal("permanent status did not clear the expiry")
 	}
 }

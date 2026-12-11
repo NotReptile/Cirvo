@@ -1,3 +1,4 @@
+import { systemMessageText } from "../systemMessage";
 import { t } from "../i18n";
 import {flagMarkup} from "../flags";
 import { emojiImage, emojiLabel, replaceEmojiTokens } from "../emojiToken";
@@ -43,8 +44,8 @@ export function renderPendingUploads(uploads: PendingUpload[] = []): string {
         .map(
           (a) => `
         <div class="pending-chip" data-pending="${escapeHtml(a.id)}">
-          <span>${isImage(a.contentType) ? "🖼" : "📄"} ${escapeHtml(a.filename || "файл")} · ${formatBytes(a.sizeBytes)}</span>
-          <button class="ghost pending-remove" data-id="${escapeHtml(a.id)}" data-tooltip="Убрать">✕</button>
+          <span>${isImage(a.contentType) ? "🖼" : "📄"} ${escapeHtml(a.filename || t("chat.ui.file"))} · ${formatBytes(a.sizeBytes)}</span>
+          <button class="ghost pending-remove" data-id="${escapeHtml(a.id)}" data-tooltip="${t("chat.ui.remove")}">✕</button>
         </div>
       `,
         )
@@ -107,14 +108,14 @@ export function renderAttachment(a: Attachment): string {
   if (isImage(a.contentType)) {
     const previewUrl = a.contentType.toLowerCase() === "image/gif" ? a.url : a.url + "/thumb";
     return `<div class="attach-image" data-media-url="${escapeHtml(previewUrl)}" data-full-url="${escapeHtml(a.url)}" data-filename="${escapeHtml(a.filename || "image")}">
-              <div class="attach-image-loader">Загрузка изображения…</div>
+              <div class="attach-image-loader">${t("chat.ui.loadingImage")}</div>
             </div>`;
   }
   return `
     <a class="attach-file" data-media-url="${escapeHtml(a.url)}" data-filename="${escapeHtml(a.filename || "file")}" href="#">
       <span class="attach-icon">📄</span>
       <div>
-        <div class="attach-name">${escapeHtml(a.filename || "файл")}</div>
+        <div class="attach-name">${escapeHtml(a.filename || t("chat.ui.file"))}</div>
         <div class="attach-meta">${escapeHtml(a.contentType)} · ${formatBytes(a.sizeBytes)}</div>
       </div>
     </a>
@@ -136,16 +137,16 @@ export function formatBytes(bytes: number): string {
 // state.members + state.me; неизвестные UUID показываются как «кто-то».
 export function reactionTooltip(emoji: string, agg: ReactionAgg): string {
   const ids = agg.userIds ?? [];
-  if (ids.length === 0) return `${emojiLabel(emoji)} · реакций: ${agg.count}`;
+  if (ids.length === 0) return t("chat.ui.reactionCount", { emoji: emojiLabel(emoji), count: agg.count });
   const names = ids.map((id) => {
-    if (id === uiContext.state.me?.id) return "Вы";
+    if (id === uiContext.state.me?.id) return t("chat.ui.you");
     const m = uiContext.state.members.find((mm) => mm.userId === id);
-    return m?.displayName || m?.username || "кто-то";
+    return m?.displayName || m?.username || t("chat.ui.someone");
   });
   const head = names.slice(0, 6);
   const rest = names.length - head.length;
   let list = head.join(", ");
-  if (rest > 0) list += ` и ещё ${rest}`;
+  if (rest > 0) list += t("chat.ui.andMore", { count: rest });
   return `${list} — ${emojiLabel(emoji)}`;
 }
 
@@ -169,7 +170,7 @@ export function renderReplySnippet(reply: ReplySnippet | undefined): string {
   });
   const color = member ? getUserColor(member.userId, member.role) : undefined;
   const authorStyle = color ? ` style="color:${color};"` : "";
-  return `<div class="reply-snippet" data-jump-id="${escapeHtml(reply.messageId)}" data-tooltip="Перейти к исходному">
+  return `<div class="reply-snippet" data-jump-id="${escapeHtml(reply.messageId)}" data-tooltip="${t("chat.ui.original")}">
     <span class="reply-arrow">${icon("reply", { size: 14 })}</span>
     ${avatar}
     <span class="reply-author"${authorStyle}>${escapeHtml(author)}</span>
@@ -182,15 +183,15 @@ export function renderReplyBar(): string {
   if (!r) return "";
   if (r.deleted) {
     return `<div class="reply-bar">
-      <span class="muted">Отвечаем на удалённое сообщение</span>
-      <button class="ghost reply-cancel" data-tooltip="Отменить ответ">✕</button>
+      <span class="muted">${t("chat.ui.replyDeleted")}</span>
+      <button class="ghost reply-cancel" data-tooltip="${t("chat.ui.cancelReply")}">✕</button>
     </div>`;
   }
   const author = r.authorId === "assistant" ? t("assistant.author") : describePeer(r.authorId);
   return `<div class="reply-bar">
     <span class="reply-arrow">↩</span>
-    <span>В ответ <b>${escapeHtml(author)}</b>: ${escapeHtml(r.body)}</span>
-    <button class="ghost reply-cancel" data-tooltip="Отменить ответ">✕</button>
+    <span>${t("chat.ui.replyTo")} <b>${escapeHtml(author)}</b>: ${escapeHtml(r.body)}</span>
+    <button class="ghost reply-cancel" data-tooltip="${t("chat.ui.cancelReply")}">✕</button>
   </div>`;
 }
 
@@ -213,14 +214,11 @@ export function renderJumpToUnread(): string {
 }
 
 export function pluralizeNew(n: number): string {
-  return n % 10 === 1 && n % 100 !== 11 ? "новое" : "новых";
+  return n % 10 === 1 && n % 100 !== 11 ? t("chat.ui.newOne") : t("chat.ui.newMany");
 }
 
 export function renderMessage(m: Message, grouped: boolean = false): string {
   const assistant = m.kind === "bot_assistant";
-  // H.9: system-сообщения — плашка без аватара/реакций/edit/reply. body —
-  // fallback-текст с бэка; resolveSystemText даёт более точную русскую
-  // формулировку, если автор в state.members (свежие данные).
   if (m.kind && m.kind !== "user" && !assistant) {
     return renderSystemMessage(m);
   }
@@ -231,9 +229,9 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
     !uiContext.state.revealedBlocked.has(m.id)
   ) {
     return `
-      <div class="message message-blocked" data-reveal-blocked="${escapeHtml(m.id)}" data-tooltip="Нажми, чтобы показать">
-        <span>Сообщение заблокированного пользователя</span>
-        <button class="ghost">Показать</button>
+      <div class="message message-blocked" data-reveal-blocked="${escapeHtml(m.id)}" data-tooltip="${t("chat.ui.clickShow")}">
+        <span>${t("chat.ui.blockedMessage")}</span>
+        <button class="ghost">${t("chat.ui.show")}</button>
       </div>
     `;
   }
@@ -258,7 +256,7 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
     : "";
   const avatarHtml = assistant
     ? `<button class="message-avatar assistant-avatar" type="button" data-assistant-profile aria-haspopup="dialog" aria-label="${t("assistant.author")}">${icon("assistant", {size:20})}</button>`
-    : `<button class="profile-avatar-button" data-profile-user="${escapeHtml(m.authorId)}" aria-label="Профиль ${escapeHtml(authorName)}">${renderAvatar({
+    : `<button class="profile-avatar-button" data-profile-user="${escapeHtml(m.authorId)}" aria-label="${t("chat.ui.profileOf", { name: escapeHtml(authorName) })}">${renderAvatar({
     avatarMediaId: appearance.avatarMediaId,
     fallbackText: authorName,
     sizePx: 40,
@@ -278,8 +276,8 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
           <form class="edit-form" data-edit-id="${escapeHtml(m.id)}">
             <textarea name="body" rows="1" autofocus>
 ${escapeHtml(m.body)}</textarea>
-            <button type="submit" class="primary">Сохранить</button>
-            <button type="button" class="ghost cancel-edit" data-id="${escapeHtml(m.id)}">Отмена</button>
+            <button type="submit" class="primary">${t("common.save")}</button>
+            <button type="button" class="ghost cancel-edit" data-id="${escapeHtml(m.id)}">${t("common.cancel")}</button>
           </form>
         </div>
       </div>
@@ -327,7 +325,7 @@ ${escapeHtml(m.body)}</textarea>
     <div class="message${assistant ? " assistant-message" : ""}${groupedCls}${pinnedCls}" data-id="${escapeHtml(m.id)}">
       ${avatarSlot}
       <div class="message-content${card}">
-      ${m.isPinned ? `<div class="message-pin-badge" data-tooltip="Закреплённое сообщение">${icon("pin", { size: 12 })}</div>` : ""}
+      ${m.isPinned ? `<div class="message-pin-badge" data-tooltip="${t("chat.ui.pinnedMessage")}">${icon("pin", { size: 12 })}</div>` : ""}
       ${renderReplySnippet(m.replyTo)}
       ${metaBlock}
       ${m.body ? `<div class="message-body${assistant ? " assistant-message-body" : ""}">${assistant ? renderAssistantBody(m.body) : renderBody(m.body, m.mentionEveryone, true)}</div>` : ""}
@@ -386,13 +384,7 @@ export function renderSystemMessage(m: Message): string {
         : m.kind === "system_channel_event"
           ? "pencil"
           : "smile";
-  // Имя автора режется через state.members (свежий displayName) с
-  // фолбэком на body (бэк уже подставил displayName при создании).
-  const authorName = describePeer(m.authorId);
-  // body уже содержит читабельный текст. Если в state.members есть
-  // displayName новее, чем на момент join'а, не подменяем — body —
-  // зафиксированный «срез истории», как и должно быть для плашки.
-  const text = m.body || `${authorName} (${m.kind})`;
+  const text = systemMessageText(m) || describePeer(m.authorId);
   return `
     <div class="message message-system" data-id="${escapeHtml(m.id)}">
       <span class="message-system-icon">${icon(iconName, { size: 16 })}</span>

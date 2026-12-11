@@ -104,7 +104,7 @@ var defaultRoles = []defaultRole{
 		Hoisted:  true,
 		Actions: []string{
 			"channel.create", "channel.update", "channel.delete", "channel.manage_members",
-			"message.moderate", "invite.manage", "audit.read", "member.manage_role", "member.kick",
+			"message.moderate", "message.bypass_slow_mode", "invite.manage", "audit.read", "member.manage_role", "member.kick",
 			"message.write", "message.react", "message.attach", "message.mention", "message.mention_everyone",
 			"workspace.update", "workspace.delete", "role.manage",
 			"voice.move_members", "voice.mute_members", "voice.deafen_members", "voice.disconnect_members",
@@ -119,7 +119,7 @@ var defaultRoles = []defaultRole{
 		Hoisted:  true,
 		Actions: []string{
 			"channel.create", "channel.update", "channel.delete", "channel.manage_members",
-			"message.moderate", "invite.manage", "audit.read", "member.manage_role", "member.kick",
+			"message.moderate", "message.bypass_slow_mode", "invite.manage", "audit.read", "member.manage_role", "member.kick",
 			"message.write", "message.react", "message.attach", "message.mention", "message.mention_everyone",
 			"workspace.update", "role.manage",
 			"voice.move_members", "voice.mute_members", "voice.deafen_members", "voice.disconnect_members",
@@ -134,7 +134,7 @@ var defaultRoles = []defaultRole{
 		Hoisted:  true,
 		Actions: []string{
 			"channel.create", "channel.update", "channel.delete", "channel.manage_members",
-			"message.moderate", "invite.manage", "audit.read", "member.kick",
+			"message.moderate", "message.bypass_slow_mode", "invite.manage", "audit.read", "member.kick",
 			"voice.move_members", "voice.mute_members", "voice.deafen_members", "voice.disconnect_members",
 			"message.write", "message.react", "message.attach", "message.mention", "message.mention_everyone",
 			"channel.view",

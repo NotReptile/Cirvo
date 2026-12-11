@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
@@ -59,13 +60,12 @@ export function renderCategoryPermissionsModal(): string {
   const cat = uiContext.state.categories.find((c) => c.id === cp.categoryId);
   if (!cat) return "";
   const body = (() => {
-    if (cp.loading) return `<div class="search-empty">Загрузка…</div>`;
+    if (cp.loading) return `<div class="search-empty">${t("common.loading")}</div>`;
     if (!cp.data)
-      return `<div class="search-empty">${escapeHtml(cp.error ?? "Не удалось загрузить")}</div>`;
+      return `<div class="search-empty">${escapeHtml(cp.error ?? t("chat.ui.loadFailed"))}</div>`;
     return `
       <div class="perm-help">
-        Правила применяются ко всем каналам категории. Канальные настройки
-        прав имеют приоритет над категорийными. Owner не подчиняется overrides.
+        ${t("chat.ui.categoryPolicy")}
       </div>
       ${renderPermGrid(
         cp.data.actions,
@@ -75,7 +75,7 @@ export function renderCategoryPermissionsModal(): string {
       )}
       <div class="admin-actions">
         <button id="cat-perm-save" class="primary" ${cp.saving ? "disabled" : ""}>
-          ${cp.saving ? "Сохраняю…" : "Сохранить"}
+          ${cp.saving ? t("chat.ui.saving") : t("common.save")}
         </button>
         ${cp.error ? `<span class="roles-error">${escapeHtml(cp.error)}</span>` : ""}
       </div>
@@ -85,7 +85,7 @@ export function renderCategoryPermissionsModal(): string {
     <div class="modal-backdrop" data-modal-close>
       <div class="modal modal-wide" role="dialog">
         <div class="modal-header">
-          <h3>Права категории · ${escapeHtml(cat.name)}</h3>
+          <h3>${t("chat.ui.categoryPermissions", { name: escapeHtml(cat.name) })}</h3>
           <button class="ghost modal-close-btn" data-modal-close>✕</button>
         </div>
         <div class="modal-body">${body}</div>
@@ -152,7 +152,7 @@ export async function saveCategoryPermissions(): Promise<void> {
     );
     if (uiContext.state.categoryPerms !== cp) return;
     cp.data = data;
-    setTransientStatus("Права категории сохранены");
+    setTransientStatus(t("chat.ui.categorySaved"));
   } catch (err) {
     cp.error = describeError(err);
   } finally {

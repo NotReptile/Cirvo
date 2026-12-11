@@ -266,13 +266,13 @@ export function maybeCaptureKey(ev: KeyboardEvent): boolean {
     return b.enabled && b.chord && formatChord(b.chord) === sig;
   });
   if (conflicts.length > 0) {
-    const names = conflicts.map((c) => c.label).join(", ");
+    const names = conflicts.map(hkLabel).join(", ");
     render();
     void (async () => {
       const ok = await confirmDialog({
-        title: "Хоткей уже занят",
-        body: `${sig} назначен на: ${names}. Заменить — снимет привязки с этих action'ов.`,
-        confirmLabel: "Заменить",
+        title: t("hk.inUse"),
+        body: t("hk.replaceConflict", {chord: sig, actions: names}),
+        confirmLabel: t("hk.replace"),
         danger: true,
       });
       if (!ok) return;

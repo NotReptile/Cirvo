@@ -16,6 +16,8 @@ mod screen_capture;
 #[cfg(target_os = "windows")]
 mod screen_audio;
 #[cfg(target_os = "windows")]
+mod screen_pip;
+#[cfg(target_os = "windows")]
 mod monitor_stream;
 
 #[cfg(target_os = "windows")]
@@ -63,6 +65,8 @@ pub fn run() {
             monitor_stream::monitor_stream_open,
             monitor_stream::monitor_stream_read,
             monitor_stream::monitor_stream_close,
+            screen_pip::close_screen_pip,
+            screen_pip::move_screen_pip,
             screen_audio::screen_audio_start,
             screen_audio::screen_audio_stop,
             system_activity::system_idle_ms,
@@ -88,6 +92,7 @@ pub fn run() {
     let builder = builder
         .setup(|app| {
             use tauri::Manager;
+            screen_pip::build_main(app)?;
             if let (Some(main), Ok(resources)) = (app.get_webview_window("main"), app.path().resource_dir()) {
                 let icon = resources.join("icons/cirvo-loop.ico");
                 if let Ok(hwnd) = main.hwnd() {
@@ -99,6 +104,9 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                screen_pip::close_all(window);
+            }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
                 if let Ok(hwnd) = window.hwnd() {
                     let _ = taskbar_icon::clear_group_icon(hwnd);
@@ -106,6 +114,9 @@ pub fn run() {
             }
         })
         .on_page_load(|webview, payload| {
+            if webview.label() != "main" {
+                return;
+            }
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
                 screen_audio::webview_loading();
             }

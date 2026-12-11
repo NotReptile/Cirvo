@@ -71,7 +71,7 @@ it("attaches an addressed server move without issuing a new join and ignores a d
   const post = vi.fn(async () => ({ channelId: "first", self: { ...self, membershipId: "old" }, others: [] }));
   const get = vi.fn(async (path: string) => path === "/api/v1/media/config"
     ? { iceServers: [] }
-    : { item: { channelId: "second", self: { ...self, membershipId: "new" }, others: [] } });
+    : { item: { channelId: "second", voiceJoinSound: "bell", voiceLeaveSound: "off", self: { ...self, membershipId: "new" }, others: [] } });
   let onEvent = (_event: RealtimeEvent): void => {};
   const realtime = { subscribe: (listener: typeof onEvent) => { onEvent = listener; return () => {}; } };
   const manager = new VoiceChannelManager({ post, get } as any, realtime as any);
@@ -82,8 +82,10 @@ it("attaches an addressed server move without issuing a new join and ignores a d
   expect(get).not.toHaveBeenCalledWith("/api/v1/voice/session");
   onEvent({ event: "voice.session_changed", payload: { sessionId: "session" } });
   await vi.waitFor(() => {
-    expect(manager.getSnapshot()).toMatchObject({ state: "active", channelId: "second" });
+    expect(manager.getSnapshot()).toMatchObject({ state: "active", channelId: "second", voiceJoinSound: "bell", voiceLeaveSound: "off" });
   });
+  onEvent({ event: "channel.updated", payload: { id: "second", voiceJoinSound: "tap", voiceLeaveSound: "fall" } });
+  expect(manager.getSnapshot()).toMatchObject({ voiceJoinSound: "tap", voiceLeaveSound: "fall" });
   expect(get).toHaveBeenCalledWith("/api/v1/voice/session");
   expect(post).toHaveBeenCalledTimes(1);
 });
@@ -111,6 +113,76 @@ it("releases a membership created after the user cancels the connection", async 
   expect(states).toEqual(["idle", "joining", "leaving", "idle"]);
   expect(del).toHaveBeenCalledWith("/api/v1/voice/session?membershipId=new");
   expect(mic.stop).toHaveBeenCalledTimes(1);
+});
+
+it.each(["SFU", "mesh"])("leaves and rejoins in %s while closed-peer negotiation is still pending", async (transport) => {
+  let stall = true;
+  const offers: (() => void)[] = [];
+  const socketSend = vi.fn();
+  class Socket {
+    static OPEN = 1;
+    readyState = Socket.OPEN;
+    onopen?: () => void;
+    onclose?: () => void;
+    send = socketSend;
+    constructor() { queueMicrotask(() => this.onopen?.()); }
+    close() { this.readyState = 3; this.onclose?.(); }
+  }
+  class Peer {
+    connectionState = stall ? "connecting" : "connected";
+    signalingState = "stable";
+    localDescription = { type: "offer", sdp: "test" };
+    async createOffer() { return this.localDescription; }
+    async setLocalDescription() {
+      if (stall) await new Promise<void>(resolve => offers.push(resolve));
+    }
+    close() { this.connectionState = "closed"; }
+  }
+  vi.stubGlobal("WebSocket", Socket);
+  vi.stubGlobal("RTCPeerConnection", Peer);
+  vi.stubGlobal("MediaStream", class { getTracks() { return []; } });
+  const del = vi.fn(async () => {});
+  const get = vi.fn(async (path: string) => path === "/api/v1/media/config"
+    ? { iceServers: [], sfuUrl: transport === "SFU" ? "ws://localhost/sfu/ws" : undefined }
+    : { item: null, items: [] });
+  const post = vi.fn(async (path: string, body: { leaseOwner?: string }) => {
+    if (path.includes("sfu-ticket")) return { ticket: "synthetic-ticket" };
+    const channelId = path.split("/")[4];
+    return {
+      channelId, leaseOwner: body.leaseOwner,
+      self: { userId: "self", sessionId: "self-session", membershipId: channelId },
+      others: transport === "mesh" ? [{ userId: "peer", sessionId: "peer-session" }] : [],
+    };
+  });
+  const send = vi.fn();
+  const manager = new VoiceChannelManager({ get, post, del } as any, { send, subscribe: () => () => {} } as any);
+  const setMicrophone = () => {
+    (manager as any).localStream = { getTracks: () => [], getAudioTracks: () => [] };
+  };
+  try {
+    setMicrophone();
+    const first = manager.join("first");
+    await vi.waitFor(() => expect(offers).toHaveLength(1));
+    const leaving = manager.leave();
+    await vi.waitFor(() => expect(manager.getSnapshot().state).toBe("idle"), { timeout: 500 });
+    await Promise.all([first, leaving]);
+    expect(del).toHaveBeenCalledExactlyOnceWith("/api/v1/voice/session?membershipId=first");
+
+    stall = false;
+    setMicrophone();
+    await manager.join("second");
+    expect(manager.getSnapshot()).toMatchObject({ state: "active", channelId: "second" });
+    const messages = socketSend.mock.calls.length + send.mock.calls.length;
+    offers[0]();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(socketSend.mock.calls.length + send.mock.calls.length).toBe(messages);
+    await manager.leave();
+  } finally {
+    offers.forEach(resolve => resolve());
+    await manager.leave();
+    vi.unstubAllGlobals();
+  }
 });
 
 it("keeps an idle second window from taking over the existing media or its lease", async () => {
@@ -193,4 +265,30 @@ it("recovers a silent late participant and ignores a roster reply after leaving"
     expect(manager.getSnapshot()).toMatchObject({state:"idle", participants:[]});
     expect(get.mock.calls.filter(([url]) => url.endsWith("/participants"))).toHaveLength(3);
   } finally { vi.useRealTimers(); }
+});
+
+it("relays audio controls independently and applies them alongside SFU video slots", () => {
+  const send = vi.fn();
+  const manager = new VoiceChannelManager({} as any, {send, subscribe: () => () => {}} as any);
+  const internal = manager as any;
+  const peer = {sessionId: "peer", membershipId: "current", userId: "user", username: "user", joinedAt: ""};
+  internal.snapshot = {...manager.getSnapshot(), channelId: "room", selfSessionId: "self", participants: [peer]};
+  internal.sfu = {getRemoteSlots: () => ({membershipId: "current", slots: {screen: "screen-track"}})};
+  manager.setMute(true);
+  manager.setDeafened(true);
+  expect(send).toHaveBeenLastCalledWith("voice.state", expect.objectContaining({
+    target_session_id: "peer", state: expect.objectContaining({self_muted: true, self_deafened: true}),
+  }));
+  const receive = (membership: string, muted: boolean, deafened: boolean) => internal.handleState({
+    channel_id: "room", from_session_id: "peer",
+    state: {membership_id: membership, self_muted: muted, self_deafened: deafened},
+  });
+  receive("current", false, true);
+  expect(manager.getSnapshot().participants[0]).toMatchObject({
+    selfMuted: false, selfDeafened: true, screenSharing: true, screenVideoTrackId: "screen-track",
+  });
+  receive("previous", true, false);
+  expect(manager.getSnapshot().participants[0]).toMatchObject({selfMuted: false, selfDeafened: true});
+  receive("current", false, false);
+  expect(manager.getSnapshot().participants[0]).toMatchObject({selfMuted: false, selfDeafened: false});
 });

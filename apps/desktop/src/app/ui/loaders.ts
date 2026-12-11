@@ -1,3 +1,4 @@
+import { systemMessageText } from "../systemMessage";
 import { remoteAudioRouter } from "../../call/remoteAudio";
 import { toggleCameraFromUI } from "./cameraPreview";
 import { getVoiceSettings } from "../../call/voiceSettings";
@@ -20,6 +21,7 @@ import { icon } from "../icons";
 import {
   getNotificationSettings,
   playNotificationSound,
+  playVoiceSound,
 } from "../notificationSettings";
 import { queueRender, requestRender as render } from "../runtime";
 import { uiContext } from "../state";
@@ -63,6 +65,7 @@ import { applyAppearanceSnapshot, profileAppearanceRevision } from "./profileApp
 export { loadMembers } from "./loadMembers";
 import { channelCapabilities, loadChannelCapabilities, loadWorkspaceCapabilities } from "./capabilities";
 import { loadVoicePeek } from "./voicePeeks";
+import { needsChannelAgeConfirmation } from "./channelAge";
 
 export async function selectChannel(id: string): Promise<void> {
   const history = beginInitialHistory(id);
@@ -80,6 +83,10 @@ export async function selectChannel(id: string): Promise<void> {
   uiContext.state.selectedChannelLastReadAt = null;
   render();
   const ch = uiContext.state.channels.find((c) => c.id === id);
+  if (needsChannelAgeConfirmation(ch)) {
+    abandonInitialHistory(history);
+    return;
+  }
   if (Array.isArray(ch?.actions)) channelCapabilities.set(id, { mode: "known", actions: ch.actions });
   else await loadChannelCapabilities(id);
   if (!isCurrentInitialHistory(history)) {
@@ -139,6 +146,18 @@ export async function selectChannel(id: string): Promise<void> {
   if (last && last.authorId !== uiContext.state.me?.id) {
     void markChannelRead(id, last.id);
   }
+}
+
+export async function joinVoiceChannel(id: string): Promise<boolean> {
+  const channel = uiContext.state.channels.find(ch => ch.id === id && ch.kind === "voice" && !ch.archivedAt);
+  if (!channel) return false;
+  if (needsChannelAgeConfirmation(channel)) {
+    await selectChannel(id);
+    return false;
+  }
+  await uiContext.voiceMgr.join(id);
+  applyPttModeToActiveSessions();
+  return true;
 }
 
 // Wave 9: загрузка постов форума. Вызывается из selectChannel и из
@@ -212,9 +231,9 @@ export async function initUpdateCheck(): Promise<void> {
       localStorage.removeItem("cirvo:pending-changelog");
       const data = JSON.parse(raw) as { version: string; notes?: string };
       void confirmDialog({
-        title: `Cirvo обновлён до v${data.version}`,
-        body: data.notes?.trim() || "Обновление установлено.",
-        confirmLabel: "Ок",
+        title: t("chat.ui.updated", { version: data.version }),
+        body: data.notes?.trim() || t("chat.ui.updateInstalled"),
+        confirmLabel: t("chat.ui.ok"),
       });
     }
   } catch {
@@ -256,8 +275,8 @@ export async function startUpdateInstall(): Promise<void> {
       if (el)
         el.textContent =
           pct === null
-            ? "Скачиваю обновление…"
-            : `Скачиваю обновление… ${pct}%`;
+            ? t("chat.ui.downloading")
+            : t("chat.ui.downloadProgress", { percent: pct });
     });
     // «Что нового» покажем после перезапуска уже новой версией.
     localStorage.setItem(
@@ -281,8 +300,8 @@ export function renderUpdateBanner(): string {
   if (uiContext.updatePhase === "available" && uiContext.updateHandle) {
     return `
       <div class="update-banner" role="status">
-        <span id="update-banner-text">Доступно обновление v${escapeHtml(uiContext.updateHandle.version)}</span>
-        <button id="update-install">Установить</button>
+        <span id="update-banner-text">${t("chat.ui.updateAvailable", { version: escapeHtml(uiContext.updateHandle.version) })}</span>
+        <button id="update-install">${t("chat.ui.install")}</button>
       </div>
     `;
   }
@@ -290,12 +309,12 @@ export function renderUpdateBanner(): string {
     return `
       <div class="update-banner" role="status">
         <span class="conn-banner-spinner update-banner-spinner"></span>
-        <span id="update-banner-text">Скачиваю обновление…${uiContext.updatePct !== null ? ` ${uiContext.updatePct}%` : ""}</span>
+        <span id="update-banner-text">${uiContext.updatePct === null ? t("chat.ui.downloading") : t("chat.ui.downloadProgress", { percent: uiContext.updatePct })}</span>
       </div>
     `;
   }
   if (uiContext.updatePhase === "ready") {
-    return `<div class="update-banner" role="status"><span>Обновление установлено — перезапуск…</span></div>`;
+    return `<div class="update-banner" role="status"><span>${t("chat.ui.restarting")}</span></div>`;
   }
   return "";
 }
@@ -494,7 +513,7 @@ async function ensureDM(req: {userId?: string; username?: string}): Promise<DMIt
   const sessionId = client.getTokens()?.sessionId;
   const dm = await client.post<DMItem>("/api/v1/dm", req);
   if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId) {
-    throw new Error("Сеанс изменился");
+    throw new Error(t("chat.ui.sessionChanged"));
   }
   dm.peer = applyAppearanceSnapshot(dm.peer.userId, dm.peer, appearanceStarted);
   const existing = uiContext.state.dms.find((item) => item.channelId === dm.channelId);
@@ -646,8 +665,8 @@ export async function sendFriendRequest(username: string): Promise<void> {
     );
     uiContext.state.friendAddOk =
       res.status === "accepted"
-        ? `Вы теперь друзья с @${username}`
-        : `Заявка отправлена @${username}`;
+        ? t("chat.ui.nowFriends", { name: username })
+        : t("chat.ui.sentFriendRequest", { name: username });
     await loadFriends();
   } catch (err) {
     uiContext.state.friendAddError = describeError(err);
@@ -870,24 +889,24 @@ export function notificationTitle(item: NotificationItem): string {
   const actor = item.payload.actorId ? describePeer(item.payload.actorId) : "—";
   switch (item.kind) {
     case "mention":
-      return `${actor} упомянул вас`;
+      return t("chat.ui.mentioned", { actor });
     case "mention_everyone":
-      return `${actor} упомянул @${item.payload.mentionKind === "here" ? "here" : "everyone"}`;
+      return t("chat.ui.mentionedGroup", { actor, kind: item.payload.mentionKind === "here" ? "here" : "everyone" });
     case "reply":
-      return `${actor} ответил на ваше сообщение`;
+      return t("chat.ui.replied", { actor });
     case "call_incoming":
-      return `Входящий звонок от ${actor}`;
+      return t("chat.ui.incomingCall", { actor });
     case "friend_request":
-      return isAcceptedRequest(item) ? `${actor} теперь у вас в друзьях` : `${actor} хочет добавить вас в друзья`;
+      return isAcceptedRequest(item) ? t("chat.ui.nowFriend", { actor }) : t("chat.ui.requestedFriend", { actor });
     case "friend_accept":
-      return `${actor} принял вашу заявку в друзья`;
+      return t("chat.ui.acceptedFriend", { actor });
   }
 }
 
 export function notificationBody(item: NotificationItem): string {
-  if (item.kind === "call_incoming") return "Нажмите, чтобы открыть Cirvo";
+  if (item.kind === "call_incoming") return t("chat.ui.openCirvo");
   if (item.kind === "friend_request")
-    return isAcceptedRequest(item) ? "" : "Входящая заявка в друзья";
+    return isAcceptedRequest(item) ? "" : t("chat.ui.incomingFriend");
   if (item.kind === "friend_accept") return "";
   return item.payload.snippet ?? "";
 }
@@ -910,7 +929,7 @@ function olderPresenceVersion(candidate?: string, current?: string): boolean {
 // Серверная запись статуса (с любого устройства) — источник правды. Флаг
 // autoIdle переносится целиком: idle, выставленный другим устройством
 // автоматически, тоже должен возвращаться в «В сети» при активности здесь.
-export function applySelfPresenceUpdate(p: { userId: string; mode: PresenceMode; customStatus?: string; updatedAt?: string; sessionId?: string; autoIdle?: boolean }): void {
+export function applySelfPresenceUpdate(p: { userId: string; mode: PresenceMode; customStatus?: string; updatedAt?: string; sessionId?: string; autoIdle?: boolean; presenceExpiresAt?: string | null }): void {
   const me = uiContext.state.me;
   if (!me || me.id !== p.userId || p.mode === "offline") return;
   if (olderPresenceVersion(p.updatedAt, me.updatedAt)) return;
@@ -921,6 +940,7 @@ export function applySelfPresenceUpdate(p: { userId: string; mode: PresenceMode;
     // сразу уводить статус обратно в idle.
     if (p.mode === "online") uiContext.idleLastActivity = Date.now();
   }
+  me.presenceExpiresAt = p.presenceExpiresAt;
   me.presenceMode = p.mode;
   me.customStatus = p.customStatus ?? "";
   // Старый GET без флага не должен затирать уже известный тип той же записи.
@@ -951,19 +971,20 @@ export async function refreshSelfPresence(): Promise<void> {
     customStatus: fresh.customStatus,
     updatedAt: fresh.updatedAt,
     autoIdle: fresh.autoIdle,
+    presenceExpiresAt: fresh.presenceExpiresAt,
   });
   render(new Set(["presence"]));
 }
 
-export function saveStatus(mode: PresenceMode, automatic = false): Promise<boolean> {
-  return savePresence({ mode }, automatic);
+export function saveStatus(mode: PresenceMode, automatic = false, durationMinutes = 0): Promise<boolean> {
+  return savePresence(durationMinutes ? { mode, durationMinutes } : { mode }, automatic);
 }
 
 export function saveCustomStatus(customStatus: string): Promise<boolean> {
   return savePresence({ customStatus });
 }
 
-function savePresence(patch: { mode?: PresenceMode; customStatus?: string }, automatic = false): Promise<boolean> {
+function savePresence(patch: { mode?: PresenceMode; customStatus?: string; durationMinutes?: number }, automatic = false): Promise<boolean> {
   const me = uiContext.state.me;
   if (!me) return Promise.resolve(false);
   const userId = me.id;
@@ -987,7 +1008,7 @@ function savePresence(patch: { mode?: PresenceMode; customStatus?: string }, aut
 
     const external = externalStatusVersion;
     try {
-      const updated = await client.put<Pick<Me, "presenceMode" | "customStatus" | "updatedAt" | "autoIdle">>(
+      const updated = await client.put<Pick<Me, "presenceMode" | "customStatus" | "updatedAt" | "autoIdle" | "presenceExpiresAt">>(
         "/api/v1/users/me/status",
         automatic ? { ...patch, automatic: true, expectedMode: current.presenceMode ?? "online", expectedUpdatedAt: current.updatedAt } : patch,
       );
@@ -1000,6 +1021,7 @@ function savePresence(patch: { mode?: PresenceMode; customStatus?: string }, aut
         self.presenceMode = updated.presenceMode ?? patch.mode ?? self.presenceMode;
         // The API omits empty custom status values.
         self.customStatus = updated.customStatus ?? "";
+        self.presenceExpiresAt = updated.presenceExpiresAt;
         if (updated.updatedAt) self.updatedAt = updated.updatedAt;
         if (updated.autoIdle !== undefined) self.autoIdle = updated.autoIdle;
         syncPresenceSurfaces(userId);
@@ -1037,6 +1059,7 @@ export function manualToggleMute(): void {
     : uiContext.state.voiceSnapshot?.muted ?? uiContext.voiceMgr.getSnapshot()?.muted ?? false);
   uiContext.voiceMgr.setMute(muted);
   uiContext.callMgr.setMute(muted);
+  playVoiceSound(muted ? "mute" : "unmute");
   queueRender("voice", "call");
 }
 
@@ -1049,6 +1072,7 @@ export function toggleDeafen(): void {
   remoteAudioRouter.setOutput({ deafened: uiContext._deafened });
   uiContext.voiceMgr.setDeafened(uiContext._deafened);
   uiContext.callMgr.setDeafened(uiContext._deafened);
+  playVoiceSound(uiContext._deafened ? "deafen" : "undeafen");
   applyPttModeToActiveSessions();
   render();
 }
@@ -1064,6 +1088,7 @@ export function updatePttIndicator(): void {
   for (const el of uiContext.rootEl.querySelectorAll<HTMLElement>(
     ".voice-strip, .call-bar",
   )) {
+    el.dataset.pttLabel = t(uiContext._pttHeld ? "voice.pttSpeaking" : "voice.pttHold");
     el.classList.toggle("ptt-mode", isPtt);
     el.classList.toggle("ptt-active", isPtt && uiContext._pttHeld);
   }
@@ -1329,7 +1354,7 @@ export function navigateUnreadChannel(direction: 1 | -1): void {
     (c) => (uiContext.state.unread[c.id] ?? 0) > 0,
   );
   if (unread.length === 0) {
-    setTransientStatus("Нет непрочитанных каналов");
+    setTransientStatus(t("chat.ui.noUnreadChannels"));
     return;
   }
   const curIdx = uiContext.state.selectedChannelId
@@ -1346,7 +1371,7 @@ export function markServerRead(): void {
     (c) => (uiContext.state.unread[c.id] ?? 0) > 0,
   );
   if (channels.length === 0) {
-    setTransientStatus("Нет непрочитанных");
+    setTransientStatus(t("chat.ui.noUnread"));
     return;
   }
   for (const c of channels) {
@@ -1364,7 +1389,7 @@ export function markServerRead(): void {
     uiContext.state.unread[c.id] = 0;
   }
   render();
-  setTransientStatus(`Отмечено прочитанным: ${channels.length}`);
+  setTransientStatus(t("chat.ui.markedRead", { count: channels.length }));
 }
 
 let readingSystemIdle = false;
@@ -1603,7 +1628,7 @@ export function togglePinsPopup(channelId: string): void {
 export function renderPinsPopup(): string {
   const heading = `<div class="pins-popup-header">${icon("pin",{size:16})}<strong>${t("header.pins")}</strong>${uiContext.state.channelPins.length ? `<span>${uiContext.state.channelPins.length}</span>` : ""}</div>`;
   if (uiContext.state.channelPinsLoading) {
-    return `<div class="pins-popup">${heading}<div class="pins-empty">Загрузка…</div></div>`;
+    return `<div class="pins-popup">${heading}<div class="pins-empty">${t("common.loading")}</div></div>`;
   }
   if (uiContext.state.channelPins.length === 0) {
     return `<div class="pins-popup">
@@ -1615,14 +1640,15 @@ export function renderPinsPopup(): string {
     .map((m) => {
       const author = describePeer(m.authorId);
       const when = formatTimeSmart(m.pinnedAt ?? m.createdAt);
-      const preview = m.body
+      const body = systemMessageText(m);
+      const preview = body
         ? renderBody(
-            m.body.length > 180 ? m.body.slice(0, 180) + "…" : m.body,
+            body.length > 180 ? body.slice(0, 180) + "…" : body,
             m.mentionEveryone,
           )
         : m.attachments && m.attachments.length > 0
-          ? `<em>Файл (${m.attachments.length})</em>`
-          : "<em>пусто</em>";
+          ? `<em>${t("chat.ui.filesCount", { count: m.attachments.length })}</em>`
+          : `<em>${t("chat.ui.empty")}</em>`;
       return `
       <div class="pin-row" data-pin-jump="${escapeHtml(m.id)}" tabindex="0" role="button">
         <div class="pin-row-head">

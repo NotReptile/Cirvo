@@ -1,3 +1,4 @@
+import { roleDisplayName } from "../roleName";
 import { delegate } from "../dom";
 import { t } from "../i18n";
 import { queueRender } from "../runtime";
@@ -12,7 +13,9 @@ export interface AssistantStatus {
   activeModel?: string;
 }
 
-export const assistantName = "Ассистент Cirvo";
+export function assistantName(): string {
+  return t("assistant.author");
+}
 export const assistantId = "assistant";
 const states = {
   online: "chat.assistant.online", ready: "chat.assistant.ready", idle: "chat.assistant.ready",
@@ -130,9 +133,9 @@ export function renderAssistantProfile(): string {
   const roleColor = role?.color && /^#[\da-f]{6}$/i.test(role.color) ? ` style="--role-color:${role.color}"` : "";
   return `<div class="assistant-profile-details">
       <div class="assistant-profile-status"><i data-assistant-indicator aria-hidden="true"></i><span data-assistant-state role="status"></span></div>
-      <progress data-assistant-progress aria-label="Операция с моделью" hidden></progress>
+      <progress data-assistant-progress aria-label="${t("admin.models.modelOperation")}" hidden></progress>
       <p class="assistant-profile-model" data-assistant-model-label hidden></p>
-      ${role ? `<div class="assistant-profile-roles"><span class="assistant-role" aria-label="Роль"${roleColor}>${escapeHtml(role.name)}</span></div>` : ""}
+      ${role ? `<div class="assistant-profile-roles"><span class="assistant-role" aria-label="${t("members.table.role")}"${roleColor}>${escapeHtml(roleDisplayName(role))}</span></div>` : ""}
     </div>`;
 }
 

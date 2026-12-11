@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
@@ -75,7 +76,7 @@ export function attachNavigationRegion(): void {
           const userId = (ev.currentTarget as HTMLButtonElement).dataset.userId;
           if (!userId) return;
           if (uiContext.callMgr.isActive() || uiContext.voiceMgr.isActive()) {
-            setTransientStatus("Уже в звонке");
+            setTransientStatus(t("chat.ui.inCall"));
             return;
           }
           try {

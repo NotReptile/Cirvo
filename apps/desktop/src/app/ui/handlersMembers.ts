@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { confirmDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
@@ -48,9 +49,9 @@ export function attachMembersRegion(): void {
       const userId = btn.dataset.userId;
       if (!userId || uiContext.state.members.some((m) => m.userId === userId && m.bot)) return;
       const ok = await confirmDialog({
-        title: "Удалить участника",
-        body: "Участник будет исключён из воркспейса. Его сообщения останутся.",
-        confirmLabel: "Удалить",
+        title: t("chat.ui.removeMember"),
+        body: t("chat.ui.removeMemberBody"),
+        confirmLabel: t("common.delete"),
         danger: true,
       });
       if (!ok) return;

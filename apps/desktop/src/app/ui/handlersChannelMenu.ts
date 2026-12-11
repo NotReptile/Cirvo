@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { confirmDialog, promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
@@ -25,9 +26,9 @@ export function attachChannelMenuRegion(): void {
       if (action === "copy-id") {
         try {
           await navigator.clipboard.writeText(id);
-          uiContext.state.status = `ID канала #${ch.name} скопирован`;
+          uiContext.state.status = t("chat.ui.channelIdCopied", { name: ch.name });
         } catch {
-          uiContext.state.status = "Не удалось скопировать";
+          uiContext.state.status = t("chat.ui.copyFailed");
         }
         render();
         return;
@@ -72,7 +73,7 @@ export function attachChannelMenuRegion(): void {
             `/api/v1/workspaces/${ch.workspaceId}/channels`,
             {
               kind: ch.kind,
-              name: `${baseName}-копия`,
+              name: t("chat.ui.channelCopy", { name: baseName }),
               topic: ch.topic ?? "",
               isPrivate: ch.isPrivate,
             },
@@ -110,10 +111,10 @@ export function attachChannelMenuRegion(): void {
       }
       if (action === "rename") {
         const nextRaw = await promptDialog({
-          title: "Переименовать канал",
-          label: "Новое имя",
+          title: t("chat.ui.renameChannel"),
+          label: t("chat.ui.newName"),
           initial: ch.name,
-          placeholder: "общая, voice, гейминг…",
+          placeholder: t("chat.ui.channelExample"),
         });
         const next = nextRaw?.trim();
         if (!next || next === ch.name) {
@@ -138,10 +139,10 @@ export function attachChannelMenuRegion(): void {
       }
       if (action === "delete") {
         const ok = await confirmDialog({
-          title: "Удалить канал",
-          body: `История сообщений и вложения канала #${ch.name} удалятся безвозвратно.`,
+          title: t("menu.delete_channel"),
+          body: t("chat.ui.deleteChannelBody", { name: ch.name }),
           confirmText: ch.name,
-          confirmLabel: "Удалить",
+          confirmLabel: t("common.delete"),
           danger: true,
         });
         if (!ok) {

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { confirmDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
@@ -60,9 +61,9 @@ export function attachWorkspaceMenuRegion(): void {
       if (action === "copy-id") {
         try {
           await navigator.clipboard.writeText(id);
-          uiContext.state.status = `ID воркспейса «${ws.name}» скопирован`;
+          uiContext.state.status = t("chat.ui.workspaceIdCopied", { name: ws.name });
         } catch {
-          uiContext.state.status = "Не удалось скопировать";
+          uiContext.state.status = t("chat.ui.copyFailed");
         }
         render();
         return;
@@ -74,9 +75,9 @@ export function attachWorkspaceMenuRegion(): void {
       }
       if (action === "remove-icon") {
         const ok = await confirmDialog({
-          title: "Удалить иконку",
-          body: `Удалить иконку воркспейса «${ws.name}»?`,
-          confirmLabel: "Удалить",
+          title: t("menu.icon.remove"),
+          body: t("chat.ui.deleteIconBody", { name: ws.name }),
+          confirmLabel: t("common.delete"),
           danger: true,
         });
         if (!ok) {
@@ -121,7 +122,7 @@ export function attachWorkspaceMenuRegion(): void {
             uiContext.state.workspaces = uiContext.state.workspaces.map((w) =>
               w.id === id ? { ...w, avatarMediaId: updated.avatarMediaId } : w,
             );
-            uiContext.state.status = `Иконка воркспейса «${ws.name}» обновлена`;
+            uiContext.state.status = t("chat.ui.iconUpdated", { name: ws.name });
           } catch (err) {
             uiContext.state.status = describeError(err);
           }

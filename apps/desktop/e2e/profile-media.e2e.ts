@@ -42,3 +42,23 @@ test("the flags category uses bundled country images and inserts Unicode",async 
   await flag.click();
   await expect(page.locator('#send-form textarea[name="body"]')).toHaveValue(/🇯🇵/);
 });
+
+test("emoji labels, country names and search follow the selected language", async ({page}) => {
+  for (const [locale, pickerName, query, label, country, flagLabel] of [
+    ["en", "Emoji picker", "smile", "smile grin happy", "Japan", "Japan · JP"],
+    ["ru", "Выбор эмодзи", "улыбка", "улыбка смех", "Япония", "Япония · JP"],
+  ]) {
+    await page.locator("#open-profile").click();
+    await page.locator('[data-settings-tab="language"]').click();
+    await page.locator("#settings-locale").selectOption(locale);
+    await page.locator(".settings-close").click();
+    await page.locator("#composer-emoji").click();
+    const picker = page.getByRole("dialog", {name: pickerName});
+    const search = picker.getByRole("searchbox");
+    await search.fill(query);
+    await expect(picker.getByRole("button", {name: label, exact: true})).toBeVisible();
+    await search.fill(country);
+    await expect(picker.getByRole("button", {name: flagLabel, exact: true})).toBeVisible();
+    await search.press("Escape");
+  }
+});

@@ -1,7 +1,7 @@
 import { uiContext } from "../state";
 import type { Channel, VoicePeekParticipant, VoiceRosterTarget } from "../types";
 import { canWorkspace } from "./capabilities";
-import { applyPttModeToActiveSessions, selectChannel } from "./loaders";
+import { joinVoiceChannel, selectChannel } from "./loaders";
 import { moveMusicBot } from "./musicPlayer";
 
 export function voiceRoster(channelId: string): VoicePeekParticipant[] {
@@ -69,8 +69,7 @@ export async function moveVoiceTarget(
   const self = voice.channelId === target.channel.id && voice.selfSessionId === rosterTarget.sessionId;
   const kind = voiceMoveKind(target.participant, self, target.channel.workspaceId);
   if (kind === "self") {
-    await uiContext.voiceMgr.join(destinationId);
-    applyPttModeToActiveSessions();
+    if (!await joinVoiceChannel(destinationId)) return;
     if (uiContext.state.selectedWorkspaceId === target.channel.workspaceId)
       await selectChannel(destinationId);
   } else if (kind === "music" && target.participant.membershipId) {

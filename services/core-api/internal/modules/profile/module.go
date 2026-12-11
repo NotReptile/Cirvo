@@ -126,10 +126,12 @@ type meView struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 	// AutoIdle: режим idle выставлен автоматически по неактивности (а не вручную).
 	// Клиент по этому флагу возвращает «В сети» при первом вводе.
-	AutoIdle bool `json:"autoIdle"`
+	AutoIdle          bool       `json:"autoIdle"`
+	PresenceExpiresAt *time.Time `json:"presenceExpiresAt"`
 }
 
 type statusRequest struct {
+	DurationMinutes   int        `json:"durationMinutes"`
 	Mode              *string    `json:"mode"`
 	CustomStatus      *string    `json:"customStatus"`
 	ExpectedMode      *string    `json:"expectedMode"`
@@ -156,6 +158,17 @@ func (m *Module) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "malformed request body")
 		return
 	}
+	switch req.DurationMinutes {
+	case 0:
+	case 15, 60, 480, 1440, 4320:
+		if req.Mode != nil && *req.Mode != "online" && !req.Automatic {
+			break
+		}
+		fallthrough
+	default:
+		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid status duration")
+		return
+	}
 	if req.Mode == nil && req.CustomStatus == nil {
 		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "nothing to update")
 		return
@@ -166,6 +179,14 @@ func (m *Module) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	args := []any{}
 	idx := 1
 	if req.Mode != nil {
+		var until *time.Time
+		if req.DurationMinutes > 0 {
+			deadline := now.Add(time.Duration(req.DurationMinutes) * time.Minute)
+			until = &deadline
+		}
+		setParts = append(setParts, "presence_expires_at = $"+strconv.Itoa(idx))
+		args = append(args, until)
+		idx++
 		mode := strings.TrimSpace(*req.Mode)
 		if _, ok := presenceModes[mode]; !ok {
 			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid presence mode")
@@ -231,7 +252,7 @@ func (m *Module) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	sessionID, _ := authctx.SessionID(r.Context())
-	m.publishPresenceUpdated(r.Context(), userID, view.PresenceMode, view.CustomStatus, view.AutoIdle, sessionID, view.UpdatedAt)
+	m.publishPresenceUpdated(r.Context(), userID, view.PresenceMode, view.CustomStatus, view.AutoIdle, view.PresenceExpiresAt, sessionID, view.UpdatedAt)
 
 	sharedhttp.WriteJSON(w, http.StatusOK, view)
 }
@@ -243,11 +264,11 @@ func (m *Module) handleUpdateStatus(w http.ResponseWriter, r *http.Request) {
 // Если режим invisible — публикуем effective='offline' (другие видят
 // как офлайн), customStatus затирается. Сам юзер локально знает свой
 // реальный режим из ответа PUT /users/me/status.
-func (m *Module) publishPresenceUpdated(ctx context.Context, userID uuid.UUID, mode, customStatus string, autoIdle bool, sessionID uuid.UUID, updatedAt time.Time) {
+func (m *Module) publishPresenceUpdated(ctx context.Context, userID uuid.UUID, mode, customStatus string, autoIdle bool, expiresAt *time.Time, sessionID uuid.UUID, updatedAt time.Time) {
 	if m.publisher == nil {
 		return
 	}
-	privatePayload, _ := json.Marshal(map[string]any{"userId": userID.String(), "mode": mode, "customStatus": customStatus, "autoIdle": autoIdle, "sessionId": sessionID.String(), "updatedAt": updatedAt})
+	privatePayload, _ := json.Marshal(map[string]any{"userId": userID.String(), "mode": mode, "customStatus": customStatus, "autoIdle": autoIdle, "presenceExpiresAt": expiresAt, "sessionId": sessionID.String(), "updatedAt": updatedAt})
 	_ = m.publisher.Publish(ctx, realtimebus.Event{Event: "presence.self.updated", UserID: userID.String(), Payload: privatePayload})
 	effectiveMode := mode
 	effectiveStatus := customStatus
@@ -800,43 +821,45 @@ func (m *Module) handleRemoveAvatar(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) loadMeView(ctx context.Context, userID uuid.UUID, _ time.Time) (meView, error) {
 	var (
-		updatedAt    time.Time
-		email        string
-		username     string
-		display      *string
-		avatarID     *uuid.UUID
-		presenceMode string
-		autoIdle     bool
-		customStatus *string
-		bio          *string
-		bannerColor  *string
-		bannerID     *uuid.UUID
-		profileTheme *string
-		nameGradient *string
-		badgeEmoji   *string
-		badgeLabel   *string
-		avatarDeco   *string
-		profEffect   *string
-		messageCard  string
+		updatedAt         time.Time
+		email             string
+		username          string
+		display           *string
+		avatarID          *uuid.UUID
+		presenceMode      string
+		autoIdle          bool
+		presenceExpiresAt *time.Time
+		customStatus      *string
+		bio               *string
+		bannerColor       *string
+		bannerID          *uuid.UUID
+		profileTheme      *string
+		nameGradient      *string
+		badgeEmoji        *string
+		badgeLabel        *string
+		avatarDeco        *string
+		profEffect        *string
+		messageCard       string
 	)
 	if err := m.db.QueryRow(ctx,
-		`select email, username, display_name, avatar_media_id, presence_mode, presence_auto_idle, custom_status,
+		`select email, username, display_name, avatar_media_id, presence_mode, presence_auto_idle, presence_expires_at, custom_status,
 		        bio, banner_color, banner_media_id,
 		        profile_theme, name_gradient, badge_emoji, badge_label,
 		        avatar_decoration, profile_effect, message_card, updated_at
 		 from users where id = $1`,
 		userID,
-	).Scan(&email, &username, &display, &avatarID, &presenceMode, &autoIdle, &customStatus,
+	).Scan(&email, &username, &display, &avatarID, &presenceMode, &autoIdle, &presenceExpiresAt, &customStatus,
 		&bio, &bannerColor, &bannerID,
 		&profileTheme, &nameGradient, &badgeEmoji, &badgeLabel,
 		&avatarDeco, &profEffect, &messageCard, &updatedAt); err != nil {
 		return meView{}, err
 	}
 	view := meView{
-		profileView: profileView{ID: userID.String(), Username: username, PresenceMode: presenceMode, MessageCard: messageCard},
-		Email:       email,
-		UpdatedAt:   updatedAt,
-		AutoIdle:    autoIdle,
+		profileView:       profileView{ID: userID.String(), Username: username, PresenceMode: presenceMode, MessageCard: messageCard},
+		Email:             email,
+		UpdatedAt:         updatedAt,
+		AutoIdle:          autoIdle,
+		PresenceExpiresAt: presenceExpiresAt,
 	}
 	applyOptionalStyle(&view.profileView, profileTheme, nameGradient, badgeEmoji, badgeLabel)
 	applyOptionalDeco(&view.profileView, avatarDeco, profEffect)
@@ -1008,4 +1031,44 @@ func parseUUID(r *http.Request, name string) (uuid.UUID, bool) {
 		return uuid.Nil, false
 	}
 	return id, true
+}
+
+func (m *Module) RunExpiry(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		rows, err := m.db.Query(ctx, `update users set presence_mode='online', presence_auto_idle=false, presence_expires_at=null, updated_at=clock_timestamp() where presence_expires_at <= now() returning id, coalesce(custom_status,''), updated_at`)
+		if err == nil {
+			type expired struct {
+				id      uuid.UUID
+				status  string
+				updated time.Time
+			}
+			var changes []expired
+			for rows.Next() {
+				var x expired
+				if err = rows.Scan(&x.id, &x.status, &x.updated); err != nil {
+					break
+				}
+				changes = append(changes, x)
+			}
+			rows.Close()
+			if err == nil {
+				err = rows.Err()
+			}
+			if err == nil {
+				for _, x := range changes {
+					m.publishPresenceUpdated(ctx, x.id, "online", x.status, false, nil, uuid.Nil, x.updated)
+				}
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			m.logger.Error("presence expiry failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }

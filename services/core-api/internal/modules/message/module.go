@@ -437,10 +437,6 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// J.3: slow-mode. Тянем только для text-каналов и тредов (DM не имеют
-	// slow-mode). Модераторы (MessageModerate) обходят — иначе они не смогут
-	// оперативно модерировать флуд в режиме slow-mode. Race между двумя
-	// сессиями одного юзера допустима (race-окно мс на ту же пуш-стрим).
 	if scope.Kind == "text" || scope.Kind == "thread" {
 		var slowSec int
 		var archivedAt *time.Time
@@ -454,8 +450,8 @@ func (m *Module) handleCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err == nil && slowSec > 0 {
-			isModerator := permission.CanInChannel(r.Context(), m.db, scope.WorkspaceID, channelID, userID, permission.MessageModerate)
-			if !isModerator {
+			bypass := permission.CanInChannel(r.Context(), m.db, scope.WorkspaceID, channelID, userID, permission.SlowModeBypass)
+			if !bypass {
 				var lastTS *time.Time
 				_ = m.db.QueryRow(r.Context(),
 					`select max(created_at) from messages

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { confirmDialog } from "../dialogs";
 import { bindEvent } from "../dom";
 import { openEmojiPicker } from "../emojiPicker";
@@ -16,6 +17,7 @@ import {
   isBodyTooLongError,
   isSlowModeError,
   renderChannelPopupContent,
+  renderDraftMentions,
   renderMentionPopupContent,
   setSlowMode,
   updateChannelPopup,
@@ -29,6 +31,33 @@ import {
 } from "./loaders";
 import { uploadFiles } from "./voiceView";
 import { channelEmojiLibrary } from "./channelEmojis";
+import { assistantEnabled } from "./assistantProfile";
+
+let mentionResize: ResizeObserver | null = null;
+
+function attachDraftMentions(input: HTMLTextAreaElement | null): void {
+  mentionResize?.disconnect();
+  const mirror = input?.parentElement?.querySelector<HTMLElement>(".composer-mentions");
+  if (!input || !mirror) return;
+  const syncScroll = () => {
+    mirror.style.width = `${input.clientWidth}px`;
+    mirror.style.height = `${input.clientHeight}px`;
+    mirror.style.inset = `${input.clientTop}px auto auto ${input.clientLeft}px`;
+    mirror.scrollTop = input.scrollTop;
+    mirror.scrollLeft = input.scrollLeft;
+  };
+  const update = () => {
+    const html = renderDraftMentions(input.value, assistantEnabled() && !!input.form?.querySelector("#composer-assistant"));
+    mirror.hidden = !html;
+    mirror.innerHTML = html ?? "";
+    syncScroll();
+  };
+  mentionResize = new ResizeObserver(syncScroll);
+  mentionResize.observe(input);
+  bindEvent(input, "input", update, "composer-highlight-mentions");
+  bindEvent(input, "scroll", syncScroll, "composer-scroll-mentions");
+  update();
+}
 
 export function attachComposerRegion(): void {
   // mention-автокомплит: ловим `@<prefix>` перед каретой и показываем
@@ -37,6 +66,7 @@ export function attachComposerRegion(): void {
   const composerInput = uiContext.rootEl.querySelector<HTMLTextAreaElement>(
     '#send-form textarea[name="body"]',
   );
+  attachDraftMentions(composerInput);
   const mentionPopup =
     uiContext.rootEl.querySelector<HTMLDivElement>("#mention-popup");
   // Wave 8: попап `#канал` — есть только в workspace-каналах (в DM нет).
@@ -342,7 +372,7 @@ export function attachComposerRegion(): void {
             input.value = "";
             saveDraft(channelIdSnapshot, "");
             if (!slash.name) {
-              setTransientStatus("Использование: /nick новое_имя");
+              setTransientStatus(t("chat.ui.nickUsage"));
               return;
             }
             try {
@@ -354,7 +384,7 @@ export function attachComposerRegion(): void {
                   ...uiContext.state.me,
                   displayName: slash.name,
                 };
-              setTransientStatus(`Имя изменено на «${slash.name}»`);
+              setTransientStatus(t("chat.ui.nickChanged", { name: slash.name }));
             } catch (err) {
               uiContext.state.status = describeError(err);
             }
@@ -415,7 +445,7 @@ export function attachComposerRegion(): void {
             const slow = isSlowModeError(err);
             if (slow) {
               setSlowMode(channelIdSnapshot, slow.retry);
-              setTransientStatus(`Медленный режим: подожди ${slow.retry}с`);
+              setTransientStatus(t("chat.ui.slowWait", { seconds: slow.retry }));
               restoreDraft();
               return;
             }
@@ -425,12 +455,12 @@ export function attachComposerRegion(): void {
             // тем же набором вложений + reply. Отказ — восстанавливаем форму.
             if (isBodyTooLongError(err) && body) {
               const accepted = await confirmDialog({
-                title: "Сообщение слишком длинное",
-                body: `Тело — ${body.length} символов. Отправить его как текстовый файл вложением?`,
-                confirmLabel: "Отправить файл",
+                title: t("chat.ui.longMessage"),
+                body: t("chat.ui.longMessageBody", { count: body.length }),
+                confirmLabel: t("chat.ui.sendFile"),
               });
               if (accepted) {
-                uiContext.state.status = "Отправка как файл…";
+                uiContext.state.status = t("chat.ui.sendingFile");
                 render();
                 try {
                   const file = new File([body], "message.txt", {
@@ -467,7 +497,7 @@ export function attachComposerRegion(): void {
                       },
                     ];
                   }
-                  setTransientStatus("Отправлено как файл");
+                  setTransientStatus(t("chat.ui.sentFile"));
                   return;
                 } catch (fileErr) {
                   uiContext.state.status = describeError(fileErr);

@@ -1,10 +1,10 @@
+import { getLocale, t, type Locale } from "./i18n";
 import { chooseImageFile } from "./imageCrop";
 import {bindCrop, cropControls} from "./imageCrop";
 import {countryFlags, flagMarkup} from "./flags";
 // Wave 2: emoji-picker для композера и реакций. Self-contained DOM
 // (паттерн dialogs.ts/lightbox.ts) — собственный контейнер вне render()-цикла.
-// Курируемый набор ~320 эмодзи в 8 категориях; полный Unicode (3,5k+) не
-// нужен для MVP и раздул бы бандл. Поиск — по русским ключевым словам.
+// Поиск по стандартным эмодзи использует ключевые слова выбранного языка.
 // Часто используемые эмодзи хранятся локально и отображаются первой секцией.
 import { emojiImage, emojiToken } from "./emojiToken";
 import { describeError } from "./errors";
@@ -52,154 +52,159 @@ export interface EmojiLibrary {
 
 type EmojiEntry = [string, string, string?]; // [эмодзи, поисковые слова, ID загруженной картинки]
 
-const CATEGORIES: { label: string; icon: string; items: EmojiEntry[] }[] = [
-  {
-    label: "Люди", icon: icon("smile"),
-    items: [
-      ["😀", "улыбка смех"], ["😄", "смех радость"], ["😁", "ухмылка зубы"], ["😆", "хохот"],
-      ["😅", "смех пот неловко"], ["😂", "слёзы смех лол"], ["🤣", "катаюсь смех"], ["🙂", "улыбка"],
-      ["😉", "подмигивание"], ["😊", "смущение радость"], ["😇", "ангел нимб"], ["🥰", "влюблён сердечки"],
-      ["😍", "глаза сердечки любовь"], ["😘", "поцелуй"], ["😜", "язык подмигивание"], ["🤪", "безумный"],
-      ["🤨", "бровь скепсис"], ["😎", "очки крутой"], ["🤓", "ботаник очки"], ["🥳", "праздник колпак"],
-      ["😏", "ухмылка"], ["😒", "недовольство"], ["😞", "разочарование"], ["😔", "грусть"],
-      ["😟", "беспокойство"], ["😕", "растерянность"], ["🙁", "грусть"], ["😣", "страдание"],
-      ["😫", "усталость"], ["🥺", "умоляю глаза"], ["😢", "плач слеза"], ["😭", "рыдание"],
-      ["😤", "пар злость"], ["😠", "злость"], ["😡", "ярость красный"], ["🤬", "мат ругань"],
-      ["🤯", "взрыв мозга"], ["😳", "смущение румянец"], ["🥶", "холод мороз"], ["😱", "ужас крик"],
-      ["😨", "страх"], ["🤔", "думаю размышление"], ["🤫", "тишина секрет"], ["🤭", "хихикаю ладонь"],
-      ["😐", "нейтральный"], ["😑", "без эмоций"], ["🙄", "закатил глаза"], ["😬", "гримаса"],
-      ["😴", "сон сплю"], ["🤤", "слюни"], ["😪", "сонный"], ["😷", "маска болезнь"],
-      ["🤒", "температура болезнь"], ["🤕", "травма бинт"], ["🤢", "тошнота"], ["🤮", "рвота"],
-      ["🥴", "пьяный головокружение"], ["😵", "оглушён"], ["🤠", "ковбой"], ["🥸", "маскировка усы"],
-      ["😈", "чёрт рожки"], ["💀", "череп смерть"], ["🤡", "клоун"], ["👻", "призрак"],
-      ["👽", "пришелец"], ["🤖", "робот"], ["💩", "какашка"], ["😺", "кот улыбка"],
-      ["👍", "палец вверх лайк"], ["👎", "палец вниз дизлайк"], ["👌", "ок окей"], ["✌️", "победа мир"],
-      ["🤞", "скрещенные пальцы удача"], ["🤟", "люблю тебя жест"], ["🤘", "рок коза"], ["🤙", "позвони шака"],
-      ["👈", "указывает влево"], ["👉", "указывает вправо"], ["👆", "указывает вверх"], ["👇", "указывает вниз"],
-      ["☝️", "внимание палец"], ["✋", "ладонь стоп"], ["🤚", "тыльная сторона"], ["🖐️", "пять пальцев"],
-      ["🖖", "вулканский салют спок"], ["👋", "привет пока машет"], ["🤝", "рукопожатие сделка"], ["🙏", "спасибо мольба"],
-      ["✊", "кулак"], ["👊", "удар кулак бро"], ["🤛", "кулак влево"], ["🤜", "кулак вправо"],
-      ["👏", "аплодисменты хлопки"], ["🙌", "руки вверх ура"], ["👐", "открытые ладони"], ["🤲", "ладони вместе"],
-      ["💪", "бицепс сила"], ["🦾", "механическая рука"], ["✍️", "пишет рука"], ["🤳", "селфи"],
-      ["💅", "маникюр ногти"], ["👂", "ухо слушаю"], ["👀", "глаза смотрю"], ["👁️", "глаз"],
-      ["🧠", "мозг"], ["🦷", "зуб"], ["👅", "язык"], ["👄", "губы"],
-      ["🗣️", "говорит голова"], ["👤", "силуэт"], ["🚶", "идёт пешеход"], ["🏃", "бежит бегун"],
-      ["🧍", "стоит"], ["🤷", "пожимает плечами хз"], ["🤦", "фейспалм рука лицо"], ["💁", "информация жест"]
-    ]
-  },
-  {
-    label: "Природа", icon: icon("leaf"),
-    items: [
-      ["🐶", "собака щенок"], ["🐱", "кошка кот"], ["🐭", "мышь"], ["🐹", "хомяк"],
-      ["🐰", "кролик заяц"], ["🦊", "лиса"], ["🐻", "медведь"], ["🐼", "панда"],
-      ["🐨", "коала"], ["🐯", "тигр"], ["🦁", "лев"], ["🐮", "корова"],
-      ["🐷", "свинья"], ["🐸", "лягушка"], ["🐵", "обезьяна"], ["🐔", "курица"],
-      ["🐧", "пингвин"], ["🐦", "птица"], ["🦅", "орёл"], ["🦉", "сова"],
-      ["🐺", "волк"], ["🐗", "кабан"], ["🐴", "лошадь конь"], ["🦄", "единорог"],
-      ["🐝", "пчела"], ["🦋", "бабочка"], ["🐌", "улитка"], ["🐞", "божья коровка"],
-      ["🐢", "черепаха"], ["🐍", "змея"], ["🦖", "динозавр тирекс"], ["🐙", "осьминог"],
-      ["🦀", "краб"], ["🐠", "рыба"], ["🐬", "дельфин"], ["🐳", "кит"],
-      ["🌵", "кактус"], ["🌲", "ель ёлка"], ["🌴", "пальма"], ["🍀", "клевер удача"],
-      ["🌿", "трава зелень"], ["🍁", "клён осень"], ["🌸", "сакура цветок"], ["🌹", "роза"],
-      ["🌻", "подсолнух"], ["🌙", "луна месяц"], ["⭐", "звезда"], ["🌈", "радуга"],
-      ["☀️", "солнце"], ["⛅", "облака"], ["🌧️", "дождь"], ["⛈️", "гроза"],
-      ["❄️", "снежинка снег"], ["🔥", "огонь пламя"], ["💧", "капля вода"], ["🌊", "волна море"]
-    ]
-  },
-  {
-    label: "Еда и напитки", icon: icon("cup"),
-    items: [
-      ["🍎", "яблоко"], ["🍌", "банан"], ["🍉", "арбуз"], ["🍇", "виноград"],
-      ["🍓", "клубника"], ["🍒", "вишня"], ["🍑", "персик"], ["🍍", "ананас"],
-      ["🥝", "киви"], ["🍅", "помидор"], ["🥑", "авокадо"], ["🥕", "морковь"],
-      ["🌽", "кукуруза"], ["🥔", "картошка"], ["🍞", "хлеб"], ["🥐", "круассан"],
-      ["🥞", "блины"], ["🧀", "сыр"], ["🍖", "мясо"], ["🍗", "курица ножка"],
-      ["🥓", "бекон"], ["🍔", "бургер"], ["🍟", "картошка фри"], ["🍕", "пицца"],
-      ["🌭", "хот-дог"], ["🌮", "тако"], ["🥪", "сэндвич"], ["🍜", "лапша рамен"],
-      ["🍝", "паста спагетти"], ["🍣", "суши"], ["🍤", "креветка"], ["🥟", "пельмени"],
-      ["🍚", "рис"], ["🍳", "яичница"], ["🥗", "салат"], ["🍿", "попкорн"],
-      ["🍦", "мороженое"], ["🍩", "пончик"], ["🍪", "печенье"], ["🎂", "торт день рождения"],
-      ["🍰", "кусок торта"], ["🍫", "шоколад"], ["🍬", "конфета"], ["☕", "кофе чай"],
-      ["🍵", "зелёный чай"], ["🥤", "стакан напиток"], ["🍺", "пиво"], ["🍷", "вино"],
-      ["🥂", "бокалы тост"], ["🍾", "шампанское"], ["🧊", "лёд"], ["🍋", "лимон"]
-    ]
-  },
-  {
-    label: "Виды деятельности", icon: icon("trophy"),
-    items: [
-      ["⚽", "футбол мяч"], ["🏀", "баскетбол"], ["🏈", "американский футбол"], ["⚾", "бейсбол"],
-      ["🎾", "теннис"], ["🏐", "волейбол"], ["🏓", "пинг-понг настольный"], ["🏸", "бадминтон"],
-      ["🥊", "бокс перчатка"], ["🥋", "карате кимоно"], ["⛸️", "коньки"], ["🎿", "лыжи"],
-      ["🛹", "скейт"], ["🚴", "велосипед"], ["🏋️", "штанга зал качалка"], ["🤸", "акробатика"],
-      ["🏊", "плавание"], ["🧗", "скалолазание"], ["🏆", "кубок победа"], ["🥇", "золото первое"],
-      ["🥈", "серебро второе"], ["🥉", "бронза третье"], ["🏅", "медаль"], ["🎖️", "военная медаль"],
-      ["🎮", "геймпад игры"], ["🕹️", "джойстик аркада"], ["🎲", "кубик кости"], ["♟️", "шахматы пешка"],
-      ["🧩", "пазл"], ["🎯", "дартс цель"], ["🎳", "боулинг"], ["🎰", "слот казино"],
-      ["🎻", "скрипка"], ["🎸", "гитара"], ["🎹", "пианино клавиши"], ["🥁", "барабаны"],
-      ["🎤", "микрофон вокал"], ["🎧", "наушники"], ["🎷", "саксофон"], ["🎺", "труба"],
-      ["🎨", "палитра рисование"], ["🎬", "хлопушка кино"], ["🎭", "театр маски"], ["🎪", "цирк шатёр"],
-      ["🎟️", "билет"], ["🎉", "праздник хлопушка конфетти"], ["🎊", "конфетти шар"], ["🎈", "шарик"]
-    ]
-  },
-  {
-    label: "Путешествия", icon: icon("compass"),
-    items: [
-      ["🚗", "машина авто"], ["🚕", "такси"], ["🚌", "автобус"], ["🚎", "троллейбус"],
-      ["🏎️", "гоночная формула"], ["🚓", "полиция машина"], ["🚑", "скорая"], ["🚒", "пожарная"],
-      ["🚚", "грузовик"], ["🚜", "трактор"], ["🛵", "скутер мопед"], ["🏍️", "мотоцикл"],
-      ["🚲", "велосипед"], ["🛴", "самокат"], ["🚂", "паровоз поезд"], ["🚆", "поезд"],
-      ["🚇", "метро"], ["🚊", "трамвай"], ["✈️", "самолёт"], ["🛫", "взлёт"],
-      ["🚀", "ракета космос"], ["🛸", "нло тарелка"], ["🚁", "вертолёт"], ["⛵", "парусник яхта"],
-      ["🚢", "корабль"], ["⚓", "якорь"], ["🗺️", "карта"], ["🧭", "компас"],
-      ["🏔️", "гора снег"], ["🌋", "вулкан"], ["🏕️", "кемпинг палатка"], ["🏖️", "пляж"],
-      ["🏝️", "остров"], ["🏙️", "город"], ["🌃", "ночной город"], ["🌅", "рассвет"],
-      ["🌇", "закат"], ["🗽", "статуя свободы"], ["🗼", "башня"], ["🏰", "замок"],
-      ["⛪", "церковь"], ["🕌", "мечеть"], ["🏠", "дом"], ["🏢", "офис здание"]
-    ]
-  },
-  {
-    label: "Объекты", icon: icon("bulb"),
-    items: [
-      ["⌚", "часы"], ["📱", "телефон смартфон"], ["💻", "ноутбук"], ["⌨️", "клавиатура"],
-      ["🖥️", "монитор компьютер"], ["🖨️", "принтер"], ["🖱️", "мышь компьютерная"], ["💾", "дискета сохранить"],
-      ["💿", "диск cd"], ["📀", "dvd"], ["📷", "фотоаппарат камера"], ["🎥", "видеокамера"],
-      ["📺", "телевизор"], ["📻", "радио"], ["🎙️", "студийный микрофон"], ["⏰", "будильник"],
-      ["🕰️", "каминные часы"], ["⌛", "песочные часы"], ["🔋", "батарейка"], ["🔌", "вилка розетка"],
-      ["💡", "лампочка идея"], ["🔦", "фонарик"], ["🕯️", "свеча"], ["🛢️", "бочка"],
-      ["💵", "доллары деньги"], ["💰", "мешок денег"], ["💳", "карта банковская"], ["💎", "бриллиант алмаз"],
-      ["⚖️", "весы справедливость"], ["🔧", "гаечный ключ"], ["🔨", "молоток"], ["⚙️", "шестерня настройки"],
-      ["🔩", "болт гайка"], ["🧲", "магнит"], ["🔫", "пистолет"], ["💣", "бомба"],
-      ["🔪", "нож"], ["🗡️", "кинжал меч"], ["🛡️", "щит"], ["🚬", "сигарета"],
-      ["🔑", "ключ"], ["🗝️", "старый ключ"], ["🚪", "дверь"], ["🛏️", "кровать"],
-      ["🛋️", "диван"], ["🚽", "туалет"], ["🚿", "душ"], ["🛁", "ванна"],
-      ["📦", "коробка посылка"], ["📫", "почтовый ящик"], ["📜", "свиток"], ["📌", "кнопка пин"],
-      ["📎", "скрепка"], ["✂️", "ножницы"], ["🖊️", "ручка"], ["📝", "заметка карандаш"]
-    ]
-  },
-  {
-    label: "Символы", icon: icon("heart"),
-    items: [
-      ["❤️", "сердце красное любовь"], ["🧡", "оранжевое сердце"], ["💛", "жёлтое сердце"], ["💚", "зелёное сердце"],
-      ["💙", "синее сердце"], ["💜", "фиолетовое сердце"], ["🖤", "чёрное сердце"], ["🤍", "белое сердце"],
-      ["💔", "разбитое сердце"], ["❣️", "сердце восклицание"], ["💕", "два сердца"], ["💞", "сердца кружатся"],
-      ["💯", "сто процентов"], ["💢", "злость символ"], ["💥", "взрыв бум"], ["💫", "головокружение звёзды"],
-      ["💦", "капли пот"], ["💨", "дым ветер"], ["🕳️", "дыра"], ["💬", "сообщение пузырь"],
-      ["🗨️", "реплика"], ["💭", "мысль облако"], ["♨️", "горячие источники"], ["✅", "галочка да"],
-      ["❌", "крестик нет"], ["❓", "вопрос"], ["❗", "восклицание"], ["⚠️", "предупреждение"],
-      ["🚫", "запрещено"], ["♻️", "переработка"], ["⚜️", "лилия"], ["🔱", "трезубец"],
-      ["📛", "бейдж имя"], ["🔰", "новичок"], ["⭕", "круг"], ["🛑", "стоп знак"],
-      ["💤", "сон zzz"], ["♠️", "пики"], ["♥️", "червы"], ["♦️", "бубны"],
-      ["♣️", "трефы"], ["🃏", "джокер"], ["🀄", "маджонг"], ["🕐", "час времени"],
-      ["➕", "плюс"], ["➖", "минус"], ["➗", "деление"], ["✖️", "умножение"],
-      ["♾️", "бесконечность"], ["🔞", "18 плюс"], ["☢️", "радиация"], ["☣️", "биоопасность"]
-    ]
-  },
-  {
-    label: "Флаги", icon: icon("flag"), items: [
-      ...countryFlags, ["🏳️", "белый флаг"], ["🏴", "чёрный флаг"], ["🏳️‍🌈", "радужный флаг"],
-    ],
-  },
-];
+type EmojiCategory = { label: string; icon: string; items: EmojiEntry[] };
+
+function standardCategories(locale: Locale): EmojiCategory[] {
+  const entry = (emoji: string, ru: string, en: string): EmojiEntry => [emoji, locale === "ru" ? ru : en];
+  return [
+    {
+      label: t("emoji.people"), icon: icon("smile"),
+      items: [
+        entry("😀", "улыбка смех", "smile grin happy"), entry("😄", "смех радость", "laughing smile"), entry("😁", "ухмылка зубы", "grin teeth"), entry("😆", "хохот", "laugh squint"),
+        entry("😅", "смех пот неловко", "nervous laugh sweat"), entry("😂", "слёзы смех лол", "tears of joy laughing lol"), entry("🤣", "катаюсь смех", "rolling on the floor laughing"), entry("🙂", "улыбка", "slight smile"),
+        entry("😉", "подмигивание", "wink"), entry("😊", "смущение радость", "blushing smile"), entry("😇", "ангел нимб", "angel halo"), entry("🥰", "влюблён сердечки", "smiling face with hearts"),
+        entry("😍", "глаза сердечки любовь", "heart eyes love"), entry("😘", "поцелуй", "blowing a kiss"), entry("😜", "язык подмигивание", "winking tongue"), entry("🤪", "безумный", "zany face"),
+        entry("🤨", "бровь скепсис", "raised eyebrow"), entry("😎", "очки крутой", "sunglasses cool"), entry("🤓", "ботаник очки", "nerd glasses"), entry("🥳", "праздник колпак", "party birthday"),
+        entry("😏", "ухмылка", "smirk"), entry("😒", "недовольство", "unamused"), entry("😞", "разочарование", "disappointed"), entry("😔", "грусть", "pensive sad"),
+        entry("😟", "беспокойство", "worried"), entry("😕", "растерянность", "confused"), entry("🙁", "грусть", "frown sad"), entry("😣", "страдание", "persevering face"),
+        entry("😫", "усталость", "tired"), entry("🥺", "умоляю глаза", "pleading eyes"), entry("😢", "плач слеза", "cry tear"), entry("😭", "рыдание", "sobbing"),
+        entry("😤", "пар злость", "steam from nose"), entry("😠", "злость", "angry"), entry("😡", "ярость красный", "red angry face"), entry("🤬", "мат ругань", "swearing"),
+        entry("🤯", "взрыв мозга", "mind blown"), entry("😳", "смущение румянец", "flushed"), entry("🥶", "холод мороз", "cold freezing"), entry("😱", "ужас крик", "screaming fear"),
+        entry("😨", "страх", "afraid"), entry("🤔", "думаю размышление", "thinking"), entry("🤫", "тишина секрет", "shushing quiet"), entry("🤭", "хихикаю ладонь", "hand over mouth"),
+        entry("😐", "нейтральный", "neutral face"), entry("😑", "без эмоций", "expressionless"), entry("🙄", "закатил глаза", "rolling eyes"), entry("😬", "гримаса", "grimacing"),
+        entry("😴", "сон сплю", "sleeping"), entry("🤤", "слюни", "drooling"), entry("😪", "сонный", "sleepy"), entry("😷", "маска болезнь", "medical mask"),
+        entry("🤒", "температура болезнь", "thermometer fever"), entry("🤕", "травма бинт", "head bandage"), entry("🤢", "тошнота", "nauseated"), entry("🤮", "рвота", "vomiting"),
+        entry("🥴", "пьяный головокружение", "woozy dizzy"), entry("😵", "оглушён", "dizzy face"), entry("🤠", "ковбой", "cowboy"), entry("🥸", "маскировка усы", "disguise moustache"),
+        entry("😈", "чёрт рожки", "devil horns"), entry("💀", "череп смерть", "skull"), entry("🤡", "клоун", "clown"), entry("👻", "призрак", "ghost"),
+        entry("👽", "пришелец", "alien"), entry("🤖", "робот", "robot"), entry("💩", "какашка", "poop"), entry("😺", "кот улыбка", "smiling cat"),
+        entry("👍", "палец вверх лайк", "thumbs up like"), entry("👎", "палец вниз дизлайк", "thumbs down dislike"), entry("👌", "ок окей", "OK hand"), entry("✌️", "победа мир", "peace victory"),
+        entry("🤞", "скрещенные пальцы удача", "fingers crossed luck"), entry("🤟", "люблю тебя жест", "love you gesture"), entry("🤘", "рок коза", "rock on horns"), entry("🤙", "позвони шака", "call me"),
+        entry("👈", "указывает влево", "point left"), entry("👉", "указывает вправо", "point right"), entry("👆", "указывает вверх", "point up"), entry("👇", "указывает вниз", "point down"),
+        entry("☝️", "внимание палец", "index pointing up"), entry("✋", "ладонь стоп", "raised hand stop"), entry("🤚", "тыльная сторона", "raised back of hand"), entry("🖐️", "пять пальцев", "open hand fingers"),
+        entry("🖖", "вулканский салют спок", "Vulcan salute Spock"), entry("👋", "привет пока машет", "wave hello goodbye"), entry("🤝", "рукопожатие сделка", "handshake"), entry("🙏", "спасибо мольба", "folded hands thanks pray"),
+        entry("✊", "кулак", "raised fist"), entry("👊", "удар кулак бро", "fist bump"), entry("🤛", "кулак влево", "left fist"), entry("🤜", "кулак вправо", "right fist"),
+        entry("👏", "аплодисменты хлопки", "clapping applause"), entry("🙌", "руки вверх ура", "raised hands hooray"), entry("👐", "открытые ладони", "open hands"), entry("🤲", "ладони вместе", "palms up together"),
+        entry("💪", "бицепс сила", "biceps strong"), entry("🦾", "механическая рука", "mechanical arm"), entry("✍️", "пишет рука", "writing hand"), entry("🤳", "селфи", "selfie"),
+        entry("💅", "маникюр ногти", "nail polish"), entry("👂", "ухо слушаю", "ear listen"), entry("👀", "глаза смотрю", "eyes look"), entry("👁️", "глаз", "eye"),
+        entry("🧠", "мозг", "brain"), entry("🦷", "зуб", "tooth"), entry("👅", "язык", "tongue"), entry("👄", "губы", "lips"),
+        entry("🗣️", "говорит голова", "speaking head"), entry("👤", "силуэт", "silhouette"), entry("🚶", "идёт пешеход", "walking"), entry("🏃", "бежит бегун", "running"),
+        entry("🧍", "стоит", "standing"), entry("🤷", "пожимает плечами хз", "shrug"), entry("🤦", "фейспалм рука лицо", "facepalm"), entry("💁", "информация жест", "tipping hand")
+      ]
+    },
+    {
+      label: t("emoji.nature"), icon: icon("leaf"),
+      items: [
+        entry("🐶", "собака щенок", "dog"), entry("🐱", "кошка кот", "cat"), entry("🐭", "мышь", "mouse"), entry("🐹", "хомяк", "hamster"),
+        entry("🐰", "кролик заяц", "rabbit bunny"), entry("🦊", "лиса", "fox"), entry("🐻", "медведь", "bear"), entry("🐼", "панда", "panda"),
+        entry("🐨", "коала", "koala"), entry("🐯", "тигр", "tiger"), entry("🦁", "лев", "lion"), entry("🐮", "корова", "cow"),
+        entry("🐷", "свинья", "pig"), entry("🐸", "лягушка", "frog"), entry("🐵", "обезьяна", "monkey"), entry("🐔", "курица", "chicken"),
+        entry("🐧", "пингвин", "penguin"), entry("🐦", "птица", "bird"), entry("🦅", "орёл", "eagle"), entry("🦉", "сова", "owl"),
+        entry("🐺", "волк", "wolf"), entry("🐗", "кабан", "boar"), entry("🐴", "лошадь конь", "horse"), entry("🦄", "единорог", "unicorn"),
+        entry("🐝", "пчела", "bee"), entry("🦋", "бабочка", "butterfly"), entry("🐌", "улитка", "snail"), entry("🐞", "божья коровка", "ladybug"),
+        entry("🐢", "черепаха", "turtle"), entry("🐍", "змея", "snake"), entry("🦖", "динозавр тирекс", "T. rex dinosaur"), entry("🐙", "осьминог", "octopus"),
+        entry("🦀", "краб", "crab"), entry("🐠", "рыба", "tropical fish"), entry("🐬", "дельфин", "dolphin"), entry("🐳", "кит", "whale"),
+        entry("🌵", "кактус", "cactus"), entry("🌲", "ель ёлка", "pine tree"), entry("🌴", "пальма", "palm tree"), entry("🍀", "клевер удача", "four leaf clover"),
+        entry("🌿", "трава зелень", "herb leaves"), entry("🍁", "клён осень", "maple leaf"), entry("🌸", "сакура цветок", "cherry blossom"), entry("🌹", "роза", "rose"),
+        entry("🌻", "подсолнух", "sunflower"), entry("🌙", "луна месяц", "crescent moon"), entry("⭐", "звезда", "star"), entry("🌈", "радуга", "rainbow"),
+        entry("☀️", "солнце", "sun"), entry("⛅", "облака", "partly cloudy"), entry("🌧️", "дождь", "rain cloud"), entry("⛈️", "гроза", "thunderstorm"),
+        entry("❄️", "снежинка снег", "snowflake"), entry("🔥", "огонь пламя", "fire flame"), entry("💧", "капля вода", "water droplet"), entry("🌊", "волна море", "wave ocean")
+      ]
+    },
+    {
+      label: t("emoji.food"), icon: icon("cup"),
+      items: [
+        entry("🍎", "яблоко", "apple"), entry("🍌", "банан", "banana"), entry("🍉", "арбуз", "watermelon"), entry("🍇", "виноград", "grapes"),
+        entry("🍓", "клубника", "strawberry"), entry("🍒", "вишня", "cherries"), entry("🍑", "персик", "peach"), entry("🍍", "ананас", "pineapple"),
+        entry("🥝", "киви", "kiwi"), entry("🍅", "помидор", "tomato"), entry("🥑", "авокадо", "avocado"), entry("🥕", "морковь", "carrot"),
+        entry("🌽", "кукуруза", "corn"), entry("🥔", "картошка", "potato"), entry("🍞", "хлеб", "bread"), entry("🥐", "круассан", "croissant"),
+        entry("🥞", "блины", "pancakes"), entry("🧀", "сыр", "cheese"), entry("🍖", "мясо", "meat on bone"), entry("🍗", "курица ножка", "chicken leg"),
+        entry("🥓", "бекон", "bacon"), entry("🍔", "бургер", "hamburger"), entry("🍟", "картошка фри", "fries"), entry("🍕", "пицца", "pizza"),
+        entry("🌭", "хот-дог", "hot dog"), entry("🌮", "тако", "taco"), entry("🥪", "сэндвич", "sandwich"), entry("🍜", "лапша рамен", "ramen noodles"),
+        entry("🍝", "паста спагетти", "spaghetti"), entry("🍣", "суши", "sushi"), entry("🍤", "креветка", "fried shrimp"), entry("🥟", "пельмени", "dumpling"),
+        entry("🍚", "рис", "rice"), entry("🍳", "яичница", "fried egg"), entry("🥗", "салат", "salad"), entry("🍿", "попкорн", "popcorn"),
+        entry("🍦", "мороженое", "ice cream"), entry("🍩", "пончик", "doughnut"), entry("🍪", "печенье", "cookie"), entry("🎂", "торт день рождения", "birthday cake"),
+        entry("🍰", "кусок торта", "cake slice"), entry("🍫", "шоколад", "chocolate"), entry("🍬", "конфета", "candy"), entry("☕", "кофе чай", "coffee"),
+        entry("🍵", "зелёный чай", "tea"), entry("🥤", "стакан напиток", "cup with straw"), entry("🍺", "пиво", "beer"), entry("🍷", "вино", "wine"),
+        entry("🥂", "бокалы тост", "clinking glasses"), entry("🍾", "шампанское", "champagne"), entry("🧊", "лёд", "ice cube"), entry("🍋", "лимон", "lemon")
+      ]
+    },
+    {
+      label: t("emoji.activities"), icon: icon("trophy"),
+      items: [
+        entry("⚽", "футбол мяч", "football soccer"), entry("🏀", "баскетбол", "basketball"), entry("🏈", "американский футбол", "American football"), entry("⚾", "бейсбол", "baseball"),
+        entry("🎾", "теннис", "tennis"), entry("🏐", "волейбол", "volleyball"), entry("🏓", "пинг-понг настольный", "table tennis ping pong"), entry("🏸", "бадминтон", "badminton"),
+        entry("🥊", "бокс перчатка", "boxing"), entry("🥋", "карате кимоно", "martial arts"), entry("⛸️", "коньки", "ice skating"), entry("🎿", "лыжи", "skiing"),
+        entry("🛹", "скейт", "skateboard"), entry("🚴", "велосипед", "cycling"), entry("🏋️", "штанга зал качалка", "lifting weights"), entry("🤸", "акробатика", "cartwheel"),
+        entry("🏊", "плавание", "swimming"), entry("🧗", "скалолазание", "climbing"), entry("🏆", "кубок победа", "trophy"), entry("🥇", "золото первое", "gold medal"),
+        entry("🥈", "серебро второе", "silver medal"), entry("🥉", "бронза третье", "bronze medal"), entry("🏅", "медаль", "sports medal"), entry("🎖️", "военная медаль", "military medal"),
+        entry("🎮", "геймпад игры", "game controller"), entry("🕹️", "джойстик аркада", "joystick"), entry("🎲", "кубик кости", "dice"), entry("♟️", "шахматы пешка", "chess"),
+        entry("🧩", "пазл", "puzzle"), entry("🎯", "дартс цель", "bullseye darts"), entry("🎳", "боулинг", "bowling"), entry("🎰", "слот казино", "slot machine"),
+        entry("🎻", "скрипка", "violin"), entry("🎸", "гитара", "guitar"), entry("🎹", "пианино клавиши", "piano keyboard"), entry("🥁", "барабаны", "drum"),
+        entry("🎤", "микрофон вокал", "microphone"), entry("🎧", "наушники", "headphones"), entry("🎷", "саксофон", "saxophone"), entry("🎺", "труба", "trumpet"),
+        entry("🎨", "палитра рисование", "art palette"), entry("🎬", "хлопушка кино", "clapperboard film"), entry("🎭", "театр маски", "theatre masks"), entry("🎪", "цирк шатёр", "circus"),
+        entry("🎟️", "билет", "tickets"), entry("🎉", "праздник хлопушка конфетти", "party popper"), entry("🎊", "конфетти шар", "confetti"), entry("🎈", "шарик", "balloon")
+      ]
+    },
+    {
+      label: t("emoji.travel"), icon: icon("compass"),
+      items: [
+        entry("🚗", "машина авто", "car"), entry("🚕", "такси", "taxi"), entry("🚌", "автобус", "bus"), entry("🚎", "троллейбус", "trolleybus"),
+        entry("🏎️", "гоночная формула", "race car"), entry("🚓", "полиция машина", "police car"), entry("🚑", "скорая", "ambulance"), entry("🚒", "пожарная", "fire engine"),
+        entry("🚚", "грузовик", "truck"), entry("🚜", "трактор", "tractor"), entry("🛵", "скутер мопед", "motor scooter"), entry("🏍️", "мотоцикл", "motorcycle"),
+        entry("🚲", "велосипед", "bicycle"), entry("🛴", "самокат", "kick scooter"), entry("🚂", "паровоз поезд", "steam train"), entry("🚆", "поезд", "train"),
+        entry("🚇", "метро", "metro subway"), entry("🚊", "трамвай", "tram"), entry("✈️", "самолёт", "airplane"), entry("🛫", "взлёт", "takeoff"),
+        entry("🚀", "ракета космос", "rocket"), entry("🛸", "нло тарелка", "flying saucer UFO"), entry("🚁", "вертолёт", "helicopter"), entry("⛵", "парусник яхта", "sailboat"),
+        entry("🚢", "корабль", "ship"), entry("⚓", "якорь", "anchor"), entry("🗺️", "карта", "map"), entry("🧭", "компас", "compass"),
+        entry("🏔️", "гора снег", "snowy mountain"), entry("🌋", "вулкан", "volcano"), entry("🏕️", "кемпинг палатка", "camping"), entry("🏖️", "пляж", "beach"),
+        entry("🏝️", "остров", "island"), entry("🏙️", "город", "city skyline"), entry("🌃", "ночной город", "night city"), entry("🌅", "рассвет", "sunrise"),
+        entry("🌇", "закат", "sunset"), entry("🗽", "статуя свободы", "Statue of Liberty"), entry("🗼", "башня", "Tokyo Tower"), entry("🏰", "замок", "castle"),
+        entry("⛪", "церковь", "church"), entry("🕌", "мечеть", "mosque"), entry("🏠", "дом", "house"), entry("🏢", "офис здание", "office building")
+      ]
+    },
+    {
+      label: t("emoji.objects"), icon: icon("bulb"),
+      items: [
+        entry("⌚", "часы", "watch"), entry("📱", "телефон смартфон", "phone"), entry("💻", "ноутбук", "laptop"), entry("⌨️", "клавиатура", "keyboard"),
+        entry("🖥️", "монитор компьютер", "monitor desktop computer"), entry("🖨️", "принтер", "printer"), entry("🖱️", "мышь компьютерная", "computer mouse"), entry("💾", "дискета сохранить", "floppy disk"),
+        entry("💿", "диск cd", "CD disc"), ["📀", "dvd"], entry("📷", "фотоаппарат камера", "camera"), entry("🎥", "видеокамера", "movie camera"),
+        entry("📺", "телевизор", "television"), entry("📻", "радио", "radio"), entry("🎙️", "студийный микрофон", "studio microphone"), entry("⏰", "будильник", "alarm clock"),
+        entry("🕰️", "каминные часы", "mantel clock"), entry("⌛", "песочные часы", "hourglass"), entry("🔋", "батарейка", "battery"), entry("🔌", "вилка розетка", "power plug"),
+        entry("💡", "лампочка идея", "light bulb"), entry("🔦", "фонарик", "flashlight"), entry("🕯️", "свеча", "candle"), entry("🛢️", "бочка", "oil drum"),
+        entry("💵", "доллары деньги", "dollar banknote"), entry("💰", "мешок денег", "money bag"), entry("💳", "карта банковская", "credit card"), entry("💎", "бриллиант алмаз", "diamond"),
+        entry("⚖️", "весы справедливость", "scales"), entry("🔧", "гаечный ключ", "wrench"), entry("🔨", "молоток", "hammer"), entry("⚙️", "шестерня настройки", "gear"),
+        entry("🔩", "болт гайка", "nut and bolt"), entry("🧲", "магнит", "magnet"), entry("🔫", "пистолет", "water pistol"), entry("💣", "бомба", "bomb"),
+        entry("🔪", "нож", "knife"), entry("🗡️", "кинжал меч", "dagger"), entry("🛡️", "щит", "shield"), entry("🚬", "сигарета", "cigarette"),
+        entry("🔑", "ключ", "key"), entry("🗝️", "старый ключ", "old key"), entry("🚪", "дверь", "door"), entry("🛏️", "кровать", "bed"),
+        entry("🛋️", "диван", "couch"), entry("🚽", "туалет", "toilet"), entry("🚿", "душ", "shower"), entry("🛁", "ванна", "bathtub"),
+        entry("📦", "коробка посылка", "package box"), entry("📫", "почтовый ящик", "mailbox"), entry("📜", "свиток", "scroll"), entry("📌", "кнопка пин", "pushpin"),
+        entry("📎", "скрепка", "paperclip"), entry("✂️", "ножницы", "scissors"), entry("🖊️", "ручка", "pen"), entry("📝", "заметка карандаш", "memo note")
+      ]
+    },
+    {
+      label: t("emoji.symbols"), icon: icon("heart"),
+      items: [
+        entry("❤️", "сердце красное любовь", "red heart"), entry("🧡", "оранжевое сердце", "orange heart"), entry("💛", "жёлтое сердце", "yellow heart"), entry("💚", "зелёное сердце", "green heart"),
+        entry("💙", "синее сердце", "blue heart"), entry("💜", "фиолетовое сердце", "purple heart"), entry("🖤", "чёрное сердце", "black heart"), entry("🤍", "белое сердце", "white heart"),
+        entry("💔", "разбитое сердце", "broken heart"), entry("❣️", "сердце восклицание", "heart exclamation"), entry("💕", "два сердца", "two hearts"), entry("💞", "сердца кружатся", "revolving hearts"),
+        entry("💯", "сто процентов", "hundred points"), entry("💢", "злость символ", "anger symbol"), entry("💥", "взрыв бум", "collision explosion"), entry("💫", "головокружение звёзды", "dizzy star"),
+        entry("💦", "капли пот", "sweat droplets"), entry("💨", "дым ветер", "dash wind"), entry("🕳️", "дыра", "hole"), entry("💬", "сообщение пузырь", "speech balloon"),
+        entry("🗨️", "реплика", "left speech bubble"), entry("💭", "мысль облако", "thought bubble"), entry("♨️", "горячие источники", "hot springs"), entry("✅", "галочка да", "check mark"),
+        entry("❌", "крестик нет", "cross mark"), entry("❓", "вопрос", "question mark"), entry("❗", "восклицание", "exclamation mark"), entry("⚠️", "предупреждение", "warning"),
+        entry("🚫", "запрещено", "prohibited"), entry("♻️", "переработка", "recycle"), entry("⚜️", "лилия", "fleur-de-lis"), entry("🔱", "трезубец", "trident"),
+        entry("📛", "бейдж имя", "name badge"), entry("🔰", "новичок", "beginner symbol"), entry("⭕", "круг", "red circle"), entry("🛑", "стоп знак", "stop sign"),
+        entry("💤", "сон zzz", "sleep zzz"), entry("♠️", "пики", "spades"), entry("♥️", "червы", "hearts suit"), entry("♦️", "бубны", "diamonds suit"),
+        entry("♣️", "трефы", "clubs"), entry("🃏", "джокер", "joker"), entry("🀄", "маджонг", "mahjong"), entry("🕐", "час времени", "one o’clock"),
+        entry("➕", "плюс", "plus"), entry("➖", "минус", "minus"), entry("➗", "деление", "divide"), entry("✖️", "умножение", "multiply"),
+        entry("♾️", "бесконечность", "infinity"), entry("🔞", "18 плюс", "18+ adults only"), entry("☢️", "радиация", "radioactive"), entry("☣️", "биоопасность", "biohazard")
+      ]
+    },
+    {
+      label: t("emoji.flags"), icon: icon("flag"), items: [
+        ...countryFlags(locale), entry("🏳️", "белый флаг", "white flag"), entry("🏴", "чёрный флаг", "black flag"), entry("🏳️‍🌈", "радужный флаг", "rainbow flag"),
+      ],
+    },
+  ];
+}
 
 const RECENT_KEY = "cirvo:recent-emoji";
 const FREQUENCY_KEY = "cirvo:emoji-frequency";
@@ -236,8 +241,8 @@ function loadFrequency(): Record<string, number> {
   return {};
 }
 
-function frequentEmoji(custom: EmojiEntry[]): EmojiEntry[] {
-  const entries = new Map([...CATEGORIES.flatMap((category) => category.items), ...custom].map((item) => [item[0], item]));
+function frequentEmoji(categories: EmojiCategory[]): EmojiEntry[] {
+  const entries = new Map(categories.flatMap((category) => category.items).map((item) => [item[0], item]));
   const counts = loadFrequency();
   return [...new Set([...loadRecent(), ...Object.keys(counts), "👍", "😂", "❤️", "🔥", "👀", "😄", "👋", "🤔"])]
     .filter((emoji) => entries.has(emoji))
@@ -295,21 +300,21 @@ function previewEmojiFile(root: HTMLElement, file: File, library: EmojiLibrary, 
   dialog.setAttribute("aria-labelledby", "ep-preview-title");
   dialog.innerHTML = `
     <form>
-      <header class="ep-preview-head"><h2 id="ep-preview-title" tabindex="-1">Предпросмотр эмодзи</h2></header>
+      <header class="ep-preview-head"><h2 id="ep-preview-title" tabindex="-1">${t("emoji.preview")}</h2></header>
       <div class="ep-preview-content">
-        <figure class="ep-preview-canvas crop-frame"><img class="ep-preview-image" draggable="false" alt="Выбранное изображение"></figure>
+        <figure class="ep-preview-canvas crop-frame"><img class="ep-preview-image" draggable="false" alt="${t("emoji.selectedImage")}"></figure>
         <div class="ep-preview-details">
           ${cropControls()}<div class="ep-preview-samples">
-            <figure><div><span class="ep-preview-reaction"><span class="crop-frame crop-mini"><img alt=""></span>1</span></div><figcaption>Реакция</figcaption></figure>
-            <figure><div><span class="crop-frame crop-mini"><img alt=""></span></div><figcaption>В сообщении</figcaption></figure>
+            <figure><div><span class="ep-preview-reaction"><span class="crop-frame crop-mini"><img alt=""></span>1</span></div><figcaption>${t("emoji.asReaction")}</figcaption></figure>
+            <figure><div><span class="crop-frame crop-mini"><img alt=""></span></div><figcaption>${t("emoji.inMessage")}</figcaption></figure>
           </div>
-          <label for="ep-preview-channel">Сервер</label>
+          <label for="ep-preview-channel">${t("emoji.server")}</label>
           <select id="ep-preview-channel" name="workspace">${destinations.map((item) =>
             `<option value="${escapeHtml(item.id)}">${escapeHtml(item.name)}</option>`).join("")}</select>
         </div>
       </div>
       <p class="ep-preview-status" role="status"></p>
-      <footer><button type="button" class="ghost">Отмена</button><button type="submit" class="primary">Готово</button></footer>
+      <footer><button type="button" class="ghost">${t("common.cancel")}</button><button type="submit" class="primary">${t("emoji.done")}</button></footer>
     </form>`;
   root.appendChild(dialog);
   const form = dialog.querySelector("form")!;
@@ -333,7 +338,7 @@ function previewEmojiFile(root: HTMLElement, file: File, library: EmojiLibrary, 
     if (saving) return;
     saving = true;
     submit.disabled = cancel.disabled = channel.disabled = true;
-    status.textContent = "Загружаем эмодзи…";
+    status.textContent = t("emoji.uploading");
     try {
       const item = await create(await output(), channel.value);
       if (!dialog.isConnected) return;
@@ -359,22 +364,23 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
   }
   const root = ensureContainer();
   const library = opts.library;
+  const standard = standardCategories(getLocale());
   const customHtml = opts.allowCustom
     ? `<form class="ep-custom" autocomplete="off">
-         <input class="ep-custom-input" type="text" maxlength="${CUSTOM_REACTION_MAX * 2}" placeholder="Своя реакция, до ${CUSTOM_REACTION_MAX} символов" aria-label="Своя реакция" />
-         <button class="ep-custom-btn" type="submit" disabled>Добавить</button>
+         <input class="ep-custom-input" type="text" maxlength="${CUSTOM_REACTION_MAX * 2}" placeholder="${t("emoji.customLimit", {max: CUSTOM_REACTION_MAX})}" aria-label="${t("emoji.custom")}" />
+         <button class="ep-custom-btn" type="submit" disabled>${t("emoji.add")}</button>
          <div class="ep-custom-error" aria-live="polite"></div>
        </form>`
     : "";
   root.innerHTML = `
-    <div class="ep-card" role="dialog" aria-label="Выбор эмодзи">
+    <div class="ep-card" role="dialog" aria-label="${t("emoji.picker")}">
       <div class="ep-toolbar">
-        <label class="ep-search-field">${icon("search", {size: 15})}<input class="ep-search" type="search" placeholder="Поиск эмодзи…" aria-label="Поиск эмодзи" /></label>
-        ${library?.create ? `<button ${library.destinations?.length ? "" : "hidden"} class="ep-upload-toggle" type="button">${icon("plus", {size: 15})}Добавить эмодзи</button>` : ""}
+        <label class="ep-search-field">${icon("search", {size: 15})}<input class="ep-search" type="search" placeholder="${t("emoji.searchHint")}" aria-label="${t("emoji.search")}" /></label>
+        ${library?.create ? `<button ${library.destinations?.length ? "" : "hidden"} class="ep-upload-toggle" type="button">${icon("plus", {size: 15})}${t("emoji.upload")}</button>` : ""}
       </div>
       <p class="ep-library-status" role="status" hidden></p>
       <div class="ep-layout">
-        <nav class="ep-categories" aria-label="Категории эмодзи"></nav>
+        <nav class="ep-categories" aria-label="${t("emoji.categories")}"></nav>
         <div class="ep-body"></div>
       </div>
       ${customHtml}
@@ -422,9 +428,9 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
       `<div class="ep-grid">${items
         .map(([e, label, mediaId]) => `<button class="ep-emoji" data-emoji="${escapeHtml(e)}" type="button" aria-label="${escapeHtml(label)}" title="${escapeHtml(label)}">${mediaId ? emojiImage(mediaId, label) : /^\p{Regional_Indicator}{2}$/u.test(e) ? flagMarkup(e) : escapeHtml(e)}</button>`)
         .join("")}</div>`;
-    const categories = [...customGroups, ...CATEGORIES];
+    const categories = [...customGroups, ...standard];
     if (!q) {
-      const sections = [{ label: "Часто используемые", items: frequentEmoji(customGroups.flatMap((group) => group.items)) }, ...categories];
+      const sections = [{ label: t("emoji.frequent"), items: frequentEmoji(categories) }, ...categories];
       sections.forEach((cat, index) => {
         if (selectedGroupId && customGroups[index - 1]?.id !== selectedGroupId) return;
         parts.push(`<section data-emoji-section="${index}"><h4 class="ep-section-title">${escapeHtml(cat.label)}</h4>${renderGrid(cat.items)}</section>`);
@@ -441,7 +447,7 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
       parts.push(
         hits.length > 0
           ? renderGrid(hits)
-          : `<div class="ep-empty">Ничего не найдено</div>`
+          : `<div class="ep-empty">${t("emoji.noResults")}</div>`
       );
     }
     body.querySelectorAll("[data-emoji-media], [data-server-icon]").forEach((slot) => pickerImages?.unobserve(slot));
@@ -463,7 +469,7 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
       group.items.push([emojiToken(item.mediaId), item.name, item.mediaId]);
     }
     customGroups = [...groups.values()];
-    const sections = [{label: "Часто используемые", icon: icon("clock")}, ...customGroups, ...CATEGORIES];
+    const sections = [{label: t("emoji.frequent"), icon: icon("clock")}, ...customGroups, ...standard];
     const currentIndex = selectedGroupId ? customGroups.findIndex((g) => g.id === selectedGroupId) + 1 : 0;
     nav.querySelectorAll("[data-emoji-media], [data-server-icon]").forEach((slot) => pickerImages?.unobserve(slot));
     nav.innerHTML = sections.map((cat, index) =>
@@ -483,7 +489,7 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
   }).catch(() => {
     const status = card.querySelector<HTMLElement>(".ep-library-status")!;
     status.hidden = false;
-    status.textContent = "Не удалось загрузить эмодзи сервера";
+    status.textContent = t("emoji.libraryFailed");
   });
 
   const uploadToggle = card.querySelector<HTMLButtonElement>(".ep-upload-toggle");
@@ -549,7 +555,7 @@ export function openEmojiPicker(opts: EmojiPickerOpts): void {
       submit.disabled = checked.length === 0;
       errorEl.textContent =
         checked.length > CUSTOM_REACTION_MAX
-          ? `Не больше ${CUSTOM_REACTION_MAX} символов (сейчас ${checked.length})`
+          ? t("emoji.tooLong", {max: CUSTOM_REACTION_MAX, length: checked.length})
           : "";
     };
     input.addEventListener("input", syncCustom);

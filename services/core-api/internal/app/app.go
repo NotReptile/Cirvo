@@ -43,6 +43,7 @@ type Server struct {
 	mux         *http.ServeMux
 	router      *Router
 	voice       *voice.Module
+	profile     *profile.Module
 }
 
 func NewServer(serviceName, version string, container deps.Container) *Server {
@@ -56,6 +57,7 @@ func NewServer(serviceName, version string, container deps.Container) *Server {
 		deps:        container,
 		mux:         mux,
 		router:      router,
+		profile:     profile.NewModule(container.DB, container.Publisher, container.Logger),
 		voice:       voice.NewModule(container.DB, container.Publisher, ice.SFUEnabled(), container.Logger),
 	}
 
@@ -65,7 +67,7 @@ func NewServer(serviceName, version string, container deps.Container) *Server {
 	server.registerModules(
 		auth.NewModule(container.DB, container.JWT, container.Limiter, container.Settings, container.Logger),
 		call.NewModule(container.DB, container.Publisher, messageMod, container.Logger),
-		profile.NewModule(container.DB, container.Publisher, container.Logger),
+		server.profile,
 		workspace.NewModule(container.DB, container.Settings, container.Publisher, container.Logger),
 		role.NewModule(container.DB, container.Logger, container.Publisher),
 		channel.NewModule(container.DB, container.Publisher, container.Settings, messageMod, container.Logger),
@@ -87,6 +89,8 @@ func NewServer(serviceName, version string, container deps.Container) *Server {
 
 	return server
 }
+
+func (s *Server) RunPresenceExpiry(ctx context.Context) { s.profile.RunExpiry(ctx) }
 
 func (s *Server) RunVoiceLeaseSweep(ctx context.Context) {
 	s.voice.RunLeaseSweep(ctx)

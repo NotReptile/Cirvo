@@ -43,6 +43,7 @@ export type IconName =
   | "forward"
   | "minus"
   | "assistant"
+  | "composer-spark"
   | "note"
   | "user-plus"
   | "ban"
@@ -94,6 +95,7 @@ const ICONS: Record<IconName, string> = {
   forward: '<path d="M20 10a8 8 0 1 0-1 8m1-14v6h-6"/>',
   minus: '<path d="M5 12h14"/>',
   pip: '<rect x="3" y="4" width="18" height="16" rx="2"/><rect x="12" y="11" width="6" height="5" rx="1"/>',
+  "composer-spark": '<path d="m12 2.5 2.65 6.85L21.5 12l-6.85 2.65L12 21.5l-2.65-6.85L2.5 12l6.85-2.65L12 2.5Z"/>',
   assistant: '<path d="m12 3 2.7 6.3L21 12l-6.3 2.7L12 21l-2.7-6.3L3 12l6.3-2.7Z"/><path d="m18.5 2 .8 1.7L21 4.5l-1.7.8-.8 1.7-.8-1.7-1.7-.8 1.7-.8Z"/>',
   send: '<path d="m3 4 18 8-18 8 3-8-3-8Z"/><path d="M6 12h15"/>',
   panel: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/>',

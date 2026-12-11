@@ -177,3 +177,20 @@
 .status-menu-feedback.is-error {
   color: var(--danger, #f0797c);
 }
+
+.status-menu { overflow: visible; }
+@media (max-height: 390px) { .status-menu { overflow-y: auto; } }
+.status-mode-row { position: relative; display: flex; }
+.status-mode-row .status-menu-option { flex: 1; }
+.status-duration-toggle, .status-duration-list button { background: transparent; color: var(--text); border: 0; cursor: pointer; }
+.status-duration-list { display: none; position: absolute; z-index: 1; left: 100%; top: 50%; transform: translateY(-50%); flex-direction: column; width: 110px; background: var(--bg-elev); border: 1px solid var(--border); border-radius: 9px; padding: 4px; }
+.status-mode-row:hover .status-duration-list, .status-mode-row:has(.status-duration-toggle:focus) .status-duration-list, .status-mode-row:has(.status-duration-list:focus-within) .status-duration-list { display: flex; }
+.status-duration-list button { padding: 4px 7px; border-radius: 5px; }
+.status-duration-list button:hover,
+.status-duration-list button:focus-visible {
+  background: color-mix(in srgb, var(--accent) 32%, var(--bg-elev));
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.status-menu.duration-left .status-duration-list { left: auto; right: 100%; }
+.status-menu.duration-inset .status-duration-list { left: auto; right: 0; }

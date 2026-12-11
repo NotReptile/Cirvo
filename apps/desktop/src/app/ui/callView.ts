@@ -1,5 +1,7 @@
+import { t } from "../i18n";
 import { getAppearance } from "../appearance";
 import { icon } from "../icons";
+import { roleDisplayName } from "../roleName";
 import { uiContext } from "../state";
 import type { AuditDescription, AuditEntry } from "../types";
 
@@ -15,8 +17,8 @@ export function renderActiveCallAudioControls(): string {
   const deafened = isDeafened();
   const muted = snap.muted || deafened;
   return `
-    ${callIconButton("call-mute", muted ? "mic-off" : "mic", muted ? "Включить микрофон" : "Заглушить", muted ? "danger" : "", deafened, muted)}
-    ${callIconButton("call-deafen", deafened ? "headphones-off" : "headphones", deafened ? "Включить звук" : "Заглушить всё", deafened ? "danger" : "", false, deafened)}
+    ${callIconButton("call-mute", muted ? "mic-off" : "mic", muted ? t("voice.unmute") : t("voice.mute"), muted ? "danger" : "", deafened, muted)}
+    ${callIconButton("call-deafen", deafened ? "headphones-off" : "headphones", deafened ? t("voice.undeafen") : t("voice.deafen"), deafened ? "danger" : "", false, deafened)}
   `;
 }
 
@@ -48,22 +50,22 @@ export function renderCallOverlay(): string {
           </div>
         </div>
       </div>
-      <div class="call-bar" role="region" aria-label="активный звонок">
+      <div class="call-bar" role="region" aria-label="${t("call.active")}">
         <div class="call-bar-info">
           ${avatarHtml}
           <div class="call-bar-name">
             <button class="call-bar-title ghost" data-profile-user="${escapeHtml(snap.peerUserId)}">${escapeHtml(peerName)}</button>
             <div class="call-bar-meta">
               <span class="call-bar-timer" id="call-timer">${escapeHtml(duration)}</span>
-              ${snap.via ? `<span class="call-via ${snap.via}" data-tooltip="${snap.via === "relay" ? "Медиа идёт через TURN-релей (оба участника за NAT) — возможна чуть большая задержка" : "Прямое p2p-соединение"}">${snap.via === "relay" ? "через релей" : "напрямую"}</span>` : ""}
+              ${snap.via ? `<span class="call-via ${snap.via}" data-tooltip="${snap.via === "relay" ? t("call.relayHint") : t("call.directHint")}">${snap.via === "relay" ? t("call.relay") : t("call.direct")}</span>` : ""}
             </div>
           </div>
         </div>
         <div class="call-bar-actions">
           ${renderActiveCallAudioControls()}
-          ${callIconButton("call-camera", snap.cameraOn ? "camera-off" : "camera", snap.cameraOn ? "Выключить камеру" : "Включить камеру", snap.cameraOn ? "active" : "", snap.screenSharing, snap.cameraOn)}
-          ${callIconButton("call-screen", snap.screenSharing ? "screen-off" : "screen", snap.screenSharing ? "Прекратить демонстрацию" : "Поделиться экраном", snap.screenSharing ? "active" : "", false, snap.screenSharing)}
-          ${callIconButton("call-hangup", "phone-off", "Завершить", "hangup")}
+          ${callIconButton("call-camera", snap.cameraOn ? "camera-off" : "camera", snap.cameraOn ? t("voice.cam.off") : t("voice.cam.on"), snap.cameraOn ? "active" : "", snap.screenSharing, snap.cameraOn)}
+          ${callIconButton("call-screen", snap.screenSharing ? "screen-off" : "screen", snap.screenSharing ? t("voice.screen.stop") : t("voice.screen.start"), snap.screenSharing ? "active" : "", false, snap.screenSharing)}
+          ${callIconButton("call-hangup", "phone-off", t("call.end"), "hangup")}
         </div>
       </div>
     `;
@@ -74,25 +76,25 @@ export function renderCallOverlay(): string {
   let footer = "";
   switch (snap.state) {
     case "incoming":
-      title = `Входящий звонок`;
-      extra = `от <b>${escapeHtml(peerName)}</b>`;
+      title = t("call.incoming");
+      extra = `${t("call.from")} <b>${escapeHtml(peerName)}</b>`;
       footer = `
-        <button class="call-accept" id="call-accept">${icon("phone-incoming")} Принять</button>
-        <button class="call-reject" id="call-reject">${icon("phone-off")} Отклонить</button>
+        <button class="call-accept" id="call-accept">${icon("phone-incoming")} ${t("friends.accept")}</button>
+        <button class="call-reject" id="call-reject">${icon("phone-off")} ${t("friends.decline")}</button>
       `;
       break;
     case "outgoing":
-      title = `Звоним…`;
+      title = t("call.ringing");
       extra = escapeHtml(peerName);
-      footer = `<button class="call-reject" id="call-hangup">${icon("phone-off")} Отменить</button>`;
+      footer = `<button class="call-reject" id="call-hangup">${icon("phone-off")} ${t("call.cancel")}</button>`;
       break;
     case "connecting":
-      title = `Подключение…`;
+      title = t("call.connecting");
       extra = escapeHtml(peerName);
-      footer = `<button class="call-reject" id="call-hangup">${icon("phone-off")} Завершить</button>`;
+      footer = `<button class="call-reject" id="call-hangup">${icon("phone-off")} ${t("call.end")}</button>`;
       break;
     case "ended":
-      title = `Звонок завершён`;
+      title = t("call.ended");
       extra = snap.endedReason ? escapeHtml(snap.endedReason) : "";
       footer = "";
       break;
@@ -131,7 +133,7 @@ export function callIconButton(
 
 export function describeAuditEntry(e: AuditEntry): AuditDescription {
   const info = uiContext.AUDIT_ACTION_INFO[e.action];
-  const actor = e.actorId ? describePeer(e.actorId) : "система";
+  const actor = e.actorId ? describePeer(e.actorId) : t("audit.system");
 
   let target = "";
   switch (e.targetType) {
@@ -142,20 +144,22 @@ export function describeAuditEntry(e: AuditEntry): AuditDescription {
     case "channel":
     case "channel_member": {
       const ch = uiContext.state.channels.find((c) => c.id === e.targetId);
-      target = ch ? `#${ch.name}` : "недоступный канал";
+      target = ch ? `#${ch.name}` : t("audit.unavailableChannel");
       break;
     }
     case "workspace": {
       const ws = uiContext.state.workspaces.find((w) => w.id === e.targetId);
-      target = ws ? ws.name : "сервер";
+      target = ws ? ws.name : t("audit.serverTarget");
       break;
     }
     case "message":
       target = "";
       break;
-    case "role":
-      target = uiContext.state.wsRoles.find((role) => role.id === e.targetId)?.name ?? "";
+    case "role": {
+      const role = uiContext.state.wsRoles.find((item) => item.id === e.targetId);
+      target = role ? roleDisplayName(role) : "";
       break;
+    }
     case "category":
       target = uiContext.state.categories.find((category) => category.id === e.targetId)?.name ?? "";
       break;
@@ -171,9 +175,9 @@ export function describeAuditEntry(e: AuditEntry): AuditDescription {
   }
 
   const channel = e.channelId && uiContext.state.channels.find(c => c.id === e.channelId);
-  if (channel) target = [target, `в канале #${channel.name}`].filter(Boolean).join(" ");
+  if (channel) target = [target, t("audit.in", { channel: channel.name })].filter(Boolean).join(" ");
   if (info) {
-    return { icon: info.icon, actor, verb: info.ru, target, raw: false };
+    return { icon: info.icon, actor, verb: t(info.labelKey), target, raw: false };
   }
   return { icon: "•", actor, verb: e.action, target, raw: true };
 }
@@ -228,7 +232,7 @@ export function authorBadge(
 export function describePeer(userId: string | null): string {
   if (!userId) return "—";
   const appearance = resolveAuthorAppearance(userId);
-  return appearance.displayName || appearance.username || "Участник";
+  return appearance.displayName || appearance.username || t("profile.role.member");
 }
 
 export function formatDuration(ms: number): string {

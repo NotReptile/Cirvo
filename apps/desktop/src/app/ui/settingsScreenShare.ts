@@ -71,6 +71,7 @@ export function renderScreenShareSettingsBlock(): string {
       <div class="settings-row">
         <label>${t("vs.ss.stats")}</label>
         <div id="vs-ss-stats" class="settings-hint" aria-live="off">${t("vs.ss.stats.idle")}</div>
+        <details id="vs-ss-details" hidden><summary>${t("vs.ss.details")}</summary><div class="settings-hint"></div></details>
       </div>
     </div>
   `;
@@ -95,7 +96,10 @@ async function refreshStats(): Promise<void> {
   statsBusy = true;
   try {
     const snap = await uiContext.voiceMgr.collectVideoStats();
-    if (!snap.out && snap.inbound.length === 0) {
+    if (!el.isConnected) return;
+    const details = uiContext.rootEl.querySelector<HTMLDetailsElement>("#vs-ss-details")!;
+    details.hidden = !snap.out && !snap.inbound.length;
+    if (details.hidden) {
       el.textContent = t("vs.ss.stats.idle");
       return;
     }
@@ -107,8 +111,13 @@ async function refreshStats(): Promise<void> {
     for (const i of snap.inbound)
       lines.push(`${t("vs.ss.stats.in")}: ${formatInbound(i)}`);
     if (snap.rttMs !== null) lines.push(`RTT: ${snap.rttMs} ${t("vs.ss.stats.ms")}`);
-    el.innerHTML =
-      lines.map((l) => `<div>${escapeHtml(l)}</div>`).join("") +
+    details.querySelector("div")!.textContent = lines.join(" · ");
+    const overview = [snap.out, ...snap.inbound].filter(stream => stream !== null).map(stream => {
+      const label = t(stream === snap.out ? "vs.ss.stats.out" : "vs.ss.stats.in");
+      const size = stream.width && stream.height ? `${stream.width}×${stream.height}` : "—";
+      return `<div>${escapeHtml(label)}: ${size} · ${stream.fps ?? "—"} FPS</div>`;
+    });
+    el.innerHTML = overview.join("") +
       hints.map((h) => `<div><b>${escapeHtml(h)}</b></div>`).join("");
   } catch {
     el.textContent = t("vs.ss.stats.idle");

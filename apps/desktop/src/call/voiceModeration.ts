@@ -1,4 +1,4 @@
-export const VOICE_MESH_RESTRICTED = "Голос ограничен администратором. Подключение снова станет доступно после снятия ограничения.";
+export const VOICE_MESH_RESTRICTED = "voice.restricted";
 
 export interface VoiceModerationState {
   workspaceId: string;

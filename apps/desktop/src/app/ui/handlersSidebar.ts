@@ -4,11 +4,11 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import { openChannelSettings } from "./channelSettings";
 import {
-  applyPttModeToActiveSessions,
   enterDMMode,
   notificationWorkspace,
   openNotification,
   exitDMMode,
+  joinVoiceChannel,
   selectChannel,
 } from "./loaders";
 import { attachDragReorderHandlers } from "./members";
@@ -90,8 +90,7 @@ export function attachSidebarRegion(): void {
           const snap = uiContext.voiceMgr.getSnapshot();
           if (snap.channelId === id && snap.state !== "leaving") return; // уже там
           try {
-            await uiContext.voiceMgr.join(id);
-            applyPttModeToActiveSessions();
+            await joinVoiceChannel(id);
           } catch (err) {
             uiContext.state.status = describeError(err);
             render();

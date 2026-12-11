@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 // I.4: customizable hotkeys. Декларативный реестр action'ов + персист
 // binding'ов в localStorage + единый dispatcher по `keydown`/`keyup`.
 // Push-to-talk — особый тип action'а: парные `down`/`up` обработчики.
@@ -316,7 +317,7 @@ export function releaseAllHold(): void {
 }
 
 export function formatChord(c: KeyChord | null): string {
-  if (!c) return "Не назначено";
+  if (!c) return t("hk.unassigned");
   const parts: string[] = [];
   const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.userAgent);
   if (c.ctrl) parts.push(isMac ? "Ctrl" : "Ctrl");

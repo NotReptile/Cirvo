@@ -5,6 +5,7 @@
 // только через build*Constraints — иначе настройки не применятся в новых
 // звонках.
 
+import { clampVolume } from "./participantVolumes";
 import {
   sanitizeScreenShareOptions,
   type ScreenCaptureMethod,
@@ -30,7 +31,7 @@ export interface VoiceSettings {
   audioOutputId: string | null;
   videoInputId: string | null;
   micGain: number; // 0..2 (1 = native, >1 — boost через GainNode)
-  outputVolume: number; // 0..1 (для HTMLMediaElement.volume)
+  outputVolume: number; // 0..2
   cameraResolution: CameraResolution;
   echoCancellation: boolean;
   autoGainControl: boolean;
@@ -84,7 +85,7 @@ function normalize(s: VoiceSettings): VoiceSettings {
     codec: s.screenShareCodec,
     capture: s.screenCaptureMethod
   });
-  return { ...s, screenShareMode: o.mode, screenShareCodec: o.codec, screenCaptureMethod: o.capture };
+  return { ...s, outputVolume: clampVolume(s.outputVolume), screenShareMode: o.mode, screenShareCodec: o.codec, screenCaptureMethod: o.capture };
 }
 
 const RESOLUTION_PROFILES: Record<CameraResolution, { width: number; height: number }> = {
@@ -133,6 +134,7 @@ export function getScreenShareOptions(): ScreenShareOptions {
 
 export function updateVoiceSettings(patch: Partial<VoiceSettings>): VoiceSettings {
   const next = { ...read(), ...patch };
+  next.outputVolume = clampVolume(next.outputVolume);
   write(next);
   return next;
 }

@@ -7,6 +7,19 @@ This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) and must match the release tag.
 
+## [0.6.2]
+
+- **Presence.** Hover over a status option to pick a duration of 15 minutes, 1 hour, 8 hours, 1 day or 3 days. Click to set it indefinitely. A timed status returns to Online when it expires. Only your account sees the expiry time.
+- **Language.** Switching between English and Russian refreshes the open music player, settings, direct messages, server administration, audit log and tooltips. System messages, built-in role names, notifications, emoji search, and network and media errors follow the selected language.
+- **Picture-in-picture on Windows.** The compact Cirvo window stays above other apps and can be dragged by its caption. Hover to see who is sharing, the Live label, and the button that returns the video to its tile. While the window is open, the tile indicates where the video is playing. Screen-share audio plays once through the main client.
+- **Screen sharing and voice controls.** The pin tooltip explains that pinning keeps a share enlarged for you. The diagnostics overview shows incoming and outgoing resolution and frame rate. RTT, NACK, PLI and other metrics are in **Technical details**. Participant tiles distinguish a muted microphone from deafened audio, including moderation and personal mute indicators.
+- **Leaving voice channels.** If you leave while media setup is still running, Cirvo releases the voice session so you can connect to another channel. This also fixes a stale participant entry caused by a leave request that never reached the server.
+- **Sounds and volume.** Join and leave cues are louder and longer. Each voice channel can choose, preview or silence them independently. Microphone and deafen controls play distinct local cues. Message and mention sounds and incoming ringtones were refreshed. **Notifications** has one volume slider for those sounds and voice cues, with a default of 80%. **Voice & Video** supports up to 200% output for voices and screen-share audio.
+- **Chat and 18+ channels.** User mentions and the assistant command are highlighted as you type. The assistant icon sits in the same row as emoji and send. Text and voice channels show a high-contrast 18+ badge in the sidebar and header. The first visit shows an age confirmation, including when you double-click a voice channel to join.
+- **Channel settings and permissions.** Name and topic counters sit beside their labels. The channel settings and Voice & Video screens use less space and fewer technical hints. **Bypass slow mode** is a separate role permission. The migration grants it to roles with message moderation in their base permissions.
+
+Self-hosted servers upgrading from 0.6.1 should apply migrations `000061` through `000063`, rebuild and restart `core-api`, and update the desktop client. See the [server upgrade guide](docs/runbooks/single-node.md#обновление).
+
 ## [0.6.1]
 
 - **Profile images.** Server cleanup could remove an avatar or profile banner that was still in use. Both routine cleanup and storage quota enforcement now preserve profile images, server icons and custom emoji.
@@ -259,6 +272,19 @@ for Windows. Single-node deployment runs in Docker with Caddy and coturn.
 [SemVer](https://semver.org/lang/ru/). Версия приложения хранится в трёх файлах
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) и должна совпадать с тегом релиза.
+
+## [0.6.2]
+
+- **Статусы.** При наведении на пункт меню статусов можно выбрать срок на 15 минут, 1 час, 8 часов, 1 день или 3 дня. Обычный клик устанавливает статус бессрочно. Когда срок истекает, возвращается статус «В сети». Время окончания видит только владелец статуса.
+- **Язык интерфейса.** Переключение между русским и английским обновляет открытый плеер, настройки, личные сообщения, админку, журнал аудита и подсказки. Системные сообщения, названия встроенных ролей, уведомления, поиск эмодзи и сообщения об ошибках сети и звонков используют выбранный язык.
+- **«Картинка в картинке» на Windows.** Компактное окно Cirvo остаётся поверх других программ, его можно перетащить за подпись. При наведении видны имя ведущего, метка «Эфир» и кнопка возврата видео в плитку. Пока окно открыто, в плитке показано, где идёт воспроизведение. Звук демонстрации играет в основном клиенте в одном экземпляре.
+- **Демонстрации и голосовые плитки.** Подсказка закрепления поясняет, что выбранная демонстрация остаётся крупной только у вас. В диагностике сразу видны разрешение и FPS отправки и приёма. RTT, NACK, PLI и другие показатели доступны в «Технических подробностях». На плитках отдельно отмечаются выключенный микрофон и заглушённые наушники, включая отключение модератором и локальное заглушение участника.
+- **Выход из голосового канала.** При выходе во время настройки медиасоединения Cirvo освобождает сессию, чтобы можно было сразу подключиться к другому каналу. Исправлен случай, когда запрос на выход не доходил до сервера и участник оставался в списке.
+- **Звуки и громкость.** Звуки входа и выхода стали громче и длиннее. Их можно отдельно выбрать, прослушать или отключить для каждого голосового канала. Переключатели микрофона и наушников дают разные локальные сигналы. Обновились звуки уведомлений и мелодии входящих звонков. В настройках уведомлений появился общий регулятор этих сигналов с уровнем 80% по умолчанию. В «Голосе и видео» громкость голосов и звука демонстраций можно поднять до 200%.
+- **Чат и каналы 18+.** Упоминания и команда ассистента выделяются при наборе. Кнопка ассистента выровнена со смайликом и отправкой. У текстовых и голосовых каналов появилась контрастная метка 18+ в списке и заголовке. При первом открытии требуется подтвердить возраст, в том числе при входе в голосовой канал двойным кликом.
+- **Настройки каналов и права.** Счётчики имени и темы теперь рядом с названиями полей. Сократили отступы в настройках каналов и убрали технические подписи у микрофона, камеры и шумоподавления. Обход медленного режима получил отдельное право. Миграция выдаёт его ролям, у которых право модерации сообщений было в базовом наборе.
+
+При обновлении своего сервера с 0.6.1 примените миграции `000061`–`000063`, пересоберите и перезапустите `core-api` и обновите клиент. См. [инструкцию по обновлению сервера](docs/runbooks/single-node.md#обновление).
 
 ## [0.6.1]
 

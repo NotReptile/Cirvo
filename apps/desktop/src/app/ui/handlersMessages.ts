@@ -72,9 +72,9 @@ export function attachMessagesRegion(): void {
       const id = btn.dataset.id;
       if (!id) return;
       const ok = await confirmDialog({
-        title: "Удалить сообщение?",
-        body: "Сообщение будет помечено удалённым; отменить нельзя.",
-        confirmLabel: "Удалить",
+        title: t("chat.ui.deleteMessage"),
+        body: t("chat.ui.deleteMessageBody"),
+        confirmLabel: t("common.delete"),
         danger: true,
       });
       if (!ok) return;
@@ -125,10 +125,10 @@ export function attachMessagesRegion(): void {
       try {
         if (wasPinned) {
           await uiContext.httpClient.del(`/api/v1/messages/${id}/pin`);
-          setTransientStatus("Откреплено");
+          setTransientStatus(t("chat.ui.unpinned"));
         } else {
           await uiContext.httpClient.put(`/api/v1/messages/${id}/pin`);
-          setTransientStatus("Закреплено");
+          setTransientStatus(t("chat.ui.pinned"));
         }
       } catch (err) {
         uiContext.state.status = describeError(err);

@@ -142,6 +142,10 @@ describe("RemoteAudioRouter", () => {
     router.sync([{ id: "voice:s1", track: track("v1"), volume: 2 }]);
     router.setOutput({ volume: 0.5 });
     expect(gains[0].gain.value).toBe(1);
+    router.setOutput({ volume: 1.75 });
+    expect(gains[0].gain.value).toBe(3.5);
+    router.setOutput({ volume: 3 });
+    expect(gains[0].gain.value).toBe(4);
   });
 
   it("routes the output device to the context only when it changes", () => {

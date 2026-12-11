@@ -1,17 +1,18 @@
+import { t, intlLocale } from "./i18n";
 // Срок жизни приглашений: варианты выбора, расчёт expiresAt для API и подпись в списке.
 
 export interface InviteTtlOption {
   value: string;
-  label: string;
+  labelKey: string;
   seconds: number;
 }
 
 export const INVITE_TTL_OPTIONS: InviteTtlOption[] = [
-  { value: "0", label: "Без срока", seconds: 0 },
-  { value: "3600", label: "1 час", seconds: 3600 },
-  { value: "86400", label: "1 день", seconds: 86400 },
-  { value: "604800", label: "7 дней", seconds: 604800 },
-  { value: "2592000", label: "30 дней", seconds: 2592000 }
+  { value: "0", labelKey: "chat.ui.noExpiry", seconds: 0 },
+  { value: "3600", labelKey: "chat.ui.hour", seconds: 3600 },
+  { value: "86400", labelKey: "chat.ui.day", seconds: 86400 },
+  { value: "604800", labelKey: "chat.ui.week", seconds: 604800 },
+  { value: "2592000", labelKey: "chat.ui.month", seconds: 2592000 }
 ];
 
 // RFC3339 для поля expiresAt или undefined, если срока нет. Значение вне
@@ -31,9 +32,9 @@ export function isInviteExpired(expiresAt: string | undefined, now: number = Dat
 // Подпись срока в списке: пусто, «до 15.10 14:00» или «истёк».
 export function inviteExpiryLabel(expiresAt: string | undefined, now: number = Date.now()): string {
   if (!expiresAt) return "";
-  if (isInviteExpired(expiresAt, now)) return "истёк";
+  if (isInviteExpired(expiresAt, now)) return t("chat.ui.expired");
   const date = new Date(expiresAt);
   if (Number.isNaN(date.getTime())) return "";
-  const text = date.toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-  return `до ${text}`;
+  const text = date.toLocaleString(intlLocale(), { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+  return t("chat.ui.until", { date: text });
 }

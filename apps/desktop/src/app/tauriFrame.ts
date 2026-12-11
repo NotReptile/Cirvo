@@ -1,3 +1,4 @@
+import { onLocaleChange, t } from "./i18n";
 import { icon } from "./icons";
 
 export function setFrameTitle(title: string): void {
@@ -34,7 +35,13 @@ export async function installWindowFrame(leaveVoice: () => Promise<void> | undef
   bar.className = "window-frame";
   bar.innerHTML = `<span class="frame-brand" data-tauri-drag-region><i></i>Cirvo</span>
     <div class="frame-drag" data-tauri-drag-region><span id="frame-caption" data-tauri-drag-region>Cirvo</span></div>
-    <div class="frame-actions"><button data-window="min" aria-label="Свернуть">−</button><button data-window="max" aria-label="Развернуть или восстановить">${icon("maximize", { size: 13 })}</button><button data-window="close" aria-label="Закрыть окно">${icon("x", { size: 15 })}</button></div>`;
+    <div class="frame-actions"><button data-window="min">−</button><button data-window="max">${icon("maximize", { size: 13 })}</button><button data-window="close">${icon("x", { size: 15 })}</button></div>`;
+  const updateLabels = () => {
+    bar.querySelector('[data-window="min"]')?.setAttribute("aria-label", t("chat.ui.minimize"));
+    bar.querySelector('[data-window="max"]')?.setAttribute("aria-label", t("chat.ui.maximize"));
+    bar.querySelector('[data-window="close"]')?.setAttribute("aria-label", t("chat.ui.closeWindow"));
+  };
+  updateLabels();
   bar.onclick = event => {
     const action = (event.target as Element).closest<HTMLElement>("[data-window]")?.dataset.window;
     const operation = action === "min" ? win.minimize() : action === "max" ? win.toggleMaximize() : action === "close" ? win.close() : null;
@@ -44,5 +51,7 @@ export async function installWindowFrame(leaveVoice: () => Promise<void> | undef
   try {
     await win.setDecorations(false);
     document.documentElement.classList.add("custom-frame");
+    onLocaleChange(updateLabels);
+    updateLabels();
   } catch { bar.remove(); }
 }

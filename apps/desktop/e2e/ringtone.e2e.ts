@@ -4,7 +4,13 @@ test.use({ screenshot: "off", launchOptions: { args: ["--autoplay-policy=no-user
 
 async function setup(page: Page) {
   await page.addInitScript(() => {
-    const recordings: { node: AudioBufferSourceNode; analyzer: AnalyserNode; startedAt: number; ended: boolean }[] = [];
+    const recordings: {
+      node: AudioBufferSourceNode;
+      analyzer: AnalyserNode;
+      output?: GainNode;
+      startedAt: number;
+      ended: boolean;
+    }[] = [];
     const createBufferSource = AudioContext.prototype.createBufferSource;
     AudioContext.prototype.createBufferSource = function () {
       const source = createBufferSource.call(this);
@@ -12,11 +18,15 @@ async function setup(page: Page) {
       const silencer = this.createGain();
       silencer.gain.value = 0;
       analyzer.connect(silencer).connect(this.destination);
-      const recording = { node: source, analyzer, startedAt: 0, ended: false };
+      const recording: (typeof recordings)[number] = { node: source, analyzer, startedAt: 0, ended: false };
       const connect = source.connect.bind(source);
-      source.connect = ((target: AudioNode) => connect(target === this.destination ? analyzer : target)) as AudioNode["connect"];
+      source.connect = ((target: AudioNode) => {
+        connect(analyzer);
+        if (target instanceof GainNode) recording.output = target;
+        return connect(target);
+      }) as AudioNode["connect"];
       const start = source.start.bind(source);
-      source.start = () => { recording.startedAt = this.currentTime; start(); };
+      source.start = (...args) => { recording.startedAt = this.currentTime; start(...args); };
       source.addEventListener("ended", () => { recording.ended = true; });
       recordings.push(recording);
       return source;
@@ -78,9 +88,9 @@ test("the incoming ringing sounds, pauses and repeats once per call, then stops 
     }
     return peaks;
   });
-  expect(signalPeaks.first).toBeGreaterThan(0.02);
+  expect(signalPeaks.first).toBeGreaterThan(0.15);
   expect(signalPeaks.pause).toBeLessThan(0.0001);
-  expect(signalPeaks.repeat).toBeGreaterThan(0.02);
+  expect(signalPeaks.repeat).toBeGreaterThan(0.1);
   await signal(page, "call.invite", "reject-me");
   await page.evaluate(async () => {
     const settingsPath = "/src/app/notificationSettings.ts";
@@ -105,6 +115,32 @@ test("the incoming ringing sounds, pauses and repeats once per call, then stops 
   await expect.poll(async () => (await sources(page)).at(-1)).toEqual({ loop: true, ended: true });
   expect(await sources(page)).toHaveLength(3);
   await signal(page, "call.hangup", "accept-me");
+});
+
+test("the notification volume controls notification previews and ringing, including while a call is ringing", async ({ page }) => {
+  await setup(page);
+  const showNotifications = () => page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().modal = "settings";
+    qa.state().settings.tab = "notifications";
+    qa.render();
+  });
+  const readOutput = () => page.evaluate(() => {
+    const active = (window as any).ringAudio.at(-1);
+    return active ? [active.node.loop, Math.round(active.output.gain.value * 100)] : [];
+  });
+  await showNotifications();
+  const volume = page.locator("#notif-volume");
+  await volume.fill("32");
+  await expect(page.locator("#notif-volume-val")).toHaveText("32%");
+  await page.locator("#notif-sound-test").click();
+  await expect.poll(readOutput).toEqual([false, 32]);
+  await signal(page, "call.invite", "volume-check");
+  await expect.poll(readOutput).toEqual([true, 32]);
+  await volume.fill("0");
+  await expect.poll(readOutput).toEqual([true, 0]);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("cirvo:notifications")!).volume)).toBe(0);
+  await signal(page, "call.hangup", "volume-check");
 });
 
 test("DND and the ringtone setting silence incoming calls without rejecting them", async ({ page }) => {

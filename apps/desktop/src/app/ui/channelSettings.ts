@@ -1,3 +1,7 @@
+import { channelSoundOptions, type ChannelSound } from "../../call/voiceChannelSounds";
+import { playVoiceSound } from "../notificationSettings";
+import { roleDisplayName } from "../roleName";
+import { t } from "../i18n";
 import { confirmDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
@@ -53,17 +57,17 @@ export function renderChannelSettingsModal(): string {
   const cs = uiContext.state.channelSettings;
   const channel = uiContext.state.channels.find((c) => c.id === cs.channelId);
   const title = channel
-    ? `Настройки · ${channelPrefix(channel)} ${escapeHtml(channel.name)}`
-    : "Настройки канала";
+    ? t("channel.settings", { prefix: channelPrefix(channel), name: escapeHtml(channel.name) })
+    : t("channel.channelSettings");
   const allowedTabs = uiContext.CHANNEL_SETTINGS_TABS.filter((tab) => !channel ||
     (tab.id !== "permissions" || canWorkspace("channel.manage_members",channel.workspaceId)) && canWorkspace(tab.id === "delete" ? "channel.delete" : tab.id === "invites" ? "invite.manage" : "channel.update", channel.workspaceId));
   if (allowedTabs.length === 0) return unavailablePermissionsModal();
   if (!allowedTabs.some((tab) => tab.id === cs.tab)) cs.tab = allowedTabs[0].id;
   const tabsHtml = allowedTabs.map(
-    (t) => `
-    <button class="ws-settings-tab ${cs.tab === t.id ? "active" : ""} ${t.danger ? "danger" : ""}"
-            data-cs-tab="${t.id}">
-      ${escapeHtml(t.label)}
+    (tab) => `
+    <button class="ws-settings-tab ${cs.tab === tab.id ? "active" : ""} ${tab.danger ? "danger" : ""}"
+            data-cs-tab="${tab.id}">
+      ${escapeHtml(t(tab.labelKey))}
     </button>
   `,
   ).join("");
@@ -72,10 +76,10 @@ export function renderChannelSettingsModal(): string {
   if (cs.tab === "overview") body = renderChannelSettingsOverview();
   else if (cs.tab === "permissions")
     body = cs.loading
-      ? `<div class="search-empty">Загрузка…</div>`
+      ? `<div class="search-empty">${t("music.loading")}</div>`
       : cs.audienceDraft
         ? renderChannelPermissionsTable()
-        : `<div class="search-empty">Нет данных</div>`;
+        : `<div class="search-empty">${t("channel.noData")}</div>`;
   else if (cs.tab === "invites") body = renderChannelSettingsInvites();
   else if (cs.tab === "delete") body = renderChannelSettingsDelete();
 
@@ -85,7 +89,7 @@ export function renderChannelSettingsModal(): string {
         <div class="modal-header">
           <h3>${title}</h3>
           <div class="modal-header-actions">
-            <button class="ghost modal-close-btn" data-modal-close>✕</button>
+            <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">✕</button>
           </div>
         </div>
         ${cs.error ? `<div class="admin-error">${escapeHtml(cs.error)}</div>` : ""}
@@ -98,30 +102,36 @@ export function renderChannelSettingsModal(): string {
   `;
 }
 
+function voiceSoundSelect(field: "voiceJoinSound" | "voiceLeaveSound", selected: ChannelSound): string {
+  const options = channelSoundOptions.map(sound =>
+    `<option value="${sound}"${sound === selected ? " selected" : ""}>${t("channel.sound." + sound)}</option>`
+  ).join("");
+  return `<label class="cc-field"><span class="cc-field-label">${t("channel." + field)}</span>
+    <select class="settings-select" data-channel-sound="${field}" aria-label="${t("channel." + field)}">${options}</select></label>`;
+}
+
 export function renderChannelSettingsOverview(): string {
   const cs = uiContext.state.channelSettings;
   const draft = cs.overviewDraft;
   const channel = uiContext.state.channels.find((c) => c.id === cs.channelId);
-  if (!channel) return `<div class="search-empty">Канал не найден</div>`;
+  if (!channel) return `<div class="search-empty">${t("channel.channelNotFound")}</div>`;
   const slowOpts = uiContext.SLOW_MODE_OPTIONS.map(
     (o) =>
-      `<option value="${o.value}" ${draft.slowMode === o.value ? "selected" : ""}>${escapeHtml(o.label)}</option>`,
+      `<option value="${o.value}" ${draft.slowMode === o.value ? "selected" : ""}>${escapeHtml(t(o.labelKey))}</option>`,
   ).join("");
   return `
     <div class="settings-section">
-      <h3>Имя</h3>
-      <input id="cs-name" type="text" maxlength="64" value="${escapeHtml(draft.name)}" placeholder="имя-канала" />
-      <small class="settings-hint">1–64 символа. Изменение запостит system-сообщение в чат.</small>
+      <h3>${t("channel.name")}<small class="cs-count"><span id="cs-name-counter">${draft.name.length}</span>/64</small></h3>
+      <input id="cs-name" type="text" maxlength="64" value="${escapeHtml(draft.name)}" placeholder="${t("channel.channelName")}" />
     </div>
     <div class="settings-section">
-      <h3>Тема канала</h3>
-      <textarea id="cs-topic" maxlength="256" rows="2" placeholder="чем занимается канал…">${escapeHtml(draft.topic)}</textarea>
-      <small class="settings-hint"><span id="cs-topic-counter">${draft.topic.length}</span>/256</small>
+      <h3>${t("channel.channelTopic")}<small class="cs-count"><span id="cs-topic-counter">${draft.topic.length}</span>/256</small></h3>
+      <textarea id="cs-topic" maxlength="256" rows="2" placeholder="${t("channel.whatIsThisChannelAbout")}">${escapeHtml(draft.topic)}</textarea>
     </div>
     <div class="settings-section">
-      <h3>Категория</h3>
+      <h3>${t("channel.category")}</h3>
       <select id="cs-category" class="settings-select">
-        <option value="" ${draft.categoryId === "" ? "selected" : ""}>Без категории</option>
+        <option value="" ${draft.categoryId === "" ? "selected" : ""}>${t("channel.uncategorized")}</option>
         ${[...uiContext.state.categories]
           .sort(
             (a, b) => a.position - b.position || a.name.localeCompare(b.name),
@@ -132,34 +142,36 @@ export function renderChannelSettingsOverview(): string {
           )
           .join("")}
       </select>
-      <small class="settings-hint">Группа в sidebar'е. Каналы без категории идут отдельным блоком сверху.</small>
     </div>
     <div class="settings-section">
-      <h3>Цвет названия</h3>
+      <h3>${t("channel.channelNameColor")}</h3>
       <div class="cs-color-row">
         <input id="cs-color" type="color" value="${escapeHtml(draft.nameColor || "#8e9297")}" />
-        <button id="cs-color-reset" class="ghost">Сбросить</button>
+        <button id="cs-color-reset" class="ghost">${t("audit.reset")}</button>
       </div>
-      <small class="settings-hint">Цвет имени канала в списке слева. «Сбросить» вернёт цвет темы.</small>
     </div>
     <div class="settings-section">
-      <h3>Медленный режим</h3>
+      <h3>${t("channel.slowMode")}</h3>
       <select id="cs-slowmode" class="settings-select">${slowOpts}</select>
       <small class="settings-hint">
-        Пауза между сообщениями одного автора. Модераторы (право «Удалять чужие сообщения») не затрагиваются.
+        ${t("channel.slowModeHint")}
       </small>
     </div>
     <div class="settings-section">
-      <h3>18+ канал</h3>
+      <h3>${t("channel.ageRestrictedChannel")}</h3>
       <label class="settings-check">
         <input type="checkbox" id="cs-nsfw" ${draft.isNsfw ? "checked" : ""} />
-        <span>Контент 18+ — клиент покажет предупреждение при входе</span>
+        <span>${t("channel.ageWarning")}</span>
       </label>
-      <small class="settings-hint">Per-channel подтверждение хранится локально в браузере участника.</small>
     </div>
+    ${channel.kind === "voice" ? `<div class="settings-section">
+      <h3>${t("channel.voiceSounds")}</h3>
+      ${voiceSoundSelect("voiceJoinSound", draft.voiceJoinSound ?? channel.voiceJoinSound ?? "rise")}
+      ${voiceSoundSelect("voiceLeaveSound", draft.voiceLeaveSound ?? channel.voiceLeaveSound ?? "fall")}
+    </div>` : ""}
     <div class="admin-actions">
       <button id="cs-overview-save" class="primary" ${cs.saving ? "disabled" : ""}>
-        ${cs.saving ? "Сохраняю…" : "Сохранить"}
+        ${cs.saving ? t("admin.saving") : t("common.save")}
       </button>
     </div>
   `;
@@ -170,25 +182,24 @@ export function renderChannelSettingsOverview(): string {
 // юзера в channel_members; для публичного просто откроет канал.
 export function renderChannelSettingsInvites(): string {
   const cs = uiContext.state.channelSettings;
-  if (!cs.channelId) return `<div class="search-empty">Канал не найден</div>`;
+  if (!cs.channelId) return `<div class="search-empty">${t("channel.channelNotFound")}</div>`;
   const channelInvites = uiContext.state.invites.filter(
     (i) => i.channelId === cs.channelId && !i.revokedAt,
   );
   const list =
     channelInvites.length === 0
-      ? `<div class="invites-empty">Нет персональных инвайтов на этот канал.</div>`
+      ? `<div class="invites-empty">${t("channel.noInvites")}</div>`
       : `<ul class="invite-list">${channelInvites.map(renderInviteRow).join("")}</ul>`;
   return `
     <div class="settings-section">
-      <h3>Инвайты на этот канал</h3>
+      <h3>${t("channel.channelInvites")}</h3>
       <small class="settings-hint">
-        Код ведёт прямо в канал. Если канал приватный, приглашённый
-        автоматически добавляется в channel_members.
+        ${t("channel.inviteAccessHint")}
       </small>
       <form id="cs-create-channel-invite" class="inline-form" style="margin-top:12px">
-        <input name="maxUses" type="number" min="0" max="10000" placeholder="макс. использований (0 = ∞)" />
+        <input name="maxUses" type="number" min="0" max="10000" placeholder="${t("channel.maxUses0Unlimited")}" />
         ${renderInviteTtlSelect()}
-        <button type="submit" class="primary">Создать инвайт</button>
+        <button type="submit" class="primary">${t("channel.createInvite")}</button>
       </form>
       <div style="margin-top:12px">${list}</div>
     </div>
@@ -198,16 +209,16 @@ export function renderChannelSettingsInvites(): string {
 export function renderChannelSettingsDelete(): string {
   const cs = uiContext.state.channelSettings;
   const ch = uiContext.state.channels.find((c) => c.id === cs.channelId);
-  if (!ch) return `<div class="search-empty">Канал не найден</div>`;
+  if (!ch) return `<div class="search-empty">${t("channel.channelNotFound")}</div>`;
   return `
     <div class="settings-section">
-      <h3 style="color:#ed4245">Опасная зона</h3>
+      <h3 style="color:#ed4245">${t("channel.dangerZone")}</h3>
       <p class="settings-hint">
-        История сообщений и вложений канала <strong>#${escapeHtml(ch.name)}</strong>
-        удалится безвозвратно. Восстановить нельзя.
+        ${t("channel.messageHistoryAndAttachmentsInChannel")} <strong>#${escapeHtml(ch.name)}</strong>
+        ${t("channel.willBePermanentlyDeleted")}
       </p>
       <div class="admin-actions">
-        <button id="cs-delete-btn" class="danger">Удалить канал</button>
+        <button id="cs-delete-btn" class="danger">${t("menu.delete_channel")}</button>
       </div>
     </div>
   `;
@@ -215,11 +226,8 @@ export function renderChannelSettingsDelete(): string {
 
 // Лейбл роли: системные — из словаря, кастомные — имя из wsRoles.
 export function roleLabel(code: string): string {
-  return (
-    uiContext.ROLE_LABELS_RU[code] ??
-    uiContext.state.wsRoles.find((r) => r.code === code)?.name ??
-    code
-  );
+  const role = uiContext.state.wsRoles.find((r) => r.code === code);
+  return role ? roleDisplayName(role) : ["admin", "moderator", "member"].includes(code) ? t("profile.role." + code) : code;
 }
 
 function isBotMember(userId: string): boolean {
@@ -236,7 +244,7 @@ export function renderPermGrid(
   selClass: string,
 ): string {
   const head = `<tr>
-    <th class="perm-action-col">Действие</th>
+    <th class="perm-action-col">${t("audit.action")}</th>
     ${columns.map((c) => `<th>${escapeHtml(c.label)}</th>`).join("")}
   </tr>`;
   const body = actions
@@ -246,16 +254,16 @@ export function renderPermGrid(
           const value = draft[c.key]?.[a] ?? "inherit";
           return `
         <td data-permission-label="${escapeHtml(c.label)}">
-          <select class="${selClass}" aria-label="${escapeHtml(uiContext.ACTION_LABELS_RU[a] ?? a)}: ${escapeHtml(c.label)}" data-key="${escapeHtml(c.key)}" data-action="${escapeHtml(a)}">
-            <option value="inherit" ${value === "inherit" ? "selected" : ""}>Наследовать</option>
-            <option value="grant" ${value === "grant" ? "selected" : ""}>Разрешить</option>
-            <option value="deny" ${value === "deny" ? "selected" : ""}>Запретить</option>
+          <select class="${selClass}" aria-label="${escapeHtml(uiContext.actionLabel(a))}: ${escapeHtml(c.label)}" data-key="${escapeHtml(c.key)}" data-action="${escapeHtml(a)}">
+            <option value="inherit" ${value === "inherit" ? "selected" : ""}>${t("channel.inherit")}</option>
+            <option value="grant" ${value === "grant" ? "selected" : ""}>${t("channel.allow")}</option>
+            <option value="deny" ${value === "deny" ? "selected" : ""}>${t("channel.deny")}</option>
           </select>
         </td>
       `;
         })
         .join("");
-      return `<tr><td class="perm-action-col">${escapeHtml(uiContext.ACTION_LABELS_RU[a] ?? a)}</td>${cells}</tr>`;
+      return `<tr><td class="perm-action-col">${escapeHtml(uiContext.actionLabel(a))}</td>${cells}</tr>`;
     })
     .join("");
   return `<div class="perm-grid-container"><table class="perm-table"><thead>${head}</thead><tbody>${body}</tbody></table></div>`;
@@ -270,27 +278,27 @@ function renderChannelPermissionsTable(): string {
   const people = [...new Set([...draft.members, ...uiContext.state.members.filter(m => !m.bot).map(m => m.userId)])];
   const disabled = cs.saving ? "disabled" : "";
   return `<div class="settings-section">
-      <h3 id="cs-audience-mode">Кто видит канал</h3>
+      <h3 id="cs-audience-mode">${t("channel.whoCanSeeThisChannel")}</h3>
       <fieldset class="audience-options" aria-labelledby="cs-audience-mode" ${disabled}>
-        <label class="settings-check"><input type="radio" name="audience-mode" value="server" ${draft.restricted ? "" : "checked"}><span>Обычный доступ сервера</span></label>
-        <label class="settings-check"><input type="radio" name="audience-mode" value="restricted" ${draft.restricted ? "checked" : ""} ${channel?.kind === "forum" ? "disabled" : ""}><span>Выбранные роли и люди</span></label>
+        <label class="settings-check"><input type="radio" name="audience-mode" value="server" ${draft.restricted ? "" : "checked"}><span>${t("channel.standardServerAccess")}</span></label>
+        <label class="settings-check"><input type="radio" name="audience-mode" value="restricted" ${draft.restricted ? "checked" : ""} ${channel?.kind === "forum" ? "disabled" : ""}><span>${t("channel.selectedRolesAndPeople")}</span></label>
       </fieldset>
-      ${draft.legacy ? '<small class="settings-hint">У канала есть прежние правила видимости. Они действуют до сохранения нового списка.</small>' : ""}
+      ${draft.legacy ? `<small class="settings-hint">${t("channel.legacyVisibilityHint")}</small>` : ""}
     </div>
     ${draft.restricted ? `<div class="settings-section">
-        <h3 id="cs-audience-roles">Роли</h3>
+        <h3 id="cs-audience-roles">${t("modal.roles")}</h3>
         <fieldset class="audience-options" aria-labelledby="cs-audience-roles" ${disabled}>
           ${checks(draft.availableRoles.filter(r => r !== "bot.assistant"),draft.roles,"data-audience-role",roleLabel)}
         </fieldset>
       </div>
       <div class="settings-section">
-        <h3 id="cs-audience-members">Участники</h3>
+        <h3 id="cs-audience-members">${t("modal.members")}</h3>
         <fieldset class="audience-options" aria-labelledby="cs-audience-members" ${disabled}>
           ${checks(people.filter(id => !isBotMember(id)),draft.members,"data-audience-member",describePeer)}
         </fieldset>
-        <small class="settings-hint">У владельца сервера всегда есть доступ.</small>
+        <small class="settings-hint">${t("channel.ownerAccessHint")}</small>
       </div>` : ""}
-    <div class="admin-actions"><button class="primary" id="channel-perm-save" ${cs.saving || (!draft.legacy && JSON.stringify(draft) === JSON.stringify(cs.audience)) ? "disabled" : ""}>Сохранить</button></div>`;
+    <div class="admin-actions"><button class="primary" id="channel-perm-save" ${cs.saving || (!draft.legacy && JSON.stringify(draft) === JSON.stringify(cs.audience)) ? "disabled" : ""}>${t("common.save")}</button></div>`;
 }
 
 export async function loadChannelPermissions(): Promise<void> {
@@ -410,12 +418,24 @@ export function attachChannelSettingsHandlers(): void {
 
   // J.3: Overview tab handlers. Live-update draft без render() кроме save.
   const draft = uiContext.state.channelSettings.overviewDraft;
+  for (const select of uiContext.rootEl.querySelectorAll<HTMLSelectElement>("[data-channel-sound]")) {
+    bindEvent(select, "change", () => {
+      const field = select.dataset.channelSound;
+      const sound = channelSoundOptions.find(option => option === select.value);
+      if (sound && (field === "voiceJoinSound" || field === "voiceLeaveSound")) {
+        draft[field] = sound;
+        playVoiceSound(sound, true);
+      }
+    }, "channel-sound-change");
+  }
   uiContext.rootEl.querySelector<HTMLInputElement>("#cs-name")
     ? bindEvent(
         uiContext.rootEl.querySelector<HTMLInputElement>("#cs-name"),
         "input",
         (e) => {
           draft.name = (e.currentTarget as HTMLInputElement).value;
+          const count = uiContext.rootEl.querySelector("#cs-name-counter");
+          if (count) count.textContent = String(draft.name.length);
         },
         "bind-567672",
       )
@@ -518,10 +538,10 @@ export function attachChannelSettingsHandlers(): void {
           );
           if (!ch) return;
           const ok = await confirmDialog({
-            title: "Удалить канал",
-            body: `История сообщений и вложения канала #${ch.name} удалятся безвозвратно.`,
+            title: t("menu.delete_channel"),
+            body: t("channel.deleteConfirm", { name: ch.name }),
             confirmText: ch.name,
-            confirmLabel: "Удалить",
+            confirmLabel: t("common.delete"),
             danger: true,
           });
           if (!ok) return;
@@ -553,7 +573,7 @@ export async function saveChannelOverview(): Promise<void> {
   const draft = cs.overviewDraft;
   const trimName = draft.name.trim();
   if (!trimName) {
-    uiContext.state.channelSettings.error = "Имя канала не может быть пустым";
+    uiContext.state.channelSettings.error = t("channel.channelNameCannotBeEmpty");
     render();
     return;
   }
@@ -573,9 +593,13 @@ export async function saveChannelOverview(): Promise<void> {
   // Wave 8: nameColor: "" = сброс на цвет темы (backend получит "" → NULL).
   if ((draft.nameColor || "") !== (channel.nameColor ?? ""))
     patch.nameColor = draft.nameColor;
+  if (channel.kind === "voice") {
+    if (draft.voiceJoinSound && draft.voiceJoinSound !== (channel.voiceJoinSound ?? "rise")) patch.voiceJoinSound = draft.voiceJoinSound;
+    if (draft.voiceLeaveSound && draft.voiceLeaveSound !== (channel.voiceLeaveSound ?? "fall")) patch.voiceLeaveSound = draft.voiceLeaveSound;
+  }
   if (Object.keys(patch).length === 0) {
     uiContext.state.channelSettings.saving = false;
-    setTransientStatus("Без изменений");
+    setTransientStatus(t("channel.noChanges"));
     render();
     return;
   }
@@ -584,11 +608,13 @@ export async function saveChannelOverview(): Promise<void> {
       `/api/v1/channels/${cs.channelId}`,
       patch,
     );
+    if (patch.voiceJoinSound === draft.voiceJoinSound) delete draft.voiceJoinSound;
+    if (patch.voiceLeaveSound === draft.voiceLeaveSound) delete draft.voiceLeaveSound;
     uiContext.state.channels = uiContext.state.channels.map((c) =>
       c.id === updated.id ? updated : c,
     );
     uiContext.state.channelSettings.saving = false;
-    setTransientStatus("Сохранено");
+    setTransientStatus(t("presence.menu.saved"));
   } catch (err) {
     uiContext.state.channelSettings.saving = false;
     uiContext.state.channelSettings.error = describeError(err);
@@ -600,7 +626,7 @@ export async function saveChannelPermissions(): Promise<void> {
   const cs = uiContext.state.channelSettings;
   const draft = cs.audienceDraft;
   if (!cs.channelId || !draft || cs.saving) return;
-  if (draft.legacy && !await confirmDialog({title:"Изменить видимость канала?", body:"Выбранный список заменит прежние исключения видимости этого канала.", confirmLabel:"Сохранить"})) return;
+  if (draft.legacy && !await confirmDialog({title:t("channel.changeChannelVisibility"), body:t("channel.replaceVisibilityHint"), confirmLabel:t("common.save")})) return;
   if (uiContext.state.channelSettings !== cs) return;
   cs.saving = true;
   cs.error = null;
@@ -613,7 +639,7 @@ export async function saveChannelPermissions(): Promise<void> {
     const channel = uiContext.state.channels.find(ch => ch.id === cs.channelId);
     if (channel) channel.isPrivate = draft.restricted;
     await loadChannelPermissions();
-    setTransientStatus("Доступ сохранён");
+    setTransientStatus(t("channel.accessSaved"));
   } catch (err) {
     cs.error = describeError(err);
   } finally {

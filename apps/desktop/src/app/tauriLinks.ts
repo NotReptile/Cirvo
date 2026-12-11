@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 export function externalHttpUrl(value: string): string | null {
   try {
     const url = new URL(value);
@@ -15,7 +16,7 @@ export function installExternalLinks(): void {
     event.preventDefault();
     const url = externalHttpUrl(link.href);
     if (url) void import("@tauri-apps/plugin-opener").then(p => p.openUrl(url)).catch(() => {
-      console.warn("Не удалось открыть ссылку в системном браузере");
+      console.warn(t("link.openFailed"));
     });
   });
 }

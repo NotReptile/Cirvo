@@ -51,6 +51,60 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+test("age-restricted voice channels warn before the preview and direct join", async ({ page }) => {
+  let historyRequests = 0;
+  await page.route(/\/qa-chat\/messages\?/, route => {
+    historyRequests++;
+    return route.fulfill({ json: { items: [] } });
+  });
+  await page.evaluate(async () => {
+    const qa = (window as any).__CIRVO_QA__;
+    const state = qa.state();
+    const moduleUrl = "/src/app/state.ts";
+    const { uiContext } = await import(moduleUrl);
+    state.voiceSnapshot = null;
+    state.selectedChannelId = null;
+    uiContext.voiceMgr.getSnapshot = () => ({ channelId: null, state: "idle" });
+    uiContext.voiceMgr.join = async (id: string) => { ((window as any).voiceJoins ??= []).push(id); };
+    state.channels = state.channels.map((channel: { id: string }) =>
+      ["qa-voice", "qa-chat"].includes(channel.id) ? { ...channel, isNsfw: true } : channel);
+    qa.render();
+  });
+  const voice = page.locator('[data-ch="qa-voice"]');
+  const text = page.locator('[data-ch="qa-chat"]');
+  const joins = () => page.evaluate(() => (window as any).voiceJoins ?? []);
+  await expect(voice.locator(".channel-age-badge")).toHaveText("18+");
+  await expect(text.locator(".channel-age-badge")).toHaveText("18+");
+  await voice.dblclick();
+  await expect(page.locator(".nsfw-gate h2")).toHaveText("Канал помечен 18+");
+  await expect(page.locator("#voice-join")).toHaveCount(0);
+  expect(await joins()).toEqual([]);
+  await page.evaluate(async () => {
+    const moduleUrl = "/src/app/runtime.ts";
+    const { queueRender } = await import(moduleUrl);
+    queueRender("voice");
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  await expect(page.locator("#nsfw-accept")).toBeVisible();
+  await page.locator("#nsfw-decline").click();
+  await expect(page.locator(".nsfw-gate")).toHaveCount(0);
+  await voice.click();
+  await page.locator("#nsfw-accept").click();
+  await expect(page.locator(".channel-header .channel-age-badge")).toHaveText("18+");
+  expect(await joins()).toEqual([]);
+  await page.locator("#voice-join").click();
+  await expect.poll(joins).toEqual(["qa-voice"]);
+
+  await text.click();
+  await expect(page.locator("#nsfw-accept")).toBeVisible();
+  expect(historyRequests).toBe(0);
+  await page.locator("#nsfw-accept").click();
+  await expect(page.locator("#send-form")).toBeVisible();
+  await expect.poll(() => historyRequests).toBe(1);
+  await voice.click();
+  await expect(page.locator("#voice-join")).toBeVisible();
+});
+
 test("voice stage fills available space and keeps controls at its bottom at every window size", async ({ page }, testInfo) => {
   for (const [width, height] of [[800, 600], [1000, 700], [1280, 800], [1920, 900]]) {
     await page.setViewportSize({ width, height });

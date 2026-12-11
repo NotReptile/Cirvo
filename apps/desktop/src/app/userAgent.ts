@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 // Читаемое описание сеанса вместо сырой строки User-Agent.
 
 function detectOs(ua: string): string {
@@ -29,6 +30,6 @@ export function describeUserAgent(ua: string | undefined | null): string {
 // Метка устройства, которую клиент передаёт при входе.
 export function describeDeviceLabel(label: string | undefined | null): string {
   if (!label) return "";
-  if (label === "cirvo-desktop" || label === "rucord-desktop") return "Приложение Cirvo";
+  if (label === "cirvo-desktop" || label === "rucord-desktop") return t("client.desktopName");
   return label;
 }

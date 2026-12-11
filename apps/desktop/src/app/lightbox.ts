@@ -1,3 +1,4 @@
+import { onLocaleChange, t } from "./i18n";
 // Wave 2: lightbox для превью изображений. Клик по картинке в чате →
 // полноэкранное затемнение с оригиналом, «Скачать» и закрытие по
 // Esc / клику мимо / ✕. Self-contained DOM-контейнер как dialogs.ts —
@@ -15,6 +16,7 @@ export interface LightboxOpts {
   filename: string;
 }
 
+let unsubscribeLocale: (() => void) | null = null;
 let containerEl: HTMLDivElement | null = null;
 let keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
 
@@ -31,10 +33,13 @@ export function closeLightbox(): void {
     window.removeEventListener("keydown", keydownHandler, true);
     keydownHandler = null;
   }
+  unsubscribeLocale?.();
+  unsubscribeLocale = null;
   containerEl?.replaceChildren();
 }
 
 export function openLightbox(opts: LightboxOpts): void {
+  closeLightbox();
   const root = ensureContainer();
   root.innerHTML = `
     <div class="lb-backdrop">
@@ -46,8 +51,8 @@ export function openLightbox(opts: LightboxOpts): void {
         </div>
         <figcaption class="lb-caption">
           <span class="lb-filename" data-tooltip="${escapeAttr(opts.filename)}">${escapeText(opts.filename)}</span>
-          <button class="lb-download" disabled>Скачать</button>
-          <button class="lb-close" aria-label="Закрыть">✕</button>
+          <button class="lb-download" disabled>${t("chat.ui.download")}</button>
+          <button class="lb-close" aria-label="${t("common.close")}">✕</button>
         </figcaption>
       </figure>
     </div>
@@ -57,12 +62,20 @@ export function openLightbox(opts: LightboxOpts): void {
   const stage = root.querySelector<HTMLDivElement>(".lb-stage")!;
   const downloadBtn = root.querySelector<HTMLButtonElement>(".lb-download")!;
 
+  const closeBtn = root.querySelector<HTMLButtonElement>(".lb-close")!;
+  unsubscribeLocale = onLocaleChange(() => {
+    downloadBtn.textContent = t("chat.ui.download");
+    closeBtn.setAttribute("aria-label", t("common.close"));
+    const error = stage.querySelector(".lb-error");
+    if (error) error.textContent = t("chat.ui.loadImageFailed");
+  });
+
   // Клик мимо картинки (по backdrop или пустой части figure) — закрытие.
   backdrop.addEventListener("mousedown", (ev) => {
     const t = ev.target as HTMLElement;
     if (!t.closest(".lb-img") && !t.closest(".lb-caption")) closeLightbox();
   });
-  root.querySelector<HTMLButtonElement>(".lb-close")!.addEventListener("click", closeLightbox);
+  closeBtn.addEventListener("click", closeLightbox);
 
   keydownHandler = (ev) => {
     if (ev.key === "Escape") {
@@ -87,7 +100,7 @@ export function openLightbox(opts: LightboxOpts): void {
       const st = root.querySelector(".lb-stage");
       if (st) {
         // Хотя бы thumb остаётся, если был; иначе — текст ошибки.
-        if (!st.querySelector("img")) st.innerHTML = `<div class="lb-error">Не удалось загрузить изображение</div>`;
+        if (!st.querySelector("img")) st.innerHTML = `<div class="lb-error">${t("chat.ui.loadImageFailed")}</div>`;
         else st.querySelector("img")?.classList.remove("loading");
       }
     });

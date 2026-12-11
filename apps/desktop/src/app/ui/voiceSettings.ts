@@ -117,12 +117,11 @@ export function renderSettingsVoiceTab(): string {
           <input id="vs-mic-gain" type="range" min="0" max="200" step="1" value="${Math.round(s.micGain * 100)}" />
           <span id="vs-mic-gain-val" class="settings-slider-val">${Math.round(s.micGain * 100)}%</span>
         </div>
-        <small class="settings-hint">${t("vs.micgain.hint")}</small>
       </div>
       <div class="settings-row settings-row-slider">
         <label for="vs-out-vol">${t("vs.outvol")}</label>
         <div class="settings-slider-wrap">
-          <input id="vs-out-vol" type="range" min="0" max="100" step="1" value="${Math.round(s.outputVolume * 100)}" />
+          <input id="vs-out-vol" type="range" min="0" max="200" step="1" value="${Math.round(s.outputVolume * 100)}" />
           <span id="vs-out-vol-val" class="settings-slider-val">${Math.round(s.outputVolume * 100)}%</span>
         </div>
       </div>
@@ -164,7 +163,6 @@ export function renderSettingsVoiceTab(): string {
             )
             .join("")}
         </div>
-        <small class="settings-hint">${t("vs.cam.res.hint")}</small>
       </div>
       <div class="settings-row">
         <label>${t("vs.cam.effect")}</label>
@@ -186,7 +184,6 @@ export function renderSettingsVoiceTab(): string {
             )
             .join("")}
         </div>
-        <small class="settings-hint">${t("vs.cam.effect.hint")}</small>
       </div>
       <div class="settings-row">
         <button id="vs-test-cam" class="${camTesting ? "danger" : "primary"}" ${camPending ? "disabled" : ""}>
@@ -287,9 +284,7 @@ export function renderDenoiserBlock(s: VoiceSettings): string {
                value="${s.denoiserIntensity}" ${intensityActive ? "" : "disabled"} />
         <span id="vs-denoiser-intensity-val" class="settings-slider-val">${s.denoiserIntensity}%</span>
       </div>
-      <small class="settings-hint">
-        ${intensityActive ? t("vs.dn.intensity.active") : t("vs.dn.intensity.inactive")}
-      </small>
+
     </div>
   `;
 }

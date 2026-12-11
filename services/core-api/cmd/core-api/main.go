@@ -84,6 +84,7 @@ func main() {
 	}
 
 	server := app.NewServer(cfg.ServiceName, version, container)
+	go server.RunPresenceExpiry(rootCtx)
 	go server.RunVoiceLeaseSweep(rootCtx)
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddress,

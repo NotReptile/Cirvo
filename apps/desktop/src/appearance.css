@@ -398,7 +398,27 @@ button.channel-item-settings.ghost:hover, button.ch-category-add.ghost:hover, bu
 :root[data-channels-collapsed] .shell {grid-template-columns:64px minmax(0,1fr);}
 @media(min-width:1001px){:root[data-channels-collapsed] .shell.with-members {grid-template-columns:64px minmax(0,1fr) 196px;}}
 
-.send-form [name=body] {flex:1;min-width:0;resize:none;align-self:center; font:inherit; line-height:1.45; }
+.composer-field { position: relative; flex: 1; min-width: 0; align-self: center; }
+.composer-field textarea, .composer-mentions {
+  box-sizing: border-box;
+  font: inherit;
+  line-height: 1.45;
+  letter-spacing: inherit;
+  padding: 5px 6px;
+  overflow-wrap: break-word;
+}
+.composer-field textarea { display: block; width: 100%; margin: 0; resize: none; }
+.composer-mentions {
+  position: absolute;
+  overflow: hidden;
+  white-space: pre-wrap;
+  color: transparent;
+  pointer-events: none;
+}
+.composer-mention { border-radius: 3px; background: color-mix(in srgb, var(--accent) 32%, transparent); }
+.composer-actions { flex: none; display: flex; align-items: center; align-self: center; gap: 4px; }
+.composer-actions .composer-emoji-btn { width: 32px; height: 36px; padding: 0; border-radius: 9px; }
+.composer-actions svg { display: block; flex: none; }
 #composer-assistant[hidden], .assistant-controls [hidden],
 .assistant-profile [hidden], [data-custom-catalog][hidden] {display:none!important;}
 .member-sidebar button[data-assistant-profile] {width:100%;border:0;background:transparent;text-align:start;padding:4px 8px;}
@@ -414,8 +434,6 @@ button.channel-item-settings.ghost:hover, button.ch-category-add.ghost:hover, bu
 .assistant-avatar i {position:absolute;right:-2px;bottom:-2px;box-shadow:0 0 0 2px var(--bg-elev);}
 [data-assistant-indicator][data-state=online] {background:#40af7d;}
 [data-assistant-indicator]:is([data-state=loading],[data-state=unloading]) {background:#e4b458;}
-.send-form #composer-assistant {height:32px;width:32px;padding:0;display:grid;place-items:center;color:var(--text-channel);background:transparent;border:0;border-radius:9px;}
-.send-form #composer-assistant:hover {background:var(--bg-elev-2);color:var(--text-strong);}
 .assistant-profile header button {padding:6px;display:grid;place-items:center;}
 .assistant-controls {display:grid;gap:12px;}
 .assistant-runtime {display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px;border:1px solid var(--border);border-radius:10px;}
@@ -431,9 +449,12 @@ button.channel-item-settings.ghost:hover, button.ch-category-add.ghost:hover, bu
 :root[data-reduce-motion] [data-assistant-progress]::-webkit-progress-bar {animation:none;background-position:center;}
 .assistant-model-actions button:disabled {opacity:.55;}
 .assistant-controls .admin-error {margin:0;}
-[data-layered-theme] .send-form [name=body] {padding:5px 6px;}
 [data-layered-theme] .channel-item-row:has(.channel-item.active) .channel-item-settings {color:#f5f3ff;}
 .setup-language {display:flex;gap:3px;align-self:flex-end;width:fit-content;margin:0 0 12px auto;padding:2px;border:1px solid var(--border);border-radius:10px;}
 .setup-language button {padding:4px 10px;border:1px solid transparent;border-radius:7px;background:transparent;color:var(--text-channel);font-size:13px;}
 .setup-language button[aria-pressed=true] {background:var(--bg-elev-2);color:var(--text);border-color:var(--border);}
 .setup-language button:focus-visible {outline:2px solid var(--accent);outline-offset:1px;}
+
+.channel-settings-modal .settings-section { margin-bottom: 16px; padding-bottom: 14px; }
+.channel-settings-modal .settings-section h3 { margin-bottom: 8px; }
+.settings-section .cs-count { float: right; color: var(--text-mute); font-weight: normal; font-size: 11px; }
