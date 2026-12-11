@@ -1,8 +1,12 @@
+import { t } from "../i18n";
 import { confirmDialog } from "../dialogs";
 import { bindEvent } from "../dom";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import { setNsfwAck } from "./channelView";
+import { describeError } from "../errors";
+import { confirmChannelAge } from "./channelAge";
+import { setTransientStatus } from "./helpers";
+import { selectChannel } from "./loaders";
 import { attachSettingsHandlers } from "./profileSettings";
 
 export function attachPreferencesRegion(): void {
@@ -12,12 +16,11 @@ export function attachPreferencesRegion(): void {
     ? bindEvent(
         uiContext.rootEl.querySelector<HTMLButtonElement>("#nsfw-accept"),
         "click",
-        (e) => {
-          const channelId = (e.currentTarget as HTMLButtonElement).dataset
-            .channelId;
+        () => {
+          const channelId = uiContext.state.selectedChannelId;
           if (!channelId) return;
-          setNsfwAck(channelId);
-          render();
+          confirmChannelAge(channelId);
+          void selectChannel(channelId).catch(error => setTransientStatus(describeError(error)));
         },
         "bind-429214",
       )
@@ -42,8 +45,8 @@ export function attachPreferencesRegion(): void {
         "click",
         async () => {
           const ok = await confirmDialog({
-            title: "Выйти из аккаунта?",
-            confirmLabel: "Выйти",
+            title: t("privacy.logOutConfirm"),
+            confirmLabel: t("privacy.logOut"),
             danger: true,
           });
           if (!ok) return;

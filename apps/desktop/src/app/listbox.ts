@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 // Keep the native select as the form value, and expose an accessible button
 // plus listbox popup for consistent rendering across the desktop UI.
 
@@ -47,7 +48,7 @@ function accessibleName(select: HTMLSelectElement): string {
   if (labels) return labels;
   const tooltip = select.getAttribute("data-tooltip")?.trim();
   if (tooltip) return tooltip;
-  return select.id ? select.id.replace(/[-_]+/g, " ") : "Выбор";
+  return select.id ? select.id.replace(/[-_]+/g, " ") : t("common.choose");
 }
 
 function selectedOption(select: HTMLSelectElement): HTMLOptionElement | null {

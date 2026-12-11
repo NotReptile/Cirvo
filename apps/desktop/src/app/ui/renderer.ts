@@ -65,7 +65,6 @@ import {
 } from "./shell";
 import {
   attachVoiceVideoStreams,
-  renderVoiceChannelView,
   renderVoiceStrip,
   updateVoicePresence,
   renderActiveVoiceAudioControls,
@@ -76,11 +75,11 @@ export function renderUserStrip(): string {
   const me = uiContext.state.me;
   const audio = renderActiveCallAudioControls() || renderActiveVoiceAudioControls(true);
   return `<footer class="user-strip">
-    <button id="open-self-profile" class="user user-btn" data-tooltip="Открыть профиль" aria-label="Открыть мой профиль" aria-haspopup="dialog" aria-expanded="${uiContext.state.modal === "userProfile" && uiContext.state.userProfileTarget === me?.id}">
+    <button id="open-self-profile" class="user user-btn" data-tooltip="${t("chat.ui.openProfile")}" aria-label="${t("chat.ui.openMyProfile")}" aria-haspopup="dialog" aria-expanded="${uiContext.state.modal === "userProfile" && uiContext.state.userProfileTarget === me?.id}">
       ${renderAccountIdentity(me?.id ?? "", "strip")}
     </button>
     <div class="user-strip-actions">${audio}
-      <button id="open-profile" class="ghost" data-tooltip="Настройки" aria-label="Настройки">${icon("settings")}</button>
+      <button id="open-profile" class="ghost" data-tooltip="${t("modal.wssettings")}" aria-label="${t("modal.wssettings")}">${icon("settings")}</button>
     </div></footer>`;
 }
 
@@ -123,7 +122,7 @@ export function render(
   }
   const { workspaces, selectedWorkspaceId, dmMode, me, callSnapshot, voiceSnapshot } = uiContext.state;
   syncVoiceStageContext();
-  setFrameTitle(me ? (dmMode ? "Личные сообщения" : workspaces.find(w => w.id === selectedWorkspaceId)?.name || "Cirvo") : "Cirvo");
+  setFrameTitle(me ? (dmMode ? t("dm.home.title") : workspaces.find(w => w.id === selectedWorkspaceId)?.name || "Cirvo") : "Cirvo");
   refreshWallpaper(!!(voiceSnapshot?.screenSharing || callSnapshot?.screenSharing));
   armStatusAutoClear();
   // Пере-рендер уносит hover-элемент из DOM — открытый тултип залипал бы.
@@ -223,7 +222,7 @@ export function renderShell(): void {
     ${me ? renderUpdateBanner() : ""}
     <div class="shell${showMembers ? " with-members" : ""}${uiContext.state.callSnapshot?.state === "active" ? " has-call-bar" : ""}">
       <aside class="ws-rail">
-        <button id="ws-rail-dm" class="ws-rail-icon ws-rail-home${dmMode ? " active" : ""}" data-tooltip="Личные сообщения" aria-label="Личные сообщения">
+        <button id="ws-rail-dm" class="ws-rail-icon ws-rail-home${dmMode ? " active" : ""}" data-tooltip="${t("dm.home.title")}" aria-label="${t("dm.home.title")}">
           ${icon("users")}
           ${badge(personal)}
         </button>
@@ -253,7 +252,7 @@ export function renderShell(): void {
         <header class="ch-panel-header">
           ${
             dmMode || !selectedWorkspace
-              ? `<span class="ch-panel-title">${dmMode ? "Личные сообщения" : "Нет воркспейса"}</span>`
+              ? `<span class="ch-panel-title">${dmMode ? t("dm.home.title") : t("chat.ui.noWorkspace")}</span>`
               : `<button id="open-ws-menu" class="ch-panel-title ch-panel-menu-btn" aria-haspopup="menu" aria-expanded="${uiContext.state.workspaceMenuOpen ? "true" : "false"}">
                  <span>${escapeHtml(selectedWorkspace.name)}</span>
                  <span class="ch-panel-menu-glyph">${icon("chevron-down", { size: 16 })}</span>
@@ -268,7 +267,7 @@ export function renderShell(): void {
               ? renderDMSidebarList()
               : uiContext.state.selectedWorkspaceId
                 ? renderChannelsBlock()
-                : `<div class="ch-panel-empty">Выбери воркспейс слева или создай новый кнопкой +.</div>`
+                : `<div class="ch-panel-empty">${t("chat.ui.chooseWorkspace")}</div>`
           }
           </div>
         </div>
@@ -381,7 +380,7 @@ export function renderRegions(regions: ReadonlySet<RenderRegion>): void {
       (c) => c.id === uiContext.state.selectedChannelId,
     );
     if (channel?.kind === "voice")
-      patch("main.content", renderVoiceChannelView(channel));
+      patch("main.content", renderChannelView(channel));
   }
   if (regions.has("call")) {
     patch("#region-call", renderCallOverlay());

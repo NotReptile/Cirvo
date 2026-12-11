@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import {gifStaticCache, mediaBlobCache} from "../mediaCache";
 import {extractFirstFrame} from "./session";
 import {chooseImageFile, chooseAvatarCrop} from "../imageCrop";
@@ -64,13 +65,13 @@ export function attachProfileRegion(): void {
           try {
             const file = await chooseImageFile();
             if (!file || clientAtOpen !== uiContext.httpClient || clientAtOpen.getTokens()?.sessionId !== sessionAtOpen) return;
-            editState.mediaStatus = "";
+            editState.mediaStatus = undefined;
             const client = uiContext.httpClient;
             const session = client.getTokens()?.sessionId;
             const currentSession = () => client === uiContext.httpClient && client.getTokens()?.sessionId === session;
             const cropped = await chooseAvatarCrop(file);
             if (!cropped || !currentSession()) return;
-            editState.mediaStatus = "Загрузка аватара…";
+            editState.mediaStatus = { key: "profile.avatarUploading" };
             render();
             const uploaded =
               await client.uploadFile<PendingUpload>(
@@ -96,10 +97,10 @@ export function attachProfileRegion(): void {
                   updated.displayName ?? uiContext.state.me.displayName,
               };
             }
-            editState.mediaStatus = "Аватар обновлён";
+            editState.mediaStatus = { key: "profile.avatarUpdated" };
             render();
           } catch (err) {
-            editState.mediaStatus = describeError(err);
+            editState.mediaStatus = { error: describeError(err) };
             render();
 
           }
@@ -128,7 +129,7 @@ export function attachProfileRegion(): void {
                   updated.displayName ?? uiContext.state.me.displayName,
               };
             }
-            uiContext.state.status = "Аватар удалён";
+            uiContext.state.status = t("profile.avatarDeleted");
             render();
           } catch (err) {
             uiContext.state.status = describeError(err);

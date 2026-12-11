@@ -188,7 +188,7 @@ test("channel player uses shared commands and retains the local search during st
     expect(row.width).toBeGreaterThan(140);
   }
   await music.click();
-  const player = page.getByRole("dialog", { name: "Музыка" });
+  const player = page.locator("dialog.music-dialog");
   await expect(player.getByText("Не удалось открыть каталог музыки.")).toBeVisible();
   await expect(player.getByText("Ничего не найдено")).toHaveCount(0);
   catalogAvailable = true;
@@ -224,6 +224,26 @@ test("channel player uses shared commands and retains the local search during st
   await expect(player.locator(".music-origin.local")).toHaveText("На сервере");
   await expect(player.locator(".music-origin.online")).toHaveText("Онлайн");
   await expect(player.locator(".music-result-meta").first()).toHaveText("На сервере");
+  const search = player.getByRole("searchbox");
+  const originalSearch = await search.elementHandle();
+  for (const [locale, placeholder, heading, empty, badge, close] of [
+    ["en", "Song or artist", "Up next", "Queue is empty", "Library", "Close"],
+    ["ru", "Песня или исполнитель", "Дальше", "Очередь пуста", "На сервере", "Закрыть"],
+  ] as const) {
+    await page.locator("#open-profile").click();
+    await page.locator('[data-settings-tab="language"]').click();
+    await page.locator("#settings-locale").selectOption(locale, { force: true });
+    await expect(page.locator("html")).toHaveAttribute("lang", locale);
+    await page.locator(".settings-close").click();
+    await expect(search).toHaveAttribute("placeholder", placeholder);
+    await expect(search).toHaveValue("Тестовая");
+    expect(await search.evaluate((el, original) => el === original, originalSearch)).toBe(true);
+    await expect(player.locator(".music-queue h3")).toContainText(heading);
+    await expect(player.locator("[data-empty]")).toHaveText(empty);
+    await expect(player.locator(".music-origin.local")).toHaveText(badge);
+    await expect(player.locator("[data-close]")).toHaveAccessibleName(close);
+    await expect(player.locator(".music-results")).toContainText(track.title);
+  }
   await player.locator("[data-add=remote-fixture]").click();
   await expect(player.locator("[data-add=remote-fixture]")).toHaveText("Добавляем…");
   await expect(player.locator("[data-state]").first()).toHaveText("Добавляем…");

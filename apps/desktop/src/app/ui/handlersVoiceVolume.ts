@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { participantVolumes } from "../../call/participantVolumes";
 import { remoteAudioRouter } from "../../call/remoteAudio";
 import { bindEvent, delegate } from "../dom";
@@ -42,7 +43,7 @@ export function attachVoiceVolumeRegion(): void {
     "contextmenu",
     (ev) => {
       const snapshot = uiContext.state.callSnapshot;
-      const label = snapshot ? describePeer(snapshot.peerUserId) : "Собеседник";
+      const label = snapshot ? describePeer(snapshot.peerUserId) : t("call.otherParticipant");
       openVolumeMenu(ev, { key: "call-remote", label, userId: null });
     },
     "delegate-call-tile-menu",

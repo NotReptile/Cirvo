@@ -1,3 +1,4 @@
+import { roleDisplayName } from "../roleName";
 import { participantVolumes } from "../../call/participantVolumes";
 import { t } from "../i18n";
 import { icon } from "../icons";
@@ -99,7 +100,7 @@ export function renderMemberContextMenu(): string {
     ? roles.map(role => {
       const primary = member?.role === role.code;
       const checked = primary || role.memberUserIds.includes(menu.userId);
-      return checkItem("toggle-role", role.name, checked,
+      return checkItem("toggle-role", roleDisplayName(role), checked,
         `data-role-id="${escapeHtml(role.id)}" ${primary || menu.busy ? "disabled" : ""}${primary ? ` data-tooltip="${escapeHtml(t("menu.primary_role_hint"))}"` : ""}`);
     }).join("")
     : submenu === "move" ? destinations.map(channel =>

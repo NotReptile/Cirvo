@@ -1,3 +1,5 @@
+import { onLocaleChange } from "./i18n";
+
 // K.8(b): кастомные tooltip'ы вместо нативного `title`-popup'а. Перехватываем
 // mouseover на элементах с `title=` или `data-tooltip=`, через 250ms
 // задержки рендерим floating-card возле курсора. Нативный `title` стрипаем
@@ -58,7 +60,7 @@ function hide(): void {
     // Восстанавливаем нативный title чтобы он работал при keyboard-focus.
     const orig = currentTarget.getAttribute(ATTR_STASH);
     if (orig !== null) {
-      currentTarget.setAttribute("title", orig);
+      if (!currentTarget.hasAttribute("title")) currentTarget.setAttribute("title", orig);
       currentTarget.removeAttribute(ATTR_STASH);
     }
     currentTarget = null;
@@ -114,6 +116,7 @@ let installed = false;
 export function installTooltips(): void {
   if (installed) return;
   installed = true;
+  onLocaleChange(hide);
   document.addEventListener("mouseover", onMouseOver, true);
   document.addEventListener("mouseout", onMouseOut, true);
   // На scroll/wheel прячем — позиция всё равно устареет.

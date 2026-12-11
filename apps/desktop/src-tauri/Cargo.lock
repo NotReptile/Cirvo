@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "cirvo-desktop"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "base64 0.23.1",
  "image",

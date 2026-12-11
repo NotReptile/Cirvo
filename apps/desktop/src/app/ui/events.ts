@@ -128,6 +128,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
       sessionId?: string;
       updatedAt?: string;
       autoIdle?: boolean;
+      presenceExpiresAt?: string | null;
     };
     if (!p?.userId || !["online", "idle", "dnd", "offline", "invisible"].includes(p.mode)) return;
     if (event.event === "presence.self.updated") applySelfPresenceUpdate(p);

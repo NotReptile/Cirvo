@@ -1,3 +1,4 @@
+import { t } from "../app/i18n";
 // Изолированный звук демонстрации. Подключаем WASAPI process loopback
 // через tauri-команды (только Windows). Rust присылает f32 LE PCM кадры
 // событием `screen-audio:pcm`, мы декодим в Float32Array, заворачиваем в
@@ -184,7 +185,7 @@ export async function startScreenAudio(sourceId: string, expectedPid?: number | 
       }
     });
     const info = await tauri.invoke("screen_audio_start", { sourceId, expectedPid, session }) as AudioStartInfo;
-    if (stopped) throw new Error("Сеанс изолированного звука завершён");
+    if (stopped) throw new Error(t("share.audioEnded"));
     feeder = createPcmFeeder({
       sampleRate: info.sample_rate,
       channels: info.channels,

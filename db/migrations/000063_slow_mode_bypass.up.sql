@@ -1,0 +1,1 @@
+update workspace_roles set base_action_mask = array_append(base_action_mask, 'message.bypass_slow_mode') where 'message.moderate' = any(base_action_mask) and not ('message.bypass_slow_mode' = any(base_action_mask));

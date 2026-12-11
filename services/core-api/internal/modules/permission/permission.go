@@ -38,6 +38,7 @@ const (
 	ChannelDelete        Action = "channel.delete"
 	ChannelManageMembers Action = "channel.manage_members"
 
+	SlowModeBypass  Action = "message.bypass_slow_mode"
 	MessageModerate Action = "message.moderate"
 
 	InviteManage Action = "invite.manage"
@@ -82,7 +83,7 @@ var AllActions = []Action{
 	ChannelUpdate,
 	ChannelDelete,
 	ChannelManageMembers,
-	MessageModerate,
+	MessageModerate, SlowModeBypass,
 	InviteManage,
 	AuditRead,
 	MemberManageRole,
@@ -120,7 +121,7 @@ var baseHardcoded = map[string]map[Action]struct{}{
 	// удалить воркспейс может только владелец (Discord-семантика).
 	roleAdmin: setOf(
 		ChannelCreate, ChannelUpdate, ChannelDelete, ChannelManageMembers,
-		MessageModerate, InviteManage, AuditRead, MemberManageRole, MemberKick,
+		MessageModerate, SlowModeBypass, InviteManage, AuditRead, MemberManageRole, MemberKick,
 		VoiceMoveMembers, VoiceMuteMembers, VoiceDeafenMembers, VoiceDisconnectMembers,
 		MessageWrite, MessageReact, MessageAttach, MessageMention, MessageMentionEveryone,
 		WorkspaceUpdate, RoleManage,
@@ -128,7 +129,7 @@ var baseHardcoded = map[string]map[Action]struct{}{
 	),
 	roleModerator: setOf(
 		ChannelCreate, ChannelUpdate, ChannelDelete, ChannelManageMembers,
-		MessageModerate, InviteManage, AuditRead, MemberKick,
+		MessageModerate, SlowModeBypass, InviteManage, AuditRead, MemberKick,
 		VoiceMoveMembers, VoiceMuteMembers, VoiceDeafenMembers, VoiceDisconnectMembers,
 		MessageWrite, MessageReact, MessageAttach, MessageMention, MessageMentionEveryone,
 		ChannelView,

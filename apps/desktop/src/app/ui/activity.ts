@@ -89,23 +89,22 @@ export function renderAuditModal(): string {
         </div>
         <div class="modal-body">
           ${renderAuditFilter()}
-          ${
-            uiContext.state.auditLoading
-              ? `<div class="invites-empty">Загрузка…</div>`
+          ${uiContext.state.auditLoading
+              ? `<div class="invites-empty">${t("music.loading")}</div>`
               : (() => {
                   const filtered = applyAuditFilter(
                     uiContext.state.auditEntries,
                   );
                   if (uiContext.state.auditEntries.length === 0)
-                    return `<div class="invites-empty">Событий пока нет</div>`;
+                    return `<div class="invites-empty">${t("audit.noEventsYet")}</div>`;
                   if (filtered.length === 0)
-                    return `<div class="invites-empty">Под фильтр ничего не подошло</div>`;
+                    return `<div class="invites-empty">${t("audit.noEventsMatchTheseFilters")}</div>`;
                   return `<ul class="audit-list">
                     ${filtered
                       .map((e) => {
                         const d = describeAuditEntry(e);
                         const verbHtml = d.raw
-                          ? `<span data-tooltip="${escapeHtml(d.verb)}">выполнил действие</span>`
+                          ? `<span data-tooltip="${escapeHtml(d.verb)}">${t("audit.performedAnAction")}</span>`
                           : escapeHtml(d.verb);
                         return `
                           <li class="audit-item${d.raw ? " audit-raw" : ""}">
@@ -123,12 +122,21 @@ export function renderAuditModal(): string {
                       })
                       .join("")}
                   </ul>`;
-                })()
-          }
+                })()}
         </div>
       </div>
     </div>
   `;
+}
+
+const auditTargetTypes: Record<string, string> = {
+  user: "modal.members", workspace: "admin.workspaces", server: "setup.server",
+  channel: "hk.cat.channels", channel_member: "audit.channelMembers", message: "hk.cat.messages",
+  role: "modal.roles", category: "audit.categories", invite: "modal.invites", server_settings: "audit.serverSettings",
+};
+
+function auditTargetTypeLabel(type: string): string {
+  return t(auditTargetTypes[type] ?? "audit.otherObjects");
 }
 
 export function renderAuditFilter(): string {
@@ -136,7 +144,7 @@ export function renderAuditFilter(): string {
   const opts = Object.entries(uiContext.AUDIT_ACTION_INFO)
     .map(
       ([code, info]) =>
-        `<option value="${escapeHtml(code)}"${f.action === code ? " selected" : ""}>${escapeHtml(info.ru)}</option>`,
+        `<option value="${escapeHtml(code)}"${f.action === code ? " selected" : ""}>${escapeHtml(t(info.labelKey))}</option>`,
     )
     .join("");
   // I.12(b): targetType-фильтр. Собираем уникальные значения из текущих
@@ -147,11 +155,10 @@ export function renderAuditFilter(): string {
       uiContext.state.auditEntries.map((e) => e.targetType).filter(Boolean),
     ),
   ).sort();
-  const typeNames: Record<string,string> = {user:"Участники", workspace:"Сервер", channel:"Каналы", channel_member:"Участники канала", message:"Сообщения", role:"Роли", category:"Категории", invite:"Приглашения",server_settings:"Настройки сервера"};
   const targetOpts = targetTypes
     .map(
-      (t) =>
-        `<option value="${escapeHtml(t)}"${f.targetType === t ? " selected" : ""}>${escapeHtml(typeNames[t] ?? "Другие объекты")}</option>`,
+      (type) =>
+        `<option value="${escapeHtml(type)}"${f.targetType === type ? " selected" : ""}>${escapeHtml(auditTargetTypeLabel(type))}</option>`,
     )
     .join("");
   const hasAnyFilter = !!(
@@ -164,19 +171,19 @@ export function renderAuditFilter(): string {
   return `
     <div class="audit-filter">
       <select id="audit-filter-action" class="listbox">
-        <option value=""${!f.action ? " selected" : ""}>Все события</option>
+        <option value=""${!f.action ? " selected" : ""}>${t("audit.allEvents")}</option>
         ${opts}
       </select>
       <select id="audit-filter-target" class="listbox">
-        <option value=""${!f.targetType ? " selected" : ""}>Все типы объектов</option>
+        <option value=""${!f.targetType ? " selected" : ""}>${t("audit.allObjectTypes")}</option>
         ${targetOpts}
       </select>
-      <input id="audit-filter-actor" type="text" placeholder="Имя автора…" value="${escapeHtml(f.actor)}" />
+      <input id="audit-filter-actor" type="text" placeholder="${t("audit.authorName")}" value="${escapeHtml(f.actor)}" />
       <input id="audit-filter-from" type="date" data-tooltip="${t("audit.date.from")}" data-empty-label="${t("audit.date.from")}" value="${escapeHtml(f.from)}" />
       <input id="audit-filter-to" type="date" data-tooltip="${t("audit.date.to")}" data-empty-label="${t("audit.date.to")}" value="${escapeHtml(f.to)}" />
-      ${hasAnyFilter ? `<button id="audit-filter-clear" class="ghost" data-tooltip="Сбросить">✕</button>` : ""}
-      <button id="audit-export-csv" class="primary" data-tooltip="Скачать видимые записи (CSV, ru-метки)">Экспорт CSV</button>
-      <button id="audit-export-full" class="ghost" data-tooltip="Полный экспорт с сервера: все записи под фильтр (раздел/период/тип/код), коды действий без перевода">Полный экспорт</button>
+      ${hasAnyFilter ? `<button id="audit-filter-clear" class="ghost" data-tooltip="${t("audit.reset")}">✕</button>` : ""}
+      <button id="audit-export-csv" class="primary" data-tooltip="${t("audit.exportVisibleHint")}">${t("audit.exportCsv")}</button>
+      <button id="audit-export-full" class="ghost" data-tooltip="${t("audit.fullExportHint")}">${t("audit.fullExport")}</button>
     </div>
   `;
 }
@@ -196,7 +203,7 @@ export function applyAuditFilter(entries: AuditEntry[]): AuditEntry[] {
     if (actorQ) {
       const actorName = e.actorId
         ? describePeer(e.actorId).toLowerCase()
-        : "система";
+        : t("audit.system");
       if (!actorName.includes(actorQ)) return false;
     }
     if (fromTs !== null || toTs !== null) {
@@ -218,27 +225,27 @@ export function exportAuditCsv(): void {
   if (!ws) return;
   const rows = applyAuditFilter(uiContext.state.auditEntries);
   if (rows.length === 0) {
-    setTransientStatus("Под фильтр ничего не попало — нечего экспортировать");
+    setTransientStatus(t("audit.noMatchingEntriesToExport"));
     return;
   }
   const header = [
-    "Дата (ISO)",
-    "Автор",
-    "Действие",
-    "Тип объекта",
-    "ID объекта",
+    t("audit.dateIso"),
+    t("audit.author"),
+    t("audit.action"),
+    t("audit.objectType"),
+    t("audit.objectId"),
   ];
   const escape = (v: string): string => `"${v.replace(/"/g, '""')}"`;
   const lines = [header.map(escape).join(",")];
   for (const e of rows) {
-    const actor = e.actorId ? describePeer(e.actorId) : "система";
+    const actor = e.actorId ? describePeer(e.actorId) : t("audit.system");
     const info =
       uiContext.AUDIT_ACTION_INFO[
         e.action as keyof typeof uiContext.AUDIT_ACTION_INFO
       ];
-    const action = info ? info.ru : e.action;
+    const action = info ? t(info.labelKey) : e.action;
     lines.push(
-      [e.createdAt, actor, action, e.targetType, e.targetId]
+      [e.createdAt, actor, action, auditTargetTypeLabel(e.targetType), e.targetId]
         .map(escape)
         .join(","),
     );
@@ -258,7 +265,7 @@ export function exportAuditCsv(): void {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 0);
-  setTransientStatus(`Скачано: ${rows.length} событий`);
+  setTransientStatus(t("audit.eventsDownloaded", { count: rows.length }));
 }
 
 // I.12(a): полный экспорт через server-side endpoint. В отличие от
@@ -279,7 +286,7 @@ export async function exportAuditCsvFromServer(): Promise<void> {
   if (f.targetType) params.set("targetType", f.targetType);
   const qs = params.toString();
   const path = `/api/v1/workspaces/${ws.id}/audit/export${qs ? `?${qs}` : ""}`;
-  setTransientStatus("Запрос полного экспорта…");
+  setTransientStatus(t("audit.requestingFullExport"));
   try {
     const blob = await uiContext.httpClient.getBlob(path);
     const url = URL.createObjectURL(blob);
@@ -295,7 +302,7 @@ export async function exportAuditCsvFromServer(): Promise<void> {
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 0);
-    setTransientStatus("Полный экспорт скачан");
+    setTransientStatus(t("audit.fullExportDownloaded"));
   } catch (err) {
     uiContext.state.status = describeError(err);
     render();

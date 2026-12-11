@@ -18,6 +18,19 @@ test("assistant phases are scoped to one conversation and the reply uses safe Ma
     qa.render();
   });
   await expect(page.locator("#composer-assistant")).toBeVisible();
+  const draft = page.locator("#send-form textarea");
+  await draft.fill("@assistant: ответь @qa_user_1. Адрес test@qa_user_2, @unknown.");
+  await expect(page.locator(".composer-mention")).toHaveText(["@assistant:", "@qa_user_1"]);
+  const iconCenters = await page.locator(".composer-actions svg").evaluateAll(icons =>
+    icons.map(icon => {
+      const { x, y, width, height } = icon.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    }));
+  expect(iconCenters).toHaveLength(3);
+  expect(Math.abs(iconCenters[0].y - iconCenters[1].y)).toBeLessThan(1);
+  expect(Math.abs(iconCenters[1].y - iconCenters[2].y)).toBeLessThan(1);
+  expect(Math.abs((iconCenters[1].x - iconCenters[0].x) - (iconCenters[2].x - iconCenters[1].x))).toBeLessThanOrEqual(2);
+  await draft.fill("");
   const typing = page.locator("#typing-line");
   const emit = (event: object) => page.evaluate((value) => (window as any).__CIRVO_QA__.event(value), event);
   const phase = (value: string, channelId = "qa-chat", workspaceId = "qa-ws", requestId = "qa-request") => emit({

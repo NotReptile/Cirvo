@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
@@ -30,22 +31,22 @@ export function attachWorkspaceCreateRegion(): void {
         "click",
         async () => {
           const raw = await promptDialog({
-            title: "Новый воркспейс",
-            label: "Название",
-            placeholder: "Моё сообщество",
+            title: t("chat.ui.newServer"),
+            label: t("pw.name.ph"),
+            placeholder: t("chat.ui.communityExample"),
           });
           const name = raw?.trim();
           if (!name) return;
           let slug = slugify(name);
           if (!workspaceSlugPattern.test(slug)) {
             const address = await promptDialog({
-              title: "Адрес воркспейса",
-              label: `Адрес для «${name}»`,
+              title: t("chat.ui.serverSlug"),
+              label: t("chat.ui.slugFor", { name }),
               initial: slug,
               placeholder: "my-community",
               validate: (value) => workspaceSlugPattern.test(value.trim())
                 ? null
-                : "От 3 до 64 латинских букв в нижнем регистре, цифр и дефисов. Дефис не может стоять в начале или конце.",
+                : t("chat.ui.slugHint"),
             });
             if (address === null) return;
             slug = address.trim();
@@ -73,8 +74,8 @@ export function attachWorkspaceCreateRegion(): void {
         "click",
         async () => {
           const raw = await promptDialog({
-            title: "Принять приглашение",
-            label: "Код инвайта",
+            title: t("rail.accept"),
+            label: t("chat.ui.inviteCode"),
             placeholder: "abc123…",
           });
           const code = raw?.trim();
@@ -92,7 +93,7 @@ export function attachWorkspaceCreateRegion(): void {
             if (res.channelId) {
               await selectChannel(res.channelId);
             }
-            setTransientStatus("Вы вступили в воркспейс");
+            setTransientStatus(t("chat.ui.joinedServer"));
           } catch (err) {
             uiContext.state.status = describeError(err);
             render();

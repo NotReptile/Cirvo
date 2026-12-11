@@ -29,10 +29,10 @@ export function renderWorkspaceSettingsModal(): string {
   const tabs = uiContext.WS_TABS.filter((tab) =>
     (tab.id !== "delete" || isOwner) && (tab.id !== "roles" || canWorkspace("role.manage", ws.id)));
   const tabBar = tabs
-    .map((t) => {
-      const active = t.id === wsSet.tab ? " active" : "";
-      const danger = t.id === "delete" ? " danger" : "";
-      return `<button class="ws-settings-tab${active}${danger}" data-ws-tab="${t.id}">${escapeHtml(t.label)}</button>`;
+    .map((tab) => {
+      const active = tab.id === wsSet.tab ? " active" : "";
+      const danger = tab.id === "delete" ? " danger" : "";
+      return `<button class="ws-settings-tab${active}${danger}" data-ws-tab="${tab.id}">${escapeHtml(t(tab.labelKey))}</button>`;
     })
     .join("");
   let body = "";
@@ -48,7 +48,7 @@ export function renderWorkspaceSettingsModal(): string {
       <div class="modal ws-settings-modal" role="dialog">
         <div class="modal-header">
           <h3>${t("modal.wssettings")} · ${escapeHtml(ws.name)}</h3>
-          <button class="ghost modal-close-btn" data-modal-close>✕</button>
+          <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">✕</button>
         </div>
         <div class="ws-settings-shell">
           <nav class="ws-settings-tabs">${tabBar}</nav>
@@ -73,32 +73,32 @@ export function renderWSOverviewTab(ws: Workspace): string {
         className: "ws-settings-avatar",
       })}
       <div class="ws-settings-avatar-actions">
-        <button id="ws-settings-avatar-upload" class="ghost">${ws.avatarMediaId ? "Сменить иконку" : "Загрузить иконку"}</button>
-        ${ws.avatarMediaId ? `<button id="ws-settings-avatar-remove" class="ghost danger">Удалить</button>` : ""}
-        <div class="cc-field-hint">PNG/JPG, до 25 MiB. Будет видна всем участникам.</div>
+        <button id="ws-settings-avatar-upload" class="ghost">${ws.avatarMediaId ? t("menu.icon.change") : t("menu.icon.upload")}</button>
+        ${ws.avatarMediaId ? `<button id="ws-settings-avatar-remove" class="ghost danger">${t("common.delete")}</button>` : ""}
+        <div class="cc-field-hint">${t("workspace.iconUploadHint")}</div>
       </div>
     </div>
   `;
   return `
     <section class="ws-overview-section">
-    <h4>Основное</h4>
+    <h4>${t("workspace.general")}</h4>
     ${avatarBlock}
     <label class="cc-field">
-      <span class="cc-field-label">Название</span>
+      <span class="cc-field-label">${t("workspace.name")}</span>
       <input id="ws-settings-name" type="text" maxlength="64" value="${escapeHtml(wsSet.draftName)}" />
     </label>
     <label class="cc-field">
-      <span class="cc-field-label">Адрес пространства</span>
+      <span class="cc-field-label">${t("workspace.workspaceAddress")}</span>
       <input type="text" value="${escapeHtml(ws.slug)}" disabled />
     </label>
     </section>
     <section class="ws-overview-section">
-      <h4>Приветствие</h4>
+      <h4>${t("workspace.welcome")}</h4>
       ${renderWelcomeChannelSetting(ws)}
     </section>
     <div class="modal-footer">
       <button id="ws-settings-save" class="primary" ${wsSet.saving || !wsSet.draftName.trim() || (wsSet.draftName.trim() === ws.name && wsSet.draftWelcome === (ws.welcomeChannelId ?? "")) ? "disabled" : ""}>
-        ${wsSet.saving ? "Сохранение…" : "Сохранить"}
+        ${wsSet.saving ? t("workspace.savingChanges") : t("common.save")}
       </button>
     </div>
   `;
@@ -110,9 +110,9 @@ function renderWelcomeChannelSetting(ws: Workspace): string {
   );
   const current = uiContext.state.workspaceSettings.draftWelcome;
   const options = [
-    `<option value="">Не отправлять приветствие</option>`,
+    `<option value="">${t("workspace.doNotSendWelcomeMessages")}</option>`,
     ...(current && !textChannels.some((channel) => channel.id === current)
-      ? [`<option value="${escapeHtml(current)}" selected>Текущий канал недоступен</option>`] : []),
+      ? [`<option value="${escapeHtml(current)}" selected>${t("workspace.currentChannelUnavailable")}</option>`] : []),
     ...textChannels.map(
       (c) =>
         `<option value="${c.id}"${c.id === current ? " selected" : ""}>#${escapeHtml(c.name)}</option>`,
@@ -120,10 +120,10 @@ function renderWelcomeChannelSetting(ws: Workspace): string {
   ].join("");
   return `
     <label class="cc-field">
-      <span class="cc-field-label">Канал приветствия</span>
+      <span class="cc-field-label">${t("workspace.welcomeChannel")}</span>
       <select id="ws-settings-welcome" class="cc-field-select" ${uiContext.state.workspaceSettings.saving ? "disabled" : ""}>${options}</select>
-      ${uiContext.state.workspaceSettings.saving ? `<span class="cc-field-hint">Сохранение…</span>` : ""}
-      <span class="cc-field-hint">Сюда отправляются сообщения о новых участниках.</span>
+      ${uiContext.state.workspaceSettings.saving ? `<span class="cc-field-hint">${t("workspace.savingChanges")}</span>` : ""}
+      <span class="cc-field-hint">${t("workspace.welcomeChannelHint")}</span>
     </label>
   `;
 }
@@ -133,15 +133,15 @@ export function renderWSDeleteTab(ws: Workspace): string {
   const matches = wsSet.deleteTyped.trim() === ws.name;
   return `
     <div class="ws-settings-danger">
-      <h4>Удалить воркспейс</h4>
-      <p class="modal-hint">Это действие <strong>необратимо</strong>. Будут удалены все каналы, сообщения, вложения, роли и инвайты. Восстановить нельзя.</p>
+      <h4>${t("workspace.deleteWorkspace")}</h4>
+      <p class="modal-hint">${t("workspace.thisActionIs")} <strong>${t("workspace.irreversible")}</strong>${t("workspace.deleteConsequences")}</p>
       <label class="cc-field">
-        <span class="cc-field-label">Введи название «${escapeHtml(ws.name)}» для подтверждения</span>
+        <span class="cc-field-label">${t("workspace.enterToConfirm", { name: escapeHtml(ws.name) })}</span>
         <input id="ws-settings-delete-input" type="text" autocomplete="off" placeholder="${escapeHtml(ws.name)}" value="${escapeHtml(wsSet.deleteTyped)}" />
       </label>
       <div class="modal-footer">
         <button id="ws-settings-delete-btn" class="danger" ${matches && !wsSet.saving ? "" : "disabled"}>
-          ${wsSet.saving ? "Удаление…" : "Удалить воркспейс навсегда"}
+          ${wsSet.saving ? t("workspace.deleting") : t("workspace.permanentlyDeleteWorkspace")}
         </button>
       </div>
     </div>
@@ -235,12 +235,12 @@ export function attachWorkspaceSettingsHandlers(): void {
           if (!file) return;
           if (!file.type.startsWith("image/")) {
             uiContext.state.workspaceSettings.error =
-              "Иконка должна быть картинкой";
+              t("workspace.iconFileRequired");
             render();
             return;
           }
           try {
-            uiContext.state.status = "Загрузка иконки…";
+            uiContext.state.status = t("workspace.uploadingIcon");
             render();
             const uploaded =
               await uiContext.httpClient.uploadFile<PendingUpload>(
@@ -256,7 +256,7 @@ export function attachWorkspaceSettingsHandlers(): void {
                 ? { ...w, avatarMediaId: updated.avatarMediaId }
                 : w,
             );
-            uiContext.state.status = "Иконка обновлена";
+            uiContext.state.status = t("workspace.iconUpdated");
             render();
           } catch (err) {
             uiContext.state.workspaceSettings.error = describeError(err);
@@ -287,7 +287,7 @@ export function attachWorkspaceSettingsHandlers(): void {
                 ? { ...w, avatarMediaId: updated.avatarMediaId }
                 : w,
             );
-            uiContext.state.status = "Иконка удалена";
+            uiContext.state.status = t("workspace.iconRemoved");
             render();
           } catch (err) {
             uiContext.state.workspaceSettings.error = describeError(err);
@@ -369,7 +369,7 @@ export async function saveWorkspaceName(): Promise<void> {
       const updated = await uiContext.httpClient.put<Workspace>(`/api/v1/workspaces/${ws.id}/welcome-channel`, {channelId: welcome || null});
       uiContext.state.workspaces = uiContext.state.workspaces.map(w => w.id === ws.id ? {...w, welcomeChannelId: updated.welcomeChannelId} : w);
     }
-    setTransientStatus("Настройки сервера сохранены");
+    setTransientStatus(t("workspace.serverSettingsSaved"));
   } catch (err) {
     wsSet.error = describeError(err);
   } finally {
@@ -402,7 +402,7 @@ export async function deleteWorkspace(): Promise<void> {
       uiContext.state.messages = [];
     }
     uiContext.state.modal = null;
-    uiContext.state.status = `Воркспейс «${ws.name}» удалён`;
+    uiContext.state.status = t("workspace.workspaceDeleted", { name: ws.name });
     if (uiContext.state.workspaces.length > 0) {
       await selectWorkspace(uiContext.state.workspaces[0].id);
     } else {
@@ -657,8 +657,8 @@ export function attachProfileEditHandlers(): void {
           try {
             const file = await chooseImageFile();
             if (!file || clientAtOpen !== uiContext.httpClient || clientAtOpen.getTokens()?.sessionId !== sessionAtOpen) return;
-            editState.mediaStatus = "";
-            editState.mediaStatus = "Загрузка баннера…";
+            editState.mediaStatus = undefined;
+            editState.mediaStatus = { key: "workspace.uploadingBanner" };
             render();
             const client = uiContext.httpClient;
             const sessionId = client.getTokens()?.sessionId;
@@ -681,10 +681,10 @@ export function attachProfileEditHandlers(): void {
                 bannerMediaId: updated.bannerMediaId,
               };
             }
-            editState.mediaStatus = "Баннер обновлён";
+            editState.mediaStatus = { key: "workspace.bannerUpdated" };
             render();
           } catch (err) {
-            editState.mediaStatus = describeError(err);
+            editState.mediaStatus = { error: describeError(err) };
             render();
 
           }
@@ -711,7 +711,7 @@ export function attachProfileEditHandlers(): void {
                   updated.bannerColor ?? uiContext.state.me.bannerColor,
               };
             }
-            uiContext.state.status = "Баннер удалён";
+            uiContext.state.status = t("workspace.bannerRemoved");
             render();
           } catch (err) {
             uiContext.state.status = describeError(err);
@@ -751,7 +751,7 @@ export async function saveProfileExtra(
     uiContext.state.profileEdit.field = null;
     uiContext.state.profileEdit.saving = false;
     uiContext.state.status =
-      field === "bio" ? "Био обновлено" : "Цвет баннера обновлён";
+      field === "bio" ? t("workspace.bioUpdated") : t("workspace.bannerColorUpdated");
     render();
   } catch (err) {
     pe.saving = false;
@@ -780,7 +780,7 @@ export async function saveDisplayName(): Promise<void> {
       };
     uiContext.state.profileEdit.field = null;
     uiContext.state.profileEdit.saving = false;
-    uiContext.state.status = "Имя обновлено";
+    uiContext.state.status = t("workspace.nameUpdated");
     render();
   } catch (err) {
     pe.saving = false;
@@ -792,17 +792,17 @@ export async function saveDisplayName(): Promise<void> {
 export async function savePassword(): Promise<void> {
   const pe = uiContext.state.profileEdit;
   if (pe.currentPassword === "") {
-    pe.error = "Введи текущий пароль";
+    pe.error = t("workspace.enterYourCurrentPassword");
     render();
     return;
   }
   if (pe.newPassword.length < 8) {
-    pe.error = "Новый пароль — минимум 8 символов";
+    pe.error = t("workspace.passwordMinLength");
     render();
     return;
   }
   if (pe.newPassword !== pe.confirmPassword) {
-    pe.error = "Подтверждение не совпадает с новым паролем";
+    pe.error = t("workspace.passwordMismatch");
     render();
     return;
   }
@@ -820,7 +820,7 @@ export async function savePassword(): Promise<void> {
     uiContext.state.profileEdit.currentPassword = "";
     uiContext.state.profileEdit.newPassword = "";
     uiContext.state.profileEdit.confirmPassword = "";
-    uiContext.state.status = "Пароль обновлён";
+    uiContext.state.status = t("workspace.passwordUpdated");
     render();
   } catch (err) {
     pe.saving = false;

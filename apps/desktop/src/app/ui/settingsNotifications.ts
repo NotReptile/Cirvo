@@ -10,7 +10,7 @@ import {
   importAlert,
   playNotificationSound,
   previewRingtone,
-  SOUND_LABELS,
+  soundKinds,
   updateNotificationSettings,
 } from "../notificationSettings";
 
@@ -73,6 +73,17 @@ export function renderSettingsNotificationsTab(): string {
     </div>
 
     <div class="settings-section">
+      <div class="settings-row settings-row-slider">
+        <label for="notif-volume">${t("nt.volume")}</label>
+        <div class="settings-slider-wrap">
+          <input id="notif-volume" type="range" min="0" max="100" step="1" value="${Math.round(s.volume * 100)}" />
+          <span id="notif-volume-val" class="settings-slider-val">${Math.round(s.volume * 100)}%</span>
+        </div>
+        <small class="settings-hint">${t("nt.volume.hint")}</small>
+      </div>
+    </div>
+
+    <div class="settings-section">
       <h3>${t("nt.sound.title")}</h3>
       <label class="settings-check">
         <input type="checkbox" id="notif-sound" ${s.soundEnabled ? "checked" : ""} />
@@ -80,7 +91,7 @@ export function renderSettingsNotificationsTab(): string {
       </label>
       <div class="settings-row" style="margin-top: 8px; display: flex; gap: 8px; align-items: center;">
         <select id="notif-sound-kind" class="settings-select">
-          ${(Object.keys(SOUND_LABELS) as NotificationSoundKind[])
+          ${soundKinds
             .filter(k => k !== "custom" || s.customSoundName)
             .map(
               (k) =>
@@ -127,6 +138,14 @@ export function attachSettingsNotificationsHandlers(): void {
     uiContext.state.settings.tab !== "notifications"
   )
     return;
+  const volume = uiContext.rootEl.querySelector<HTMLInputElement>("#notif-volume");
+  if (volume) {
+    bindEvent(volume, "input", () => {
+      updateNotificationSettings({ volume: Number(volume.value) / 100 });
+      const value = uiContext.rootEl.querySelector("#notif-volume-val");
+      if (value) value.textContent = `${volume.value}%`;
+    }, "notif-volume");
+  }
   for (const input of uiContext.rootEl.querySelectorAll<HTMLInputElement>("[data-audio-file]")) {
     const slot = input.dataset.audioFile === "ring" ? "ring" : "notification";
     bindEvent(input, "change", async () => {

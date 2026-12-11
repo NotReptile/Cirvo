@@ -1,3 +1,4 @@
+import { t } from "../app/i18n";
 // Диагностика плавности демонстрации экрана: разбор RTCStatsReport в
 // короткие числа (FPS, битрейт, потери, RTT, буфер джиттера, причина
 // ограничения качества). Разбор вынесен в чистые функции, чтобы их можно
@@ -185,28 +186,25 @@ export function diagnose(s: VideoStatsSnapshot, targetFps?: number, maxKbps?: nu
   const o = s.out;
   if (o) {
     if (o.limitationReason === "cpu") {
-      hints.push("Кодек не успевает: не хватает CPU/GPU на отправляющей стороне. Снизьте пресет или выберите другой кодек.");
+      hints.push(t("video.hint.encoderCapacity"));
     } else if (o.limitationReason === "bandwidth") {
-      hints.push("Браузер урезает качество из-за пропускной способности канала до сервера.");
+      hints.push(t("video.hint.bandwidth"));
     }
     if (maxKbps !== undefined && o.availableKbps !== null && o.availableKbps > 0 && o.availableKbps < maxKbps * 0.7 && o.limitationReason === "bandwidth") {
-      hints.push("Оценка канала ниже потолка битрейта пресета: упираемся в сеть, а не в настройки.");
-    }
-    if (o.fps !== null && targetFps && o.fps < targetFps * 0.7 && (o.limitationReason === null || o.limitationReason === "none")) {
-      hints.push("Кадров в кодек поступает меньше целевого, а ограничений кодека нет: узкое место в захвате экрана (источник кадров), не в сети.");
+      hints.push(t("video.hint.bandwidthEstimate"));
     }
     if ((o.encodeMs ?? 0) > 1000 / Math.max(1, targetFps ?? 60)) {
-      hints.push("Кодирование одного кадра дольше интервала между кадрами: кодек не тянет этот FPS.");
+      hints.push(t("video.hint.encodeTime"));
     }
   }
   if (s.rttMs !== null && s.rttMs > 100) {
-    hints.push("Высокий RTT до сервера: задержка в сети, а не в картинке.");
+    hints.push(t("video.hint.rtt"));
   }
   for (const i of s.inbound) {
-    if ((i.lossPct ?? 0) > 2) hints.push("Входящий поток теряет пакеты (более 2%): рывки и размытие из-за сети.");
-    if ((i.jitterBufferMs ?? 0) > 150) hints.push("Большой буфер джиттера у зрителя: нестабильная доставка, добавляется задержка.");
-    if ((i.freezeCount ?? 0) > 0) hints.push("У зрителя были заморозки картинки.");
-    if ((i.decodeMs ?? 0) > 16) hints.push("Декодирование на стороне зрителя медленное (более 16 мс на кадр).");
+    if ((i.lossPct ?? 0) > 2) hints.push(t("video.hint.packetLoss"));
+    if ((i.jitterBufferMs ?? 0) > 150) hints.push(t("video.hint.jitterBuffer"));
+    if ((i.freezeCount ?? 0) > 0) hints.push(t("video.hint.freeze"));
+    if ((i.decodeMs ?? 0) > 16) hints.push(t("video.hint.decodeTime"));
   }
   return Array.from(new Set(hints));
 }
@@ -248,11 +246,11 @@ export function formatOutbound(o: OutboundVideoStats): string {
   const res = o.width && o.height ? `${o.width}×${o.height}` : "—";
   const parts = [
     `${res} @ ${o.fps ?? "—"} FPS`,
-    `${o.bitrateKbps !== null ? (o.bitrateKbps / 1000).toFixed(1) : "—"} Мбит/с`,
-    o.availableKbps !== null ? `канал ≈ ${(o.availableKbps / 1000).toFixed(1)} Мбит/с` : null,
-    o.encodeMs !== null ? `кодирование ${o.encodeMs} мс/кадр` : null,
+    t("video.stats.rate", { value: o.bitrateKbps !== null ? (o.bitrateKbps / 1000).toFixed(1) : "—" }),
+    o.availableKbps !== null ? t("video.stats.bandwidth", { value: (o.availableKbps / 1000).toFixed(1) }) : null,
+    o.encodeMs !== null ? t("video.stats.encode", { value: o.encodeMs }) : null,
     o.codec ? `${o.codec}${o.encoder ? ` (${o.encoder})` : ""}` : null,
-    `ограничение: ${o.limitationReason ?? "—"}`,
+    t("video.stats.limit", { value: o.limitationReason ?? "—" }),
     o.nackCount !== null ? `NACK ${o.nackCount}` : null,
     o.pliCount !== null ? `PLI ${o.pliCount}` : null,
   ];
@@ -263,14 +261,14 @@ export function formatInbound(i: InboundVideoStats): string {
   const res = i.width && i.height ? `${i.width}×${i.height}` : "—";
   const parts = [
     `${res} @ ${i.fps ?? "—"} FPS`,
-    `${i.bitrateKbps !== null ? (i.bitrateKbps / 1000).toFixed(1) : "—"} Мбит/с`,
-    i.lossPct !== null ? `потери ${i.lossPct}%` : null,
-    i.jitterMs !== null ? `джиттер ${i.jitterMs} мс` : null,
-    i.jitterBufferMs !== null ? `буфер ${i.jitterBufferMs} мс` : null,
-    i.decodeMs !== null ? `декод ${i.decodeMs} мс/кадр` : null,
+    t("video.stats.rate", { value: i.bitrateKbps !== null ? (i.bitrateKbps / 1000).toFixed(1) : "—" }),
+    i.lossPct !== null ? t("video.stats.loss", { value: i.lossPct }) : null,
+    i.jitterMs !== null ? t("video.stats.jitter", { value: i.jitterMs }) : null,
+    i.jitterBufferMs !== null ? t("video.stats.buffer", { value: i.jitterBufferMs }) : null,
+    i.decodeMs !== null ? t("video.stats.decode", { value: i.decodeMs }) : null,
     i.codec ? `${i.codec}${i.decoder ? ` (${i.decoder})` : ""}` : null,
-    i.framesDropped ? `пропущено кадров ${i.framesDropped}` : null,
-    i.freezeCount ? `заморозок ${i.freezeCount}` : null,
+    i.framesDropped ? t("video.stats.dropped", { value: i.framesDropped }) : null,
+    i.freezeCount ? t("video.stats.freezes", { value: i.freezeCount }) : null,
   ];
   return parts.filter(Boolean).join(" · ");
 }

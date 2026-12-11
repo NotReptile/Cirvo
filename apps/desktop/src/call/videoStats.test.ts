@@ -127,8 +127,8 @@ describe("подсказки по причине лагов", () => {
     expect(diagnose(base({ limitationReason: "cpu" }), 60).join(" ")).toContain("CPU");
     expect(diagnose(base({ limitationReason: "bandwidth" }), 60).join(" ")).toContain("пропускной способности");
   });
-  it("мало кадров без ограничений кодека указывает на захват", () => {
-    expect(diagnose(base({ fps: 15 }), 60).join(" ")).toContain("захвате экрана");
+  it("низкая частота без дополнительных признаков не доказывает проблему захвата", () => {
+    expect(diagnose(base({ fps: 2 }), 60)).toEqual([]);
   });
   it("здоровый поток подсказок не даёт", () => {
     expect(diagnose(base({}), 60, 10000)).toEqual([]);

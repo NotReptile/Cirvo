@@ -1,3 +1,4 @@
+import { roleDisplayName } from "../roleName";
 import { icon } from "../icons";
 import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
@@ -7,7 +8,7 @@ import type { ProfileWidget, UserProfileData } from "../types";
 import { escapeHtml } from "../util/html";
 import { badgeHtml, nameGradientStyle, parseGradient } from "./callView";
 import { renderBody } from "./messageView";
-import { presenceDotClass, presenceLabel, renderAvatar } from "./shell";
+import { presenceDotClass, presenceLabel, privateStatusDuration, renderAvatar } from "./shell";
 import { applyAppearanceSnapshot, profileAppearanceRevision } from "./profileAppearance";
 import { assistantId, assistantName, assistantProfileOpen, renderAssistantProfile, refreshAssistant } from "./assistantProfile";
 import { assignableRolesFor } from "./workspaceRoles";
@@ -70,7 +71,7 @@ export function renderUserProfilePopup(): string {
   const userId = uiContext.state.userProfileTarget;
   if (!userId) return "";
   if (userId === assistantId) {
-    return renderProfilePopover(assistantName, renderProfileCardVisuals({displayName: assistantName, username: "assistant"}, {
+    return renderProfilePopover(assistantName(), renderProfileCardVisuals({displayName: assistantName(), username: "assistant"}, {
       close: profileCloseButton(),
       avatar: `<span class="avatar-pic user-profile-avatar assistant-avatar">${icon("assistant", {size: 34})}</span>`,
       details: renderAssistantProfile(),
@@ -83,36 +84,37 @@ export function renderUserProfilePopup(): string {
   // (тянется лениво при openUserProfile) либо state.me для self.
   const extras = isSelf ? uiContext.state.me : uiContext.state.userProfileData;
   const identity = extras ?? member ?? dm?.peer;
-  const name = identity?.displayName || identity?.username || member?.displayName || dm?.peer.displayName || "Пользователь";
+  const name = identity?.displayName || identity?.username || member?.displayName || dm?.peer.displayName || t("members.table.user");
   const username = identity?.username || member?.username || dm?.peer.username || "";
   const presence = resolveUserPresence(userId, extras ?? member ?? dm?.peer);
   const presenceMode = presence.mode;
   const customStatus = presence.customStatus;
+  const duration = isSelf ? privateStatusDuration(uiContext.state.me) : "";
   const role = member?.role;
   const workspaceId = uiContext.state.selectedWorkspaceId;
   const workspaceRoles = uiContext.state.wsRoles.filter((item) => item.workspaceId === workspaceId);
   const memberRoles = workspaceRoles.filter((item) => item.memberUserIds.includes(userId) || item.code === role);
   const editableRoles = member && workspaceId && !uiContext.state.dmMode ? assignableRolesFor(userId, workspaceId, workspaceRoles) : [];
   const rolePills = memberRoles.map((item) => `<span class="role-badge">
-    <span class="role-color-dot" style="background:${escapeHtml(item.color ?? "var(--text-mute)")}"></span>${escapeHtml(item.name)}</span>`).join("");
+    <span class="role-color-dot" style="background:${escapeHtml(item.color ?? "var(--text-mute)")}"></span>${escapeHtml(roleDisplayName(item))}</span>`).join("");
   const roleEditor = editableRoles.length ? `<details class="user-profile-role-editor">
-      <summary class="ghost" aria-label="Изменить роли" data-tooltip="Изменить роли">${icon("plus", {size: 15})}</summary>
+      <summary class="ghost" aria-label="${t("profile.editRoles")}" data-tooltip="${t("profile.editRoles")}">${icon("plus", {size: 15})}</summary>
       <div class="user-profile-role-list" data-profile-role-list="${escapeHtml(userId)}">
       ${editableRoles.map((item) => `<label class="settings-check"><input type="checkbox" data-profile-role="${escapeHtml(item.id)}"
-        ${item.memberUserIds.includes(userId) ? "checked" : ""}><span>${escapeHtml(item.name)}</span></label>`).join("")}
+        ${item.memberUserIds.includes(userId) ? "checked" : ""}><span>${escapeHtml(roleDisplayName(item))}</span></label>`).join("")}
       <span class="user-profile-inline-status" role="status"></span></div>
     </details>` : "";
   const note = uiContext.userNoteCache.get(userId) ?? "";
-  const noteHint = escapeHtml(note || "Добавить заметку · видна только вам");
+  const noteHint = escapeHtml(note || t("profile.noteHint"));
   const noteEditor = isSelf ? "" : `<div class="user-profile-note-editor" data-note-user="${escapeHtml(userId)}">
     <button class="user-profile-note-toggle" type="button" data-profile-note-toggle popovertarget="profile-note-panel"
-      aria-label="Личная заметка" aria-description="${noteHint}" data-tooltip="${noteHint}">${icon("note", {size: 15})}</button>
-    <form class="user-profile-note" id="profile-note-panel" popover="auto" role="dialog" aria-label="Личная заметка">
-      <label for="user-note-input">Личная заметка</label>
-      <textarea id="user-note-input" maxlength="2000" rows="3" placeholder="Написать заметку…" autofocus>${escapeHtml(note)}</textarea>
+      aria-label="${t("profile.noteLabel")}" aria-description="${noteHint}" data-tooltip="${noteHint}">${icon("note", {size: 15})}</button>
+    <form class="user-profile-note" id="profile-note-panel" popover="auto" role="dialog" aria-label="${t("profile.noteLabel")}">
+      <label for="user-note-input">${t("profile.noteLabel")}</label>
+      <textarea id="user-note-input" maxlength="2000" rows="3" placeholder="${t("profile.notePlaceholder")}" autofocus>${escapeHtml(note)}</textarea>
       <div class="user-profile-note-actions">
-        <button type="button" class="ghost" aria-label="Удалить заметку" data-tooltip="Удалить заметку" data-profile-note-clear ${note ? "" : "hidden"}>${icon("trash", {size: 14})}</button>
-        <button type="submit" class="primary">Сохранить</button></div>
+        <button type="button" class="ghost" aria-label="${t("profile.noteDelete")}" data-tooltip="${t("profile.noteDelete")}" data-profile-note-clear ${note ? "" : "hidden"}>${icon("trash", {size: 14})}</button>
+        <button type="submit" class="primary">${t("common.save")}</button></div>
       <span class="user-profile-inline-status" role="status"></span>
     </form>
   </div>`;
@@ -125,7 +127,7 @@ export function renderUserProfilePopup(): string {
   const avatarDecoration = extras?.avatarDecoration ?? member?.avatarDecoration ?? dm?.peer.avatarDecoration;
   const profileEffect = extras?.profileEffect ?? member?.profileEffect;
   const details = `
-          ${isSelf ? `<button id="open-status" class="user-profile-status-select" aria-haspopup="dialog" aria-controls="status-menu-panel" aria-expanded="${Boolean(uiContext.state.statusMenu)}" aria-label="${escapeHtml(t("presence.menu.open", { mode: presenceLabel(presenceMode) }))}"><span class="presence-dot ${presenceDotClass(presenceMode)}"></span><span class="user-profile-status-label">${presenceLabel(presenceMode)}</span><span class="user-profile-status-chevron" aria-hidden="true"></span></button>` :`<div class="user-profile-presence"><span class="presence-dot ${presenceDotClass(presenceMode)}"></span>${presenceLabel(presenceMode)}</div>`}
+          ${isSelf ? `<button id="open-status" class="user-profile-status-select"${duration ? ' aria-describedby="profile-status-duration"' : ""} aria-haspopup="dialog" aria-controls="status-menu-panel" aria-expanded="${Boolean(uiContext.state.statusMenu)}" aria-label="${escapeHtml(t("presence.menu.open", { mode: presenceLabel(presenceMode) }))}"><span class="presence-dot ${presenceDotClass(presenceMode)}"></span><span class="user-profile-status-label">${presenceLabel(presenceMode)}</span>${duration ? `<small id="profile-status-duration" class="status-menu-auto">${escapeHtml(duration)}</small>` : ""}<span class="user-profile-status-chevron" aria-hidden="true"></span></button>` :`<div class="user-profile-presence"><span class="presence-dot ${presenceDotClass(presenceMode)}"></span>${presenceLabel(presenceMode)}</div>`}
           ${customStatus ? `<div class="user-profile-status">${escapeHtml(customStatus)}</div>` : ""}
           ${role || rolePills ? `<div class="user-profile-role">${rolePills || `<span class="role-badge role-${escapeHtml(role!)}">${escapeHtml(["owner", "admin", "moderator", "member"].includes(role!) ? t("profile.role." + role) : role!)}</span>`}${roleEditor}</div>` : ""}
   `;
@@ -136,8 +138,8 @@ export function renderUserProfilePopup(): string {
               ? `<button class="primary" data-self-profile-edit>${icon("pencil")} ${t("profile.edit")}</button>
                 `
               : `<form class="user-profile-quick-message" data-profile-message="${escapeHtml(userId)}">
-                  <input name="message" aria-label="Личное сообщение" autocomplete="off" maxlength="4000" placeholder="Сообщение для ${escapeHtml(username ? "@" + username : name)}">
-                  <button type="submit" class="ghost" aria-label="Отправить сообщение">${icon("send")}</button>
+                  <input name="message" aria-label="${t("profile.dmLabel")}" autocomplete="off" maxlength="4000" placeholder="${escapeHtml(t("profile.dmTo", {user: username ? "@" + username : name}))}">
+                  <button type="submit" class="ghost" aria-label="${t("chat.send.action")}">${icon("send")}</button>
                   <span class="user-profile-inline-status" role="status"></span>
                 </form>`
           }
@@ -150,7 +152,7 @@ export function renderUserProfilePopup(): string {
   }, {
     close: profileCloseButton(),
     avatarActions: isSelf ? "" : `<div class="user-profile-secondary-actions">
-      ${!inCall ? `<button type="button" class="user-profile-call" data-user-id="${escapeHtml(userId)}" aria-label="Позвонить" data-tooltip="Позвонить">${icon("phone", {size: 16})}</button>` : ""}
+      ${!inCall ? `<button type="button" class="user-profile-call" data-user-id="${escapeHtml(userId)}" aria-label="${t("menu.call")}" data-tooltip="${t("menu.call")}">${icon("phone", {size: 16})}</button>` : ""}
       ${renderProfileFriendActions(userId)}
     </div>`,
     nameAction: noteEditor,
@@ -165,7 +167,7 @@ function profileCloseButton(): string {
 
 function renderProfilePopover(name: string, content: string, nonmodal = false): string {
   const popup = `<div class="modal user-profile-popup${nonmodal ? " assistant-profile" : ""}" role="dialog"
-    aria-label="Профиль ${escapeHtml(name)}"${nonmodal ? " data-nonmodal-profile" : ""}>${content}</div>`;
+    aria-label="${escapeHtml(t("profile.named", {name}))}"${nonmodal ? " data-nonmodal-profile" : ""}>${content}</div>`;
   return nonmodal ? popup : `<div class="modal-backdrop user-profile-backdrop" data-modal-close>${popup}</div>`;
 }
 
@@ -215,12 +217,12 @@ export function renderProfileFriendActions(userId: string): string {
   const status = rel?.status;
   const button = (action: string, label: string, symbol: Parameters<typeof icon>[0]) =>
     `<button type="button" data-friend-${action}="${escapeHtml(userId)}" aria-label="${label}" data-tooltip="${label}">${icon(symbol, {size: 16})}</button>`;
-  if (status === "blocked") return button("unblock", "Разблокировать", "shield");
-  const friend = status === "accepted" ? button("remove-confirm", "В друзьях · удалить из друзей", "users")
-    : status === "pending_out" ? button("remove", "Заявка отправлена · отменить", "clock")
-    : status === "pending_in" ? button("accept", "Принять заявку", "check")
-    : button("add", "Добавить в друзья", "user-plus");
-  return friend + button("block", "Заблокировать", "ban");
+  if (status === "blocked") return button("unblock", t("friends.unblock"), "shield");
+  const friend = status === "accepted" ? button("remove-confirm", t("profile.removeFriend"), "users")
+    : status === "pending_out" ? button("remove", t("profile.cancelRequest"), "clock")
+    : status === "pending_in" ? button("accept", t("profile.acceptRequest"), "check")
+    : button("add", t("profile.addFriend"), "user-plus");
+  return friend + button("block", t("profile.blockUser"), "ban");
 }
 
 let profileRequest = 0;

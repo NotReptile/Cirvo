@@ -114,7 +114,7 @@ pub fn screen_list_sources() -> Result<Vec<SourceInfo>, String> {
             #[cfg(target_os = "windows")]
             pid: None,
             id: format!("monitor:{}", m.id()),
-            name: format!("Экран {}", m.name()),
+            name: m.name().to_string(),
             kind: "screen".to_string(),
             width: w,
             height: h,

@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { ApiError } from "../../network/httpClient";
 import { uiContext } from "../state";
 import { describeError } from "../errors";
@@ -11,11 +12,11 @@ export const workspaceCapabilities = new Map<string, Capabilities>();
 export const channelCapabilities = new Map<string, Capabilities>();
 
 export function unavailablePermissionsModal(): string {
-  return `<div class="modal-backdrop" data-modal-close><div class="modal" role="dialog"><div class="modal-body">Действие недоступно. Проверьте права или дождитесь их загрузки.</div><footer class="modal-footer"><button class="ghost" data-modal-close>Закрыть</button></footer></div></div>`;
+  return `<div class="modal-backdrop" data-modal-close><div class="modal" role="dialog"><div class="modal-body">${t("access.actionUnavailable")}</div><footer class="modal-footer"><button class="ghost" data-modal-close>${t("music.close")}</button></footer></div></div>`;
 }
 const member = ["channel.view", "message.write", "message.react", "message.attach", "message.mention"];
 const moderator = [...member, "channel.create", "channel.update", "channel.delete", "channel.manage_members",
-  "message.moderate", "invite.manage", "audit.read", "member.kick", "message.mention_everyone"];
+  "message.moderate", "message.bypass_slow_mode", "invite.manage", "audit.read", "member.kick", "message.mention_everyone"];
 const admin = [...moderator, "workspace.update", "member.manage_role", "role.manage"];
 
 export function legacyAllows(role: string | undefined, action: string): boolean {
@@ -60,11 +61,11 @@ function missingEndpoint(err: unknown): boolean {
 async function fetchCapabilities(path: string): Promise<Capabilities> {
   try {
     const data = await uiContext.httpClient.get<{ actions: string[] }>(path);
-    if (!Array.isArray(data.actions) || !data.actions.every((action) => typeof action === "string")) throw new Error("Сервер вернул некорректный список прав");
+    if (!Array.isArray(data.actions) || !data.actions.every((action) => typeof action === "string")) throw new Error(t("access.invalidPermissions"));
     return { mode: "known", actions: data.actions };
   } catch (err) {
     if (missingEndpoint(err)) {
-      uiContext.state.status = "Сервер не поддерживает проверку прав клиента. Используется совместимость с v0.2.0.";
+      uiContext.state.status = t("access.legacyPermissions");
       return { mode: "legacy", actions: [] };
     }
     uiContext.state.status = describeError(err);

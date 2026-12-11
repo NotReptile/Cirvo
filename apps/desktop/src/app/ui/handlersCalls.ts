@@ -7,6 +7,7 @@ import { syncCallTimer } from "./callView";
 import { toggleCameraFromUI } from "./cameraPreview";
 import {
   applyPttModeToActiveSessions,
+  joinVoiceChannel,
   manualToggleMute,
   selectChannel,
   toggleDeafen,
@@ -93,8 +94,7 @@ export function attachCallsRegion(): void {
           const channelId = btn.dataset.channelId;
           if (!channelId) return;
           try {
-            await uiContext.voiceMgr.join(channelId);
-            applyPttModeToActiveSessions();
+            await joinVoiceChannel(channelId);
           } catch (err) {
             uiContext.state.status = describeError(err);
             render();

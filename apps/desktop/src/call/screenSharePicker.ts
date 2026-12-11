@@ -1,3 +1,4 @@
+import { t } from "../app/i18n";
 // K.5: Discord-like picker для screen-share. Если есть Tauri-side capture
 // (`tauriScreenCapture.isAvailable()`), показываем собственный modal с
 // thumbnail'ами окон и экранов через `screen_list_sources` Rust-команду,
@@ -69,12 +70,12 @@ export function isScreenShareCancelled(err: unknown): boolean {
 async function acquireTauriCapture(quality: ScreenShareQuality | undefined): Promise<AcquireResult> {
   const sources = await listSources();
   if (sources.length === 0) {
-    throw new DOMException("Нет доступных источников", "NotFoundError");
+    throw new DOMException(t("share.noSources"), "NotFoundError");
   }
   const audioAvailable = await isScreenAudioAvailable();
   const picked = await showPicker(sources, audioAvailable);
   if (!picked) {
-    throw new DOMException("Выбор источника отменён", "AbortError");
+    throw new DOMException(t("share.cancelled"), "AbortError");
   }
   // The transport scales the native source to the selected preset. The
   // compatibility backend also uses that preset for its intermediate JPEG.
@@ -90,14 +91,14 @@ async function acquireTauriCapture(quality: ScreenShareQuality | undefined): Pro
       hasSystemAudio = true;
     } catch (err) {
       console.warn("[screen-share] system audio failed, продолжаем без него", err);
-      audioNotice = "Демонстрация идёт без звука. Для этого источника Windows не предоставила изолированный звук.";
+      audioNotice = t("share.audioUnavailable");
     }
   }
   const video = stream.getVideoTracks()[0];
   if (!video || video.readyState === "ended") {
     if (video) releaseScreenShare(video, stream.getAudioTracks()[0] ?? null);
     for (const track of stream.getTracks()) track.stop();
-    throw new Error("Выбранный источник закрыт");
+    throw new Error(t("share.closed"));
   }
   return { stream, fromTauri: true, hasSystemAudio, audioNotice };
 }
@@ -109,7 +110,7 @@ export function releaseScreenShare(video: MediaStreamTrack | null, audio: MediaS
 }
 
 export function watchScreenAudio(track: MediaStreamTrack, onLost: (notice: string) => void): void {
-  const ended = () => onLost("Демонстрация продолжается без звука. Выбери источник ещё раз, чтобы включить звук.");
+  const ended = () => onLost(t("share.audioLost"));
   if (track.readyState === "ended") ended();
   else track.addEventListener("ended", ended, { once: true });
 }
@@ -164,9 +165,9 @@ async function acquireDisplayMedia(quality?: ScreenShareQuality, isolatedAudio =
     }
   }
   const audioNotice = isolatedAudio && !monitor
-    ? "Демонстрация идёт без звука. Для звука отдельного окна выбери совместимый захват в настройках голоса."
+    ? t("share.windowAudio")
     : isolatedAudio && deviceTracks.length
-      ? "Демонстрация идёт без звука. Windows не предоставила изолированный звук экрана."
+      ? t("share.screenAudio")
       : undefined;
   return { stream, fromTauri: false, hasSystemAudio: false, audioNotice };
 }
@@ -250,18 +251,20 @@ function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<P
     const renderGrid = (): string => {
       const visible = sources.filter((s) => s.kind === tab);
       if (visible.length === 0) {
-        return `<div class="ssp-empty">Нет источников для этого таба.</div>`;
+        return `<div class="ssp-empty">${t("share.emptyTab")}</div>`;
       }
       return visible
         .map(
-          (s) => `
+          (s) => {
+            const name = escapeHtml(s.kind === "screen" ? t("share.display", { name: s.name }) : s.name);
+            return `
             <button type="button" class="ssp-source" data-source-id="${escapeHtml(s.id)}">
               <div class="ssp-thumb">
                 <img src="data:image/jpeg;base64,${s.thumbnail}" alt="" />
               </div>
-              <div class="ssp-name" data-tooltip="${escapeHtml(s.name)}">${escapeHtml(s.name)}</div>
-            </button>
-          `
+              <div class="ssp-name" data-tooltip="${name}">${name}</div>
+            </button>`;
+          }
         )
         .join("");
     };
@@ -269,23 +272,23 @@ function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<P
     host.innerHTML = `
         <div class="ssp-card" role="dialog" aria-modal="true" aria-labelledby="ssp-title" tabindex="-1">
           <header class="ssp-header">
-            <h2 id="ssp-title">Поделиться экраном</h2>
-            <button class="ssp-close" aria-label="Закрыть">✕</button>
+            <h2 id="ssp-title">${t("voice.screen.start")}</h2>
+            <button class="ssp-close" aria-label="${t("common.close")}">✕</button>
           </header>
           <div class="ssp-tabs">
-            <button class="ssp-tab" data-tab="screen">Экраны</button>
-            <button class="ssp-tab" data-tab="window">Окна</button>
+            <button class="ssp-tab" data-tab="screen">${t("share.screens")}</button>
+            <button class="ssp-tab" data-tab="window">${t("share.windows")}</button>
           </div>
           <div class="ssp-grid"></div>
           ${audioAvailable
             ? `<label class="ssp-audio-toggle">
                  <input type="checkbox" id="ssp-audio" ${includeAudio ? "checked" : ""} />
-                 <span>Передавать звук источника</span>
+                 <span>${t("share.sourceAudio")}</span>
                </label>`
             : ""}
           <footer class="ssp-footer">
-            <button class="ssp-cancel">Отмена</button>
-            <button class="ssp-confirm primary">Поделиться</button>
+            <button class="ssp-cancel">${t("common.cancel")}</button>
+            <button class="ssp-confirm primary">${t("share.confirm")}</button>
           </footer>
         </div>
       `;

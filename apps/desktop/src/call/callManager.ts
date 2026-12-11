@@ -1,3 +1,4 @@
+import { t } from "../app/i18n";
 import type { HttpClient } from "../network/httpClient";
 import type { RealtimeClient, RealtimeEvent } from "../realtime/realtimeClient";
 import { buildAudioConstraints, buildVideoConstraints } from "./voiceSettings";
@@ -404,7 +405,7 @@ export class CallManager {
         audioNotice = result.audioNotice;
       } catch (err) {
         if (isScreenShareCancelled(err)) return false;
-        throw new Error("Не удалось начать демонстрацию. Выбери источник ещё раз.");
+        throw new Error(t("share.startFailed"));
       } finally {
         this.pickingScreen = false;
       }
@@ -547,7 +548,7 @@ export class CallManager {
       );
       this.iceServers = resp.iceServers ?? [];
     } catch {
-      throw new Error(MEDIA_CONFIG_UNAVAILABLE);
+      throw new Error(t(MEDIA_CONFIG_UNAVAILABLE));
     }
   }
 
@@ -564,7 +565,7 @@ export class CallManager {
     const pipeline = await wrapMicStream(raw);
     if (generation !== this.generation || this.disposed) {
       pipeline.dispose();
-      throw new Error("Звонок уже завершён");
+      throw new Error(t("call.alreadyEnded"));
     }
     this.micPipeline = pipeline;
     this.localStream = pipeline.stream;

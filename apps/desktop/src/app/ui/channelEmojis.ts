@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import type { EmojiLibrary, LibraryEmoji } from "../emojiPicker";
 import { mediaBlobCache } from "../mediaCache";
 import { uiContext } from "../state";
@@ -23,16 +24,16 @@ export function channelEmojiLibrary(): EmojiLibrary {
       return page.items ?? [];
     },
     create: async (file, workspaceId) => {
-      if (!destinations.some((channel) => channel.id === workspaceId)) throw new Error("Выберите доступный сервер");
-      if (!isCurrentSession()) throw new Error("Сеанс изменился");
+      if (!destinations.some((channel) => channel.id === workspaceId)) throw new Error(t("emoji.availableServer"));
+      if (!isCurrentSession()) throw new Error(t("emoji.sessionChanged"));
       let upload = uploaded.get(file);
       if (!upload) {
         const prepared = await prepareEmojiFile(file);
-        if (!isCurrentSession()) throw new Error("Сеанс изменился");
+        if (!isCurrentSession()) throw new Error(t("emoji.sessionChanged"));
         upload = await client.uploadFile<PendingUpload>("/api/v1/uploads", prepared);
         uploaded.set(file, upload);
       }
-      if (!isCurrentSession()) throw new Error("Сеанс изменился");
+      if (!isCurrentSession()) throw new Error(t("emoji.sessionChanged"));
       return client.post<LibraryEmoji>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/emojis`, {mediaId: upload.id});
     },
     serverIcon: (id) => uiContext.state.workspaces.find(w => w.id === id)?.avatarMediaId,
@@ -43,10 +44,10 @@ export function channelEmojiLibrary(): EmojiLibrary {
 async function prepareEmojiFile(file: File): Promise<File> {
   const limit = 2 * 1024 * 1024;
   if (file.type === "image/gif") {
-    if (file.size > limit) throw new Error("GIF должен занимать до 2 МиБ");
+    if (file.size > limit) throw new Error(t("emoji.gifLimit"));
     return file;
   }
-  if (!["image/png", "image/jpeg"].includes(file.type)) throw new Error("Выберите PNG, JPG или GIF");
+  if (!["image/png", "image/jpeg"].includes(file.type)) throw new Error(t("emoji.formats"));
   const bitmap = await createImageBitmap(file);
   try {
     if (file.size <= limit && Math.max(bitmap.width, bitmap.height) <= 256) return file;
@@ -55,10 +56,10 @@ async function prepareEmojiFile(file: File): Promise<File> {
     canvas.width = Math.max(1, Math.round(bitmap.width * scale));
     canvas.height = Math.max(1, Math.round(bitmap.height * scale));
     const context = canvas.getContext("2d");
-    if (!context) throw new Error("Не удалось подготовить изображение");
+    if (!context) throw new Error(t("emoji.imageError"));
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, file.type, 0.9));
-    if (!blob) throw new Error("Не удалось подготовить изображение");
+    if (!blob) throw new Error(t("emoji.imageError"));
     return new File([blob], file.name, {type: blob.type});
   } finally {
     bitmap.close();
@@ -100,7 +101,7 @@ export function hydrateChannelEmojis(fragment: ParentNode): void {
     }
     slot.dataset.emojiLoading = "true";
     void request.then((src) => { if (src) apply(src); }).catch(() => {
-      slot.title = "Эмодзи недоступен";
+      slot.title = t("emoji.unavailable");
     }).finally(() => { delete slot.dataset.emojiLoading; });
   });
 }

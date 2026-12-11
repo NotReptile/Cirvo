@@ -15,7 +15,7 @@ vi.mock("../tauriNotifications", () => ({
 vi.mock("../notificationSettings", () => ({
   getNotificationSettings: () => ({ desktopEnabled: fixtures.enabled, soundEnabled: false, muteEveryone: false, sound: "beep" }),
   updateNotificationSettings: ({ desktopEnabled }: { desktopEnabled?: boolean }) => { if (desktopEnabled !== undefined) fixtures.enabled = desktopEnabled; },
-  SOUND_LABELS: { beep: "Beep" }, playNotificationSound: vi.fn(),
+  soundKinds: ["beep"], playNotificationSound: vi.fn(),
 }));
 vi.mock("./loaders", () => ({ requestBrowserNotificationPermission: fixtures.request }));
 vi.mock("../state", () => ({ uiContext: {

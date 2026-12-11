@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 let database: Promise<IDBDatabase> | undefined;
 let currentUrl = "";
 let file: Blob | null = null;
@@ -95,7 +96,7 @@ function showFile(next: Blob | null): void {
 
 export async function setWallpaper(next: File | null): Promise<void> {
   if (next && (!/^(image\/(png|jpeg|webp|gif|avif)|video\/(mp4|webm))$/.test(next.type) || next.size > 128 * 1024 * 1024)) {
-    throw new Error("Выберите изображение, GIF, MP4 или WebM размером до 128 МиБ.");
+    throw new Error(t("wallpaper.invalid"));
   }
   const db = await openDatabase();
   await new Promise<void>((resolve, reject) => {

@@ -16,7 +16,7 @@ import { messageListState } from "./messageListState";
 import { renderMessage } from "./messageView";
 import { workspaceCapabilities, channelCapabilities } from "./capabilities";
 
-// C.5: рендер с разделителем "Новые сообщения" перед первым
+// C.5: рендер с разделителем «Новые сообщения» перед первым
 // сообщением, чей createdAt позже зафиксированного lastReadAt.
 // lastReadAt фризим в selectChannel, чтобы divider не «уплыл» когда
 // мы автомаркаем канал прочитанным после загрузки.
@@ -79,7 +79,7 @@ export function messageRowHtml(
         "</span></div>"
       : "") +
     (row.unread
-      ? '<div class="new-messages-divider"><span>Новые сообщения</span></div>'
+      ? `<div class="new-messages-divider"><span>${t("chat.ui.newMessages")}</span></div>`
       : "") +
     renderMessage(message, row.grouped) +
     "</div>";

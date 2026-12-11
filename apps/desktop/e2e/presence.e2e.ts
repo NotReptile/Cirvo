@@ -1,10 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
 
-type StatusPatch = { mode?: string; customStatus?: string; automatic?: boolean; expectedMode?: string; expectedUpdatedAt?: string };
+type StatusPatch = { durationMinutes?: number; mode?: string; customStatus?: string; automatic?: boolean; expectedMode?: string; expectedUpdatedAt?: string };
 
-async function mockStatus(page: Page, initial: { presenceMode: string; customStatus?: string; autoIdle?: boolean }) {
+async function mockStatus(page: Page, initial: { presenceMode: string; customStatus?: string; autoIdle?: boolean; presenceExpiresAt?: string | null }) {
   const writes: StatusPatch[] = [];
-  const profile = { customStatus: "", autoIdle: false, ...initial, updatedAt: new Date().toISOString() };
+  const profile = { presenceExpiresAt: null as string | null, customStatus: "", autoIdle: false, ...initial, updatedAt: new Date().toISOString() };
   await page.evaluate(initial => {
     const qa = (window as any).__CIRVO_QA__;
     Object.assign(qa.state().me, initial);
@@ -16,6 +16,7 @@ async function mockStatus(page: Page, initial: { presenceMode: string; customSta
     if (!patch.automatic || (patch.expectedMode === profile.presenceMode && patch.expectedUpdatedAt === profile.updatedAt)) {
       if (patch.mode) {
         profile.presenceMode = patch.mode;
+        profile.presenceExpiresAt = patch.durationMinutes ? new Date(Date.now() + patch.durationMinutes * 60_000).toISOString() : null;
         profile.autoIdle = patch.mode === "idle" && Boolean(patch.automatic);
       }
       if (patch.customStatus !== undefined) profile.customStatus = patch.customStatus;
@@ -212,7 +213,7 @@ test("status choices save instantly and the separate text field autosaves, submi
   });
   const writes = await mockStatus(page, { presenceMode: "idle" });
   await page.locator("#open-self-profile").click();
-  await page.getByRole("button", { name: "Change status (Idle)" }).click();
+  await page.getByRole("button", { name: "Change status (Idle)" }).hover();
   const menu = page.getByRole("dialog", { name: "My status" });
   await expect(menu.getByRole("radio", { name: "Idle" })).toBeChecked();
   for (const size of [{ width: 1280, height: 800 }, { width: 800, height: 600 }]) {
@@ -235,7 +236,28 @@ test("status choices save instantly and the separate text field autosaves, submi
   await expect(menu.getByRole("status")).toHaveText("Saved");
   await menu.getByRole("radio", { name: "Do not disturb" }).click();
   await expect.poll(() => writes).toEqual([{ customStatus: "Away for lunch" }, { customStatus: "Back soon" }, { customStatus: "" }, { mode: "dnd" }]);
-  await expect(page.getByRole("button", { name: "Change status (Do not disturb)" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Change status (Do not disturb)" })).toHaveAccessibleDescription("");
+  await menu.getByRole("radio", { name: "Invisible" }).hover();
+  const durations = menu.locator('[data-duration-mode="invisible"]');
+  const restingColor = await durations.first().evaluate(button => getComputedStyle(button).backgroundColor);
+  for (const duration of await durations.all()) {
+    await duration.hover();
+    await expect(duration).not.toHaveCSS("background-color", restingColor);
+  }
+  await expect(durations.first()).toHaveCSS("background-color", restingColor);
+  await durations.first().click();
+  await expect.poll(() => writes.at(-1)).toEqual({ mode: "invisible", durationMinutes: 15 });
+  await expect(page.getByRole("button", { name: "Change status (Invisible)" })).toHaveAccessibleDescription(/^until /);
+  await expect(menu.locator('[data-status-mode="invisible"] .status-menu-auto')).toHaveText(/^until /);
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.event({ event: "presence.self.updated", payload: {
+      userId: qa.state().me.id, mode: "invisible", presenceExpiresAt: null,
+      updatedAt: new Date(Date.parse(qa.state().me.updatedAt) + 1).toISOString(),
+    } });
+  });
+  await expect(page.locator("#profile-status-duration")).toHaveCount(0);
+  await expect(menu.locator('[data-duration-mode="invisible"][data-minutes="0"]')).toHaveText("Forever");
   await page.keyboard.press("Escape");
   await expect(menu).toHaveCount(0);
   await expect(page.locator("#open-status")).toBeFocused();

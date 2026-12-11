@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { confirmDialog, promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
@@ -15,8 +16,8 @@ function showCategoryMenu(categoryId: string, anchorX: number, anchorY: number):
 
 async function renameCategory(category: ChannelCategory): Promise<void> {
   const raw = await promptDialog({
-    title: "Переименовать категорию",
-    label: "Название",
+    title: t("chat.ui.renameCategory"),
+    label: t("pw.name.ph"),
     initial: category.name,
   });
   const name = raw?.trim();
@@ -32,10 +33,10 @@ async function renameCategory(category: ChannelCategory): Promise<void> {
 
 async function deleteCategory(category: ChannelCategory): Promise<void> {
   const confirmed = await confirmDialog({
-    title: "Удалить категорию",
-    body: `Категория «${category.name}» исчезнет, каналы переедут в «Без категории».`,
+    title: t("menu.delete_category"),
+    body: t("chat.ui.deleteCategoryBody", { name: category.name }),
     confirmText: category.name,
-    confirmLabel: "Удалить",
+    confirmLabel: t("common.delete"),
     danger: true,
   });
   if (!confirmed) return;
@@ -116,9 +117,9 @@ export function attachCategoriesRegion(): void {
       if (action === "copy-id") {
         try {
           await navigator.clipboard.writeText(id);
-          uiContext.state.status = "ID категории скопирован";
+          uiContext.state.status = t("chat.ui.categoryIdCopied");
         } catch {
-          uiContext.state.status = "Не удалось скопировать";
+          uiContext.state.status = t("chat.ui.copyFailed");
         }
         render();
         return;

@@ -1,6 +1,6 @@
 import { bindEvent } from "../dom";
 import { icon } from "../icons";
-import { t } from "../i18n";
+import { getLocale, onLocaleChange, t } from "../i18n";
 import { uiContext } from "../state";
 import { escapeHtml } from "../util/html";
 import { attachMusicResize } from "./musicPlayerResize";
@@ -116,17 +116,16 @@ function openPlayer(channel: string, scope: string): void {
   const dialog = document.createElement("dialog");
   active = { scope, dialog };
   dialog.className = "music-dialog";
-  dialog.setAttribute("aria-label", t("voice.music"));
-  dialog.innerHTML = `<div class="music-window-body"><header class="music-current"><div tabindex="0" data-grip aria-label="${t("music.move")}"><div class="music-sleeve"><i class="vinyl-disc" aria-hidden="true"></i><span data-current-cover></span></div><div class="music-track-info"><small data-state role="status"></small><strong data-playing>${t("music.loading")}</strong><span data-position></span><small data-up-next></small></div></div>
-      <div class="music-window-actions"><button data-action="remove_current" hidden title="${t("music.removeCurrent")}" aria-label="${t("music.removeCurrent")}">${icon("trash",{size:14})}</button><button data-collapse aria-expanded="true" aria-label="${t("music.collapse")}" title="${t("music.collapse")}">${icon("minimize", {size:15})}</button><button data-close aria-label="${t("music.close")}" title="${t("music.close")}">${icon("x", {size:15})}</button></div></header>
-    <input class="music-timeline" type="range" min="0" step="1000" hidden aria-label="${t("music.seek")}">
-    <div class="music-controls" hidden><button data-action="seek" data-step="-15" aria-label="${t("music.back")}" title="${t("music.back")}">${icon("rewind")}<small>15</small></button><button data-action="pause"></button><button data-action="seek" data-step="15" aria-label="${t("music.forward")}" title="${t("music.forward")}">${icon("forward")}<small>15</small></button><button data-action="skip" aria-label="${t("music.skip")}" title="${t("music.skip")}">${icon("track-next")}</button>
-      <form class="music-seek"><input aria-label="${t("music.seek")}" placeholder="0:00" pattern="[0-9]{1,4}:[0-5][0-9]" required size="4"><button aria-label="${t("music.seek")}" title="${t("music.seek")}">↵</button></form></div>
+  dialog.innerHTML = `<div class="music-window-body"><header class="music-current"><div tabindex="0" data-grip data-label-key="music.move"><div class="music-sleeve"><i class="vinyl-disc" aria-hidden="true"></i><span data-current-cover></span></div><div class="music-track-info"><small data-state role="status"></small><strong data-playing></strong><span data-position></span><small data-up-next></small></div></div>
+      <div class="music-window-actions"><button data-action="remove_current" hidden data-title-key="music.removeCurrent" data-label-key="music.removeCurrent">${icon("trash",{size:14})}</button><button data-collapse aria-expanded="true" data-label-key="music.collapse" data-title-key="music.collapse">${icon("minimize", {size:15})}</button><button data-close data-label-key="music.close" data-title-key="music.close">${icon("x", {size:15})}</button></div></header>
+    <input class="music-timeline" type="range" min="0" step="1000" hidden data-label-key="music.seek">
+    <div class="music-controls" hidden><button data-action="seek" data-step="-15" data-label-key="music.back" data-title-key="music.back">${icon("rewind")}<small>15</small></button><button data-action="pause"></button><button data-action="seek" data-step="15" data-label-key="music.forward" data-title-key="music.forward">${icon("forward")}<small>15</small></button><button data-action="skip" data-label-key="music.skip" data-title-key="music.skip">${icon("track-next")}</button>
+      <form class="music-seek"><input data-label-key="music.seek" placeholder="0:00" pattern="[0-9]{1,4}:[0-5][0-9]" required size="4"><button data-label-key="music.seek" data-title-key="music.seek">↵</button></form></div>
     <div class="music-columns"><section class="music-discovery">
-    <div class="music-search">${icon("search", { size: 16 })}<input type="search" aria-label="${t("music.search")}" placeholder="${t("music.search")}"></div>
-    <div class="music-search-progress" role="status" hidden><i aria-hidden="true"></i>${t("music.searching")}</div>
-    <div class="music-feedback" hidden><span role="status"></span> <button data-retry>${t("common.retry")}</button></div><small class="music-provider-state" role="status" hidden></small><ul class="music-results"></ul></section>
-    <section class="music-queue"><div><h3>${t("music.queue")} <span data-count></span></h3><span data-wheel-position></span><button data-wheel="-1" aria-label="${t("music.prevCard")}">⌃</button><button data-wheel="1" aria-label="${t("music.nextCard")}">⌄</button><button data-action="clear" hidden>${t("music.clear")}</button></div><ol tabindex="0" aria-label="${t("music.queue")}"></ol><small data-empty>${t("music.empty")}</small></section></div></div>`;
+    <div class="music-search">${icon("search", { size: 16 })}<input type="search" data-label-key="music.search" data-placeholder-key="music.search"></div>
+    <div class="music-search-progress" role="status" hidden><i aria-hidden="true"></i><span data-text-key="music.searching"></span></div>
+    <div class="music-feedback" hidden><span role="status"></span> <button data-retry data-text-key="common.retry"></button></div><small class="music-provider-state" role="status" hidden></small><ul class="music-results"></ul></section>
+    <section class="music-queue"><div><h3><span data-text-key="music.queue"></span> <span data-count></span></h3><span data-wheel-position></span><button data-wheel="-1" data-label-key="music.prevCard">⌃</button><button data-wheel="1" data-label-key="music.nextCard">⌄</button><button data-action="clear" hidden data-text-key="music.clear"></button></div><ol tabindex="0" data-label-key="music.queue"></ol><small data-empty data-text-key="music.empty"></small></section></div></div>`;
   document.body.append(dialog);
   const el = <T extends HTMLElement = HTMLElement>(q: string) => dialog.querySelector<T>(q)!;
   const search = el<HTMLInputElement>("[type=search]");
@@ -136,7 +135,7 @@ function openPlayer(channel: string, scope: string): void {
   let catalogError = "", stateError = "", actionError = "";
   const feedback = () => {
     const message = actionError || catalogError || stateError;
-    el(".music-feedback span").textContent = message;
+    el(".music-feedback span").textContent = message ? t(message) : "";
     el(".music-feedback").hidden = !message;
     el("[data-retry]").hidden = !!actionError;
   };
@@ -209,7 +208,7 @@ function openPlayer(channel: string, scope: string): void {
       button.title = label;
     }
     const queue = el(".music-queue ol");
-    const signature = JSON.stringify(last.queue);
+    const signature = JSON.stringify([getLocale(), last.queue]);
     if (queue.dataset.rows !== signature) {
       queue.innerHTML = last.queue.map((track, i) => `<li><div class="music-plaque"><small>${String(i+1).padStart(2,"0")}</small>${coverImage(track.artwork)}<span class="music-wheel-title" title="${escapeHtml(track.title)}">${escapeHtml(track.title)}</span>${track.entryId ? `<button data-play-now="${escapeHtml(track.entryId)}" title="${t("music.playNow")}" aria-label="${t("music.playNow")}: ${escapeHtml(track.title)}">${icon("play",{size:14})}</button><button data-remove="${escapeHtml(track.entryId)}" aria-label="${t("music.remove")}: ${escapeHtml(track.title)}">${icon("x",{size:14})}</button>` : ""}</div></li>`).join("");
       queue.dataset.rows = signature;
@@ -247,8 +246,8 @@ function openPlayer(channel: string, scope: string): void {
       paint();
     } catch {
       if (dialog.open && id === loadId) {
-        if (includeCatalog) { catalogError = t("music.catalogError"); last.items = []; }
-        else stateError = t("music.stateError");
+        if (includeCatalog) { catalogError = "music.catalogError"; last.items = []; }
+        else stateError = "music.stateError";
         feedback(); paint();
       }
     } finally {
@@ -271,7 +270,7 @@ function openPlayer(channel: string, scope: string): void {
         paint();
         await refresh();
       } catch {
-        actionError = t("music.addError"); feedback();
+        actionError = "music.addError"; feedback();
       } finally {
         adding.delete(id);
         if (dialog.open) paint();
@@ -287,7 +286,7 @@ function openPlayer(channel: string, scope: string): void {
         await client.patch(endpoint, { action, positionMs, entryId });
         if (dialog.open) await refresh();
       } catch {
-        actionError = t("music.actionError"); feedback();
+        actionError = "music.actionError"; feedback();
       } finally { busy = false; if (dialog.open) paint(); }
     });
   }
@@ -327,6 +326,23 @@ function openPlayer(channel: string, scope: string): void {
     void command("seek", (minutes * 60 + seconds) * 1000);
   };
   el<HTMLInputElement>(".music-timeline").onchange = e => command("seek", Number((e.target as HTMLInputElement).value));
+  function translateControls() {
+    dialog.setAttribute("aria-label", t("voice.music"));
+    el("[data-collapse]").dataset.labelKey = el("[data-collapse]").dataset.titleKey =
+      dialog.hasAttribute("data-compact") ? "music.expand" : "music.collapse";
+    for (const node of dialog.querySelectorAll<HTMLElement>("[data-text-key]")) node.textContent = t(node.dataset.textKey!);
+    for (const node of dialog.querySelectorAll<HTMLElement>("[data-label-key]")) node.setAttribute("aria-label", t(node.dataset.labelKey!));
+    for (const node of dialog.querySelectorAll<HTMLElement>("[data-title-key]")) node.title = t(node.dataset.titleKey!);
+    search.placeholder = t(search.dataset.placeholderKey!);
+  }
+  translateControls();
+  el("[data-playing]").textContent = t("music.loading");
+  const unsubscribe = onLocaleChange(() => {
+    translateControls();
+    feedback();
+    paint();
+  });
+  lifetime.signal.addEventListener("abort", unsubscribe, {once: true});
   dialog.show();
   enableDragging(dialog, el("[data-grip]"), lifetime.signal);
   const focused = () => dialog.toggleAttribute("data-focused", document.hasFocus() && !document.hidden);

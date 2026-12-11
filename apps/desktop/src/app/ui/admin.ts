@@ -5,7 +5,7 @@ import { confirmDialog, promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { icon, type IconName } from "../icons";
-import { t } from "../i18n";
+import { intlLocale, t } from "../i18n";
 import { resolveUserPresence } from "../presence";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
@@ -32,11 +32,11 @@ import { attachModelControls, renderModelControls } from "./assistantSettings";
 export function renderAdminModal(): string {
   const a = uiContext.state.admin;
   const tabs: { key: AdminTab; label: string; glyph: IconName }[] = [
-    { key: "settings", label: "Настройки", glyph:"settings" },
-    { key: "users", label: "Пользователи", glyph:"users" },
-    { key: "metrics", label: "Метрики", glyph:"metrics" },
+    { key: "settings", label: t("modal.wssettings"), glyph:"settings" },
+    { key: "users", label: t("admin.users"), glyph:"users" },
+    { key: "metrics", label: t("admin.metrics"), glyph:"metrics" },
   ];
-  if (a.settings?.canManageBots) tabs.push({ key: "bots", label: "Боты", glyph:"assistant" });
+  if (a.settings?.canManageBots) tabs.push({ key: "bots", label: t("admin.bots"), glyph:"assistant" });
   const tabsHtml = tabs
     .map(
       (t) =>
@@ -53,7 +53,7 @@ export function renderAdminModal(): string {
     <div class="modal-backdrop" data-modal-close>
       <div class="modal modal-wide admin-modal" role="dialog" aria-labelledby="admin-title">
         <div class="modal-header">
-          <h3 id="admin-title">${icon("shield")} Админ-панель</h3>
+          <h3 id="admin-title">${icon("shield")} ${t("modal.admin")}</h3>
           <div class="modal-header-actions">
             <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">${icon("x")}</button>
           </div>
@@ -71,7 +71,7 @@ function renderAdminBots(): string {
   if (!bots) {
     return botsError
       ? `<div class="admin-error">${escapeHtml(botsError)}</div>`
-      : `<div class="search-empty">Загрузка…</div>`;
+      : `<div class="search-empty">${t("music.loading")}</div>`;
   }
   const folders = botFolders.includes(bots.musicLibraryFolder)
     ? botFolders
@@ -80,41 +80,41 @@ function renderAdminBots(): string {
   return `
     <form id="admin-bots-form" class="admin-form">
       <fieldset class="admin-bot-section">
-        <legend>Ассистент в чате</legend>
+        <legend>${t("admin.chatAssistant")}</legend>
         <label class="admin-field admin-field-bool">
           <input type="checkbox" name="assistantEnabled"${bots.assistantEnabled ? " checked" : ""} />
-          <span>Отвечать на @assistant в текстовых каналах</span>
+          <span>${t("admin.replyToAssistantInTextChannels")}</span>
         </label>
         ${renderModelControls(bots, uiContext.state.admin.botModelCatalog)}
       </fieldset>
       <fieldset class="admin-bot-section">
-        <legend>Музыкальный бот</legend>
+        <legend>${t("admin.musicBot")}</legend>
         <label class="admin-field admin-field-bool">
           <input type="checkbox" name="musicEnabled"${bots.musicEnabled ? " checked" : ""} />
-          <span>Включить в голосовых каналах</span>
+          <span>${t("admin.enableInVoiceChannels")}</span>
         </label>
         <label class="admin-field">
-          <span class="admin-field-label">Папка медиатеки</span>
+          <span class="admin-field-label">${t("admin.musicLibraryFolder")}</span>
           <select name="musicLibraryFolder">
-            ${folders.map((folder) => `<option value="${escapeHtml(folder)}"${folder === bots.musicLibraryFolder ? " selected" : ""}>${escapeHtml(folder || (botFolders.length ? "Корень медиатеки" : "Медиатека не подключена"))}</option>`).join("")}
+            ${folders.map((folder) => `<option value="${escapeHtml(folder)}"${folder === bots.musicLibraryFolder ? " selected" : ""}>${escapeHtml(folder || (botFolders.length ? t("admin.libraryRoot") : t("admin.libraryNotConnected")))}</option>`).join("")}
           </select>
-          <span class="admin-field-hint">Выберите папку из подключённой медиатеки сервера.</span>
+          <span class="admin-field-hint">${t("admin.libraryFolderHint")}</span>
         </label>
         <label class="admin-field">
-          <span class="admin-field-label">Источники поиска</span>
+          <span class="admin-field-label">${t("admin.searchSources")}</span>
           <select name="musicSource">
-            <option value="library"${musicSource === "library" ? " selected" : ""}>Только медиатека</option>
-            ${onlineCatalogUrl ? `<option value="commons"${musicSource === "commons" ? " selected" : ""}>Медиатека и Wikimedia Commons</option>` : ""}
-            <option value="custom"${musicSource === "custom" ? " selected" : ""}>Медиатека и свой каталог</option>
+            <option value="library"${musicSource === "library" ? " selected" : ""}>${t("admin.libraryOnly")}</option>
+            ${onlineCatalogUrl ? `<option value="commons"${musicSource === "commons" ? " selected" : ""}>${t("admin.libraryAndWikimediaCommons")}</option>` : ""}
+            <option value="custom"${musicSource === "custom" ? " selected" : ""}>${t("admin.libraryAndCustomCatalog")}</option>
           </select>
         </label>
         <label class="admin-field" data-custom-catalog ${musicSource === "custom" ? "" : "hidden"}>
-          <span class="admin-field-label">Адрес каталога Ogg Opus</span>
+          <span class="admin-field-label">${t("admin.oggOpusCatalogUrl")}</span>
           <input name="musicCatalogUrl" type="url" maxlength="1024" placeholder="https://music.example.com/catalog.json" value="${musicSource === "custom" ? escapeHtml(bots.musicCatalogUrl) : ""}" />
         </label>
       </fieldset>
       <div class="admin-error" data-bots-error role="alert"${botsError ? "" : " hidden"}>${escapeHtml(botsError || "")}</div>
-      <div class="admin-actions"><button type="submit" class="primary"${botsBusy ? " disabled" : ""}>${botsBusy ? "Сохраняю…" : "Сохранить"}</button></div>
+      <div class="admin-actions"><button type="submit" class="primary"${botsBusy ? " disabled" : ""}>${botsBusy ? t("admin.saving") : t("common.save")}</button></div>
     </form>
   `;
 }
@@ -177,7 +177,7 @@ function attachAdminBotHandlers(): void {
     state.botsBusy = true;
     state.botsError = null;
     submit.disabled = true;
-    submit.textContent = "Сохраняю…";
+    submit.textContent = t("admin.saving");
     alert.hidden = true;
     let updated = false;
     try {
@@ -193,19 +193,19 @@ function attachAdminBotHandlers(): void {
     } finally {
       if (isCurrent()) state.botsBusy = false;
       submit.disabled = false;
-      submit.textContent = "Сохранить";
+      submit.textContent = t("common.save");
     }
     if (updated) {
       void refreshAssistant();
       await loadAdminBots();
-      if (isCurrent()) setTransientStatus("Настройки ботов сохранены");
+      if (isCurrent()) setTransientStatus(t("admin.botSettingsSaved"));
     }
   }, "admin-bots-submit");
 }
 
 export function renderAdminSettings(): string {
   const a = uiContext.state.admin;
-  if (!a.settings) return `<div class="search-empty">Загрузка…</div>`;
+  if (!a.settings) return `<div class="search-empty">${t("music.loading")}</div>`;
   const s = { ...a.settings, ...a.settingsDraft };
   const updatedAt = a.settings.updatedAt
     ? formatTime(a.settings.updatedAt)
@@ -234,24 +234,24 @@ export function renderAdminSettings(): string {
       <span class="admin-field-hint">${escapeHtml(hint)}</span>
     </label>
   `;
-  const saving = a.settingsSaving ? "Сохраняю…" : "Сохранить";
+  const saving = a.settingsSaving ? t("admin.saving") : t("common.save");
   return `
     <form id="admin-settings-form" class="admin-form">
       <div class="admin-grid">
-        ${numberField("maxUsers", "Лимит пользователей", "0 = безлимит")}
-        ${numberField("maxWorkspaces", "Лимит воркспейсов", "0 = безлимит")}
-        ${numberField("maxChannelsPerWorkspace", "Каналов на воркспейс", "0 = безлимит")}
-        ${numberField("maxMessageBytes", "Размер сообщения, байт", "0 = безлимит")}
-        ${megabytesField("maxAttachmentBytes", "maxAttachmentMb", "Размер вложения, МБ", "0 = безлимит")}
-        ${megabytesField("storageQuotaBytes", "storageQuotaMb", "Квота хранилища, МБ", "0 = безлимит")}
-        ${numberField("messageRetentionDays", "Срок хранения сообщений, дни", "0 = бессрочно")}
+        ${numberField("maxUsers", t("admin.userLimit"), t("admin.unlimitedHint"))}
+        ${numberField("maxWorkspaces", t("admin.workspaceLimit"), t("admin.unlimitedHint"))}
+        ${numberField("maxChannelsPerWorkspace", t("admin.channelsPerWorkspace"), t("admin.unlimitedHint"))}
+        ${numberField("maxMessageBytes", t("admin.messageSizeBytes"), t("admin.unlimitedHint"))}
+        ${megabytesField("maxAttachmentBytes", "maxAttachmentMb", t("admin.attachmentSizeMb"), t("admin.unlimitedHint"))}
+        ${megabytesField("storageQuotaBytes", "storageQuotaMb", t("admin.storageQuotaMb"), t("admin.unlimitedHint"))}
+        ${numberField("messageRetentionDays", t("admin.messageRetentionDays"), t("admin.keepForeverHint"))}
         <label class="admin-field admin-field-bool">
           <input type="checkbox" name="registrationOpen" ${s.registrationOpen ? "checked" : ""} />
-          <span>Открытая регистрация</span>
+          <span>${t("admin.openRegistration")}</span>
         </label>
       </div>
       <div class="admin-actions">
-        <span class="admin-meta">Обновлено: ${escapeHtml(updatedAt)}</span>
+        <span class="admin-meta">${t("admin.updated", { date: escapeHtml(updatedAt) })}</span>
         <button type="submit" class="primary" ${a.settingsSaving ? "disabled" : ""}>${saving}</button>
       </div>
       ${a.settingsError ? `<div class="admin-error">${escapeHtml(a.settingsError)}</div>` : ""}
@@ -285,22 +285,20 @@ export function renderAdminCreateUser(): string {
     const r = c.result;
     return `
       <div class="admin-create-result">
-        <div><strong>Пользователь @${escapeHtml(r.username)} создан.</strong></div>
-        ${
-          r.temporaryPassword
+        <div><strong>${t("admin.createdUser", { username: escapeHtml(r.username) })}</strong></div>
+        ${r.temporaryPassword
             ? `
-          <div class="admin-field-hint">Временный пароль показывается один раз. Передай его человеку: при первом входе он задаст свой.</div>
+          <div class="admin-field-hint">${t("admin.temporaryPasswordNotice")}</div>
           <div class="admin-temp-password">
             <code id="admin-temp-password">${escapeHtml(r.temporaryPassword)}</code>
-            <button type="button" class="ghost" id="admin-temp-password-copy">Скопировать</button>
+            <button type="button" class="ghost" id="admin-temp-password-copy">${t("admin.copy")}</button>
           </div>
         `
             : `
-          <div class="admin-field-hint">${r.mustChangePassword ? "При первом входе потребуется сменить пароль." : "Пароль постоянный."}</div>
-        `
-        }
+          <div class="admin-field-hint">${r.mustChangePassword ? t("admin.mustChangePassword") : t("admin.permanentPassword")}</div>
+        `}
         <div class="admin-actions">
-          <button type="button" class="primary" id="admin-create-done">Готово</button>
+          <button type="button" class="primary" id="admin-create-done">${t("admin.done")}</button>
         </div>
       </div>
     `;
@@ -319,39 +317,39 @@ export function renderAdminCreateUser(): string {
     <form id="admin-create-user-form" class="admin-form admin-create-user" autocomplete="off">
       <div class="admin-grid">
         <label class="admin-field">
-          <span class="admin-field-label">Email</span>
+          <span class="admin-field-label">${t("pf.email")}</span>
           <input name="email" type="email" required value="${escapeHtml(d.email)}" />
         </label>
         <label class="admin-field">
-          <span class="admin-field-label">Имя пользователя</span>
+          <span class="admin-field-label">${t("pf.username")}</span>
           <input name="username" required minlength="3" maxlength="32" pattern="[a-z0-9_]{3,32}" value="${escapeHtml(d.username)}" />
-          <span class="admin-field-hint">a–z, 0–9, _; 3–32 символа</span>
+          <span class="admin-field-hint">${t("admin.usernameHint")}</span>
         </label>
         <label class="admin-field">
-          <span class="admin-field-label">Отображаемое имя</span>
+          <span class="admin-field-label">${t("pf.displayname")}</span>
           <input name="displayName" maxlength="64" value="${escapeHtml(d.displayName)}" />
         </label>
         <label class="admin-field">
-          <span class="admin-field-label">Пароль</span>
+          <span class="admin-field-label">${t("pf.password")}</span>
           <input name="password" type="text" autocomplete="off" value="${escapeHtml(d.password)}" />
-          <span class="admin-field-hint">Пусто: сервер создаст временный пароль</span>
+          <span class="admin-field-hint">${t("admin.generatePasswordHint")}</span>
         </label>
         <label class="admin-field">
-          <span class="admin-field-label">Воркспейс</span>
+          <span class="admin-field-label">${t("admin.workspace")}</span>
           <select name="workspace">
-            <option value="">Без воркспейса</option>
+            <option value="">${t("admin.noWorkspace")}</option>
             ${workspaceOptions}
           </select>
         </label>
         <label class="admin-field admin-field-bool">
           <input type="checkbox" name="mustChange"${d.mustChange ? " checked" : ""} />
-          <span>Сменить пароль при первом входе</span>
+          <span>${t("admin.requirePasswordChange")}</span>
         </label>
       </div>
       ${c.error ? `<div class="admin-error">${escapeHtml(c.error)}</div>` : ""}
       <div class="admin-actions">
-        <button type="button" class="ghost" id="admin-create-cancel">Отмена</button>
-        <button type="submit" class="primary"${c.busy ? " disabled" : ""}>${c.busy ? "Создаю…" : "Создать"}</button>
+        <button type="button" class="ghost" id="admin-create-cancel">${t("common.cancel")}</button>
+        <button type="submit" class="primary"${c.busy ? " disabled" : ""}>${c.busy ? t("admin.creating") : t("admin.create")}</button>
       </div>
     </form>
   `;
@@ -407,10 +405,10 @@ export function attachAdminCreateUserHandlers(): void {
               ?.textContent ?? "";
           try {
             await navigator.clipboard.writeText(value);
-            setTransientStatus("Временный пароль скопирован");
+            setTransientStatus(t("admin.temporaryPasswordCopied"));
           } catch {
             setTransientStatus(
-              "Не удалось скопировать: выдели пароль и скопируй вручную",
+              t("admin.copyPasswordFailed"),
             );
           }
         },
@@ -483,7 +481,7 @@ export function attachAdminCreateUserHandlers(): void {
             if ((err as ApiError | null)?.status === 0) {
               // Ответ не дошёл, но сервер мог создать пользователя (и его временный
               // пароль уже потерян): повторное «Создать» даст конфликт.
-              uiContext._adminCreate.error = `${describeError(err)}. Пользователь мог быть создан: проверь список, прежде чем создавать снова.`;
+              uiContext._adminCreate.error = t("admin.createUserResponseLost", { error: describeError(err) });
               void loadAdminUsers();
             } else {
               uiContext._adminCreate.error = describeError(err);
@@ -504,19 +502,19 @@ export function renderAdminUsers(): string {
       const isMe = u.id === meId;
       const presence = resolveUserPresence(u.id, u.presenceMode ? u : uiContext.state.members.find(m => m.userId === u.id));
       const status = u.bannedAt
-        ? `<span class="badge banned">забанен</span>`
+        ? `<span class="badge banned">${t("admin.banned")}</span>`
         : `<span class="badge${presence.online ? " active" : ""}" data-admin-presence="${escapeHtml(u.id)}">${t("presence.mode." + presence.mode)}</span>`;
-      const role = u.isRoot ? `<span class="badge root">root</span>` : "";
+      const role = u.isRoot ? `<span class="badge root">${t("admin.instanceAdmin")}</span>` : "";
       const banBtn =
         u.isRoot || isMe
           ? ""
           : u.bannedAt
-            ? `<button class="ghost admin-user-action" data-action="unban" data-user="${u.id}">Разбан</button>`
-            : `<button class="ghost admin-user-action" data-action="ban" data-user="${u.id}">Бан</button>`;
+            ? `<button class="ghost admin-user-action" data-action="unban" data-user="${u.id}">${t("admin.unban")}</button>`
+            : `<button class="ghost admin-user-action" data-action="ban" data-user="${u.id}">${t("admin.ban")}</button>`;
       const delBtn =
         u.isRoot || isMe
           ? ""
-          : `<button class="ghost danger admin-user-action" data-action="delete" data-user="${u.id}">Удалить</button>`;
+          : `<button class="ghost danger admin-user-action" data-action="delete" data-user="${u.id}">${t("common.delete")}</button>`;
       const display = u.displayName
         ? `${escapeHtml(u.displayName)} (@${escapeHtml(u.username)})`
         : `@${escapeHtml(u.username)}`;
@@ -525,8 +523,8 @@ export function renderAdminUsers(): string {
         <td><div class="admin-user-cell"><div>${display}</div><div class="admin-user-email">${escapeHtml(u.email)}</div></div></td>
         <td>${role} ${status}</td>
         <td class="admin-user-meta">
-          <div>Создан: ${escapeHtml(formatDate(u.createdAt))}</div>
-          ${u.lastSeenAt ? `<div>Был: ${escapeHtml(formatTime(u.lastSeenAt))}</div>` : ""}
+          <div>${t("admin.created", { date: escapeHtml(formatDate(u.createdAt)) })}</div>
+          ${u.lastSeenAt ? `<div>${t("admin.lastSeen", { date: escapeHtml(formatTime(u.lastSeenAt)) })}</div>` : ""}
           ${u.bannedReason ? `<div class="admin-ban-reason">«${escapeHtml(u.bannedReason)}»</div>` : ""}
         </td>
         <td><div class="admin-user-actions">${banBtn}${delBtn}</div></td>
@@ -536,28 +534,26 @@ export function renderAdminUsers(): string {
     .join("");
   return `
     <div class="admin-users-toolbar">
-      <input id="admin-users-search" type="search" placeholder="Поиск по email / username…" value="${escapeHtml(a.usersQuery)}" />
-      <span class="admin-meta">Всего: ${a.usersTotal}</span>
-      ${!uiContext._adminCreate.open && !uiContext._adminCreate.result ? `<button type="button" class="primary" id="admin-create-toggle">Создать пользователя</button>` : ""}
+      <input id="admin-users-search" type="search" placeholder="${t("admin.searchByEmailOrUsername")}" value="${escapeHtml(a.usersQuery)}" />
+      <span class="admin-meta">${t("admin.total", { count: a.usersTotal })}</span>
+      ${!uiContext._adminCreate.open && !uiContext._adminCreate.result ? `<button type="button" class="primary" id="admin-create-toggle">${t("admin.createUser")}</button>` : ""}
     </div>
     ${renderAdminCreateUser()}
-    ${
-      a.usersLoading
-        ? `<div class="search-empty">Загрузка…</div>`
+    ${a.usersLoading
+        ? `<div class="search-empty">${t("music.loading")}</div>`
         : a.users.length === 0
-          ? `<div class="search-empty">Никого не найдено</div>`
+          ? `<div class="search-empty">${t("admin.noUsersFound")}</div>`
           : `<table class="admin-users-table">
-          <thead><tr><th>Пользователь</th><th>Статус</th><th>Информация</th><th></th></tr></thead>
+          <thead><tr><th>${t("members.table.user")}</th><th>${t("admin.status")}</th><th>${t("admin.details")}</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
-        </table>`
-    }
+        </table>`}
   `;
 }
 
 export function renderAdminMetrics(): string {
   const a = uiContext.state.admin;
   if (a.metricsLoading || !a.metrics)
-    return `<div class="search-empty">Загрузка…</div>`;
+    return `<div class="search-empty">${t("music.loading")}</div>`;
   const m = a.metrics;
   const card = (label: string, value: string, sub?: string) => `
     <div class="admin-metric-card">
@@ -568,39 +564,36 @@ export function renderAdminMetrics(): string {
   `;
   const storageSub =
     m.storageQuotaBytes > 0
-      ? `Квота: ${formatBytesLarge(m.storageQuotaBytes)} (${Math.round((m.storageQuotaUsedRatio ?? 0) * 100)}%)`
-      : `Без квоты`;
+      ? t("admin.quota", { limit: formatBytesLarge(m.storageQuotaBytes), percent: Math.round((m.storageQuotaUsedRatio ?? 0) * 100) })
+      : t("admin.noQuota");
   return `
     <div class="admin-metric-grid">
-      ${card("Пользователи", String(m.userCount), `Забанено: ${m.bannedUserCount}`)}
-      ${card("Воркспейсы", String(m.workspaceCount))}
-      ${card("Каналы", String(m.channelCount))}
-      ${card("Сообщения", String(m.messageCount))}
-      ${card("Активные сессии (24ч)", String(m.activeSessions24h))}
-      ${card("Файлов", String(m.mediaObjectCount), `Размер: ${formatBytesLarge(m.storageBytes)}`)}
-      ${card("Хранилище", formatBytesLarge(m.storageBytes), storageSub)}
-      ${card("Размер БД", formatBytesLarge(m.databaseSizeBytes))}
-      ${card("Медиатека музыки", m.musicLibraryBytes == null ? "—" : formatBytesLarge(m.musicLibraryBytes))}
+      ${card(t("admin.users"), String(m.userCount), t("admin.bannedCount", { count: m.bannedUserCount }))}
+      ${card(t("admin.workspaces"), String(m.workspaceCount))}
+      ${card(t("hk.cat.channels"), String(m.channelCount))}
+      ${card(t("hk.cat.messages"), String(m.messageCount))}
+      ${card(t("admin.activeSessions24h"), String(m.activeSessions24h))}
+      ${card(t("admin.files"), String(m.mediaObjectCount), t("admin.size", { size: formatBytesLarge(m.storageBytes) }))}
+      ${card(t("admin.storage"), formatBytesLarge(m.storageBytes), storageSub)}
+      ${card(t("admin.databaseSize"), formatBytesLarge(m.databaseSizeBytes))}
+      ${card(t("admin.musicLibrary"), m.musicLibraryBytes == null ? "—" : formatBytesLarge(m.musicLibraryBytes))}
     </div>
     <div class="admin-actions">
-      <button id="admin-metrics-refresh" class="ghost">Обновить</button>
+      <button id="admin-metrics-refresh" class="ghost">${t("admin.refresh")}</button>
       <button id="admin-retention-run" class="ghost" ${a.retentionRunning ? "disabled" : ""}>
-        ${a.retentionRunning ? "Чищу…" : "Запустить очистку"}
+        ${a.retentionRunning ? t("admin.cleaningUp") : t("admin.runCleanup")}
       </button>
       <button id="admin-ice-check" class="ghost" ${a.iceCheckRunning ? "disabled" : ""}>
-        ${a.iceCheckRunning ? "Проверяю…" : "Проверить STUN/TURN"}
+        ${a.iceCheckRunning ? t("admin.checking") : t("admin.checkStunTurn")}
       </button>
     </div>
-    ${
-      a.retentionLast
+    ${a.retentionLast
         ? `
       <div class="admin-meta admin-retention-result">
-        Удалено: ${a.retentionLast.messagesDeleted} сообщ., ${a.retentionLast.mediaDeleted} файлов
-        (${formatBytesLarge(a.retentionLast.bytesFreed)})
+        ${t("admin.deletedMessagesAndFiles", { messages: a.retentionLast.messagesDeleted, files: a.retentionLast.mediaDeleted, size: formatBytesLarge(a.retentionLast.bytesFreed) })}
       </div>
     `
-        : ""
-    }
+        : ""}
     ${renderIceCheckResult(a.iceCheckResult)}
   `;
 }
@@ -621,27 +614,27 @@ export function renderIceCheckResult(r: IceCheckResult | null): string {
   const turnRow = !r.turnConfigured
     ? row(
         false,
-        "TURN не сконфигурирован",
-        "в /ice-servers нет turn:-URL — звонки между NAT не соединятся",
+        t("admin.turnIsNotConfigured"),
+        t("admin.missingTurnUrlHint"),
       )
     : r.relayOk
       ? row(
           true,
-          "TURN-релей работает",
+          t("admin.turnRelayIsWorking"),
           r.relayAddress ? `relay ${r.relayAddress}` : undefined,
         )
       : row(
           false,
-          "TURN не отвечает",
-          "аллокация не прошла — проверь coturn, проброс портов (3478 + UDP relay-диапазон) и credentials",
+          t("admin.turnIsNotResponding"),
+          t("admin.relayFailureHint"),
         );
   return `
     <div class="ice-check-panel">
-      ${row(r.stunOk, r.stunOk ? "STUN работает (внешний адрес получен)" : "STUN не отвечает")}
+      ${row(r.stunOk, r.stunOk ? t("admin.stunIsWorkingExternalAddressReceived") : t("admin.stunIsNotResponding"))}
       ${turnRow}
       ${r.error ? row(false, r.error) : ""}
       <div class="ice-check-meta">
-        Серверы: ${escapeHtml(r.serverUrls.join(", ") || "—")} · ${(r.elapsedMs / 1000).toFixed(1)}с
+        ${t("admin.iceServersResult", { urls: escapeHtml(r.serverUrls.join(", ") || "—"), seconds: (r.elapsedMs / 1000).toFixed(1) })}
       </div>
     </div>
   `;
@@ -650,7 +643,7 @@ export function renderIceCheckResult(r: IceCheckResult | null): string {
 export function formatDate(iso: string): string {
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
-  return d.toLocaleDateString();
+  return d.toLocaleDateString(intlLocale());
 }
 
 export function formatBytesLarge(n: number): string {
@@ -859,9 +852,9 @@ export function attachAdminHandlers(): void {
         "click",
         async () => {
           const ok = await confirmDialog({
-            title: "Очистка по retention",
-            body: "Старые сообщения и orphan-файлы будут удалены безвозвратно. Запустить сейчас?",
-            confirmLabel: "Запустить",
+            title: t("admin.retentionCleanup"),
+            body: t("admin.cleanupConfirm"),
+            confirmLabel: t("admin.run"),
             danger: true,
           });
           if (!ok) return;
@@ -924,9 +917,9 @@ export async function runAdminUserAction(
   try {
     if (action === "ban") {
       const reasonRaw = await promptDialog({
-        title: "Бан пользователя",
-        label: "Причина (необязательно)",
-        placeholder: "будет показана в audit-логе",
+        title: t("admin.banUser"),
+        label: t("admin.reasonOptional"),
+        placeholder: t("admin.shownInTheAuditLog"),
         multiline: true,
       });
       if (reasonRaw === null) return;
@@ -942,9 +935,9 @@ export async function runAdminUserAction(
       );
     } else if (action === "delete") {
       const ok = await confirmDialog({
-        title: "Удалить пользователя",
-        body: "Аккаунт, его сообщения и медиа исчезнут. Восстановить нельзя.",
-        confirmLabel: "Удалить",
+        title: t("admin.deleteUser"),
+        body: t("admin.deleteUserConfirm"),
+        confirmLabel: t("common.delete"),
         danger: true,
       });
       if (!ok) return;

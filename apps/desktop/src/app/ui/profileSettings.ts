@@ -111,6 +111,8 @@ export function renderSettingsProfileTab(): string {
     return `<section class="appearance-catalog"><button type="button" class="ghost" data-catalog-back>‹ ${t("ps.title")}</button>
       ${activeCatalog === "message-card" ? renderMessageCardSettings(me, draft) : profileChoices(activeCatalog, draft)}</section>`;
   }
+  const mediaStatus = uiContext.state.profileEdit.mediaStatus;
+  const mediaMessage = mediaStatus && ("key" in mediaStatus ? t(mediaStatus.key) : mediaStatus.error);
   return `
     <div class="profile-editor">
       <aside class="profile-editor-preview" aria-labelledby="profile-preview-title">
@@ -123,7 +125,7 @@ export function renderSettingsProfileTab(): string {
         <section class="profile-editor-section">
           <h3>${t("pf.section.public")}</h3>
           ${renderProfileMediaActions(me)}
-          <div class="settings-hint" role="status">${escapeHtml(uiContext.state.profileEdit.mediaStatus ?? "")}</div>
+          <div class="settings-hint" role="status">${escapeHtml(mediaMessage ?? "")}</div>
           <div class="profile-card-fields">
       ${renderProfileField({
         label: t("pf.displayname"),
@@ -734,8 +736,8 @@ export function attachSettingsHandlers(): void {
         "click",
         async () => {
           const ok = await confirmDialog({
-            title: "Выйти из аккаунта?",
-            confirmLabel: "Выйти",
+            title: t("privacy.logOutConfirm"),
+            confirmLabel: t("privacy.logOut"),
             danger: true,
           });
           if (!ok) return;

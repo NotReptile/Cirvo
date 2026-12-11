@@ -72,7 +72,7 @@ func TestVoiceChannelTransitions(t *testing.T) {
 	for _, id := range []uuid.UUID{source, destination, private, archived} {
 		exec(`insert into channels(id, workspace_id, kind, name) values($1, $2, 'voice', 'Voice QA')`, id, ws)
 	}
-	exec(`update channels set is_private = true where id = $1`, private)
+	exec(`update channels set is_private = true, voice_join_sound = 'bell', voice_leave_sound = 'off' where id = $1`, private)
 	exec(`insert into channel_members(channel_id, user_id) values($1, $2)`, private, mover)
 	exec(`update channels set archived_at = now() where id = $1`, archived)
 	for session, user := range map[uuid.UUID]uuid.UUID{
@@ -167,6 +167,9 @@ func TestVoiceChannelTransitions(t *testing.T) {
 	if err := json.Unmarshal(status.Body.Bytes(), &current); err != nil || current.Item == nil ||
 		current.Item.ChannelID != private.String() || current.Item.Self.MembershipID != moved.String() || current.Item.LeaseOwner != client.String() {
 		t.Fatalf("current voice session didn't reconcile the move: %s, %v", status.Body, err)
+	}
+	if current.Item.VoiceJoinSound == nil || *current.Item.VoiceJoinSound != "bell" || current.Item.VoiceLeaveSound == nil || *current.Item.VoiceLeaveSound != "off" {
+		t.Fatal("moved member did not receive the destination channel sounds")
 	}
 	// Legacy SFU ghost and a legacy mesh participant can have a fresh auth session.
 	requireStatus(request(m.handleJoin, owner, ownerSession, source, nil), http.StatusOK)

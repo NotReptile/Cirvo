@@ -22,7 +22,7 @@ export function renderSettingsModal(): string {
 
   const sidebar = `
     <aside class="settings-sidebar">
-      <button class="settings-user" data-settings-tab="profile" data-tooltip="Открыть профиль">
+      <button class="settings-user" data-settings-tab="profile" data-tooltip="${t("profile.openTooltip")}">
         ${renderAccountIdentity(me.id, "settings")}
       </button>
       <div class="settings-search-wrap">
@@ -45,7 +45,7 @@ export function renderSettingsModal(): string {
     <section class="settings-content">
       <header class="settings-content-header">
         <h2>${escapeHtml(activeDef.label)}</h2>
-        <button class="ghost settings-close" data-modal-close aria-label="Закрыть">${icon("x", { size: 20 })}</button>
+        <button class="ghost settings-close" data-modal-close aria-label="${t("common.close")}">${icon("x", { size: 20 })}</button>
       </header>
       <div class="settings-content-body">
         <div class="settings-content-inner" data-settings-page="${activeTab}">

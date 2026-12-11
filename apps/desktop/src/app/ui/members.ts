@@ -1,3 +1,4 @@
+import { roleDisplayName } from "../roleName";
 import { bindEvent } from "../dom";
 import { describeError } from "../errors";
 import { t } from "../i18n";
@@ -52,10 +53,13 @@ export function renderMemberRow(
   const isOwner = m.userId === ownerId;
   const isSelf = m.userId === uiContext.state.me?.id;
   const isBot = Boolean(m.bot);
-  const roleName = isBot
-    ? uiContext.state.wsRoles.find((role) => role.code === m.role)?.name ?? "Ассистент"
-    : m.role;
   const roleOptions = ["admin", "moderator", "member"];
+  const displayRole = (code: string) => {
+    const role = uiContext.state.wsRoles.find((item) => item.code === code);
+    if (role) return roleDisplayName(role);
+    if (roleOptions.includes(code) || code === "owner") return t("profile.role." + code);
+    return code === "bot.assistant" ? t("profile.role.assistant") : code;
+  };
   const showRoleSelect = canManageRole && !isOwner && !isSelf && !isBot;
   const showKick = canKick && !isOwner && !isSelf && !isBot;
   const showCall = !isSelf && !isBot && uiContext.state.callSnapshot === null;
@@ -72,17 +76,17 @@ export function renderMemberRow(
                 ${roleOptions
                   .map(
                     (r) =>
-                      `<option value="${r}"${r === m.role ? " selected" : ""}>${escapeHtml(r)}</option>`,
+                      `<option value="${r}"${r === m.role ? " selected" : ""}>${escapeHtml(displayRole(r))}</option>`,
                   )
                   .join("")}
               </select>`
-            : `<span class="role-badge role-${escapeHtml(m.role)}">${escapeHtml(roleName)}</span>`
+            : `<span class="role-badge role-${escapeHtml(m.role)}">${escapeHtml(displayRole(m.role))}</span>`
         }
       </td>
       <td>
-        ${!isSelf && !isBot ? `<button class="ghost member-dm" data-user-id="${m.userId}" data-tooltip="Личное сообщение">${icon("reply")}</button>` : ""}
-        ${showCall ? `<button class="ghost member-call" data-user-id="${m.userId}" data-tooltip="Позвонить">${icon("phone")}</button>` : ""}
-        ${showKick ? `<button class="ghost member-kick" data-user-id="${m.userId}" data-tooltip="Удалить">${icon("trash")}</button>` : ""}
+        ${!isSelf && !isBot ? `<button class="ghost member-dm" data-user-id="${m.userId}" data-tooltip="${t("chat.ui.directMessage")}">${icon("reply")}</button>` : ""}
+        ${showCall ? `<button class="ghost member-call" data-user-id="${m.userId}" data-tooltip="${t("menu.call")}">${icon("phone")}</button>` : ""}
+        ${showKick ? `<button class="ghost member-kick" data-user-id="${m.userId}" data-tooltip="${t("common.delete")}">${icon("trash")}</button>` : ""}
       </td>
     </tr>
   `;

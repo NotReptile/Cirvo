@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { confirmDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
@@ -104,7 +105,7 @@ export function attachFriendsRegion(): void {
         ev.preventDefault();
         const raw = dmFindInput.value.trim().toLowerCase().replace(/^@/, "");
         if (!raw) {
-          uiContext.state.dmFindError = "Введи username";
+          uiContext.state.dmFindError = t("chat.ui.enterUsername");
           render();
           return;
         }
@@ -174,9 +175,9 @@ export function attachFriendsRegion(): void {
       ev.stopPropagation();
       const userId = btn.dataset.friendRemoveConfirm!;
       const ok = await confirmDialog({
-        title: "Удалить из друзей",
-        body: `Убрать ${describePeer(userId)} из друзей?`,
-        confirmLabel: "Удалить",
+        title: t("friends.remove"),
+        body: t("chat.ui.removeFriendBody", { name: describePeer(userId) }),
+        confirmLabel: t("common.delete"),
         danger: true,
       });
       if (ok) void friendAction(userId, "remove");
@@ -238,7 +239,7 @@ export function attachFriendsRegion(): void {
           await uiContext.httpClient.post("/api/v1/friends/requests", {
             userId: btn.dataset.friendAdd,
           });
-          setTransientStatus("Заявка в друзья отправлена");
+          setTransientStatus(t("chat.ui.requestSent"));
           await loadFriends();
         } catch (err) {
           uiContext.state.status = describeError(err);
@@ -256,9 +257,9 @@ export function attachFriendsRegion(): void {
       ev.stopPropagation();
       const userId = btn.dataset.friendBlock!;
       const ok = await confirmDialog({
-        title: "Заблокировать пользователя",
-        body: `${describePeer(userId)} не сможет писать вам в ЛС и звонить, а его сообщения в общих каналах будут свёрнуты. Он об этом не узнает.`,
-        confirmLabel: "Заблокировать",
+        title: t("chat.ui.blockUser"),
+        body: t("chat.ui.blockUserBody", { name: describePeer(userId) }),
+        confirmLabel: t("chat.ui.block"),
         danger: true,
       });
       if (ok) void friendAction(userId, "block");
@@ -283,7 +284,7 @@ export function attachFriendsRegion(): void {
       field.defaultValue = note;
       field.value = note;
     }
-    const hint = note || "Добавить заметку · видна только вам";
+    const hint = note || t("chat.ui.noteHint");
     trigger?.setAttribute("data-tooltip", hint);
     trigger?.setAttribute("aria-description", hint);
     if (remove) remove.hidden = !note;
@@ -302,7 +303,7 @@ export function attachFriendsRegion(): void {
       updateNote(note ?? "");
     }).catch(() => {
       const currentStatus = matchingEditor()?.querySelector<HTMLElement>("[role=status]");
-      if (currentStatus) currentStatus.textContent = "Не удалось загрузить заметку";
+      if (currentStatus) currentStatus.textContent = t("chat.ui.noteFailed");
     }).finally(() => pendingNotes.delete(pendingKey));
   }
   const form = editor.querySelector("form")!;

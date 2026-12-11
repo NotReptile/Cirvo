@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Cirvo</title>
+    <style>
+      html, body { height: 100%; margin: 0; background: #101117; color: #fff; overflow: hidden; }
+      body { font: 13px/1.35 "Segoe UI", system-ui, sans-serif; user-select: none; }
+      video { display: block; width: 100%; height: 100%; object-fit: contain; }
+      header {
+        position: absolute;
+        inset: 0 0 auto;
+        display: flex;
+        align-items: flex-start;
+        gap: 6px;
+        padding: 8px 8px 18px 12px;
+        background: linear-gradient(#101117e6, transparent);
+        opacity: 0;
+      }
+      body:hover header, header:has(:focus-visible) { opacity: 1; }
+      [data-pip-caption] {
+        flex: 1;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        min-height: 28px;
+        cursor: grab;
+        touch-action: none;
+      }
+      [data-pip-caption] > * { pointer-events: none; }
+      [data-pip-caption] strong { flex: none; font-weight: 600; }
+      [data-pip-title] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e4e6ed; }
+      button {
+        display: grid;
+        place-items: center;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: 0;
+        border-radius: 6px;
+        background: #10111780;
+        color: inherit;
+        cursor: pointer;
+      }
+      button:hover, button:focus-visible { background: #ffffff30; }
+      button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+      [data-pip-live] {
+        position: absolute;
+        bottom: 10px;
+        left: 12px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 2px 6px;
+        border-radius: 4px;
+        background: #101117c0;
+        pointer-events: none;
+        opacity: 0;
+      }
+      [data-pip-live]::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #fb7185; }
+      body:hover [data-pip-live], body:focus-within [data-pip-live] { opacity: 1; }
+    </style>
+  </head>
+  <body>
+    <video autoplay muted playsinline disablepictureinpicture></video>
+    <header>
+      <div data-pip-caption>
+        <strong>Cirvo</strong>
+        <span aria-hidden="true">·</span>
+        <span data-pip-title></span>
+      </div>
+      <button type="button" data-pip-close aria-label="Закрыть">
+        <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <path d="M6 6l12 12M18 6L6 18"/>
+        </svg>
+      </button>
+    </header>
+    <span data-pip-live></span>
+  </body>
+</html>

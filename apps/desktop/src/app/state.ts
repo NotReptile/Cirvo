@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import type { CallManager } from "../call/callManager";
 import type {
 ScreenShareQuality,
@@ -47,35 +48,6 @@ let _lastTimedStatus = "";
 // Draft per-channel в localStorage. Незавершённый текст переживает
 // переключение каналов и refresh. Чистится при успешной отправке.
 const DRAFT_KEY_PREFIX = "cirvo:draft:";
-
-const ACTION_LABELS_RU: Record<string, string> = {
-  "message.write": "Писать сообщения",
-  "message.react": "Ставить реакции",
-  "message.attach": "Прикреплять файлы",
-  "message.mention": "Упоминать @username",
-  "message.mention_everyone": "Упоминать @everyone и @here",
-  "channel.create": "Создавать каналы",
-  "channel.update": "Изменять канал",
-  "channel.delete": "Удалять каналы",
-  "channel.manage_members": "Управлять участниками канала",
-  "message.moderate": "Модерировать чужие сообщения",
-  "invite.manage": "Управлять инвайтами",
-  "audit.read": "Читать журнал событий",
-  "member.manage_role": "Менять роли участников",
-  "member.kick": "Кикать участников",
-  "voice.move_members": "Перемещать участников между голосовыми каналами",
-  "voice.mute_members": "Отключать микрофон участников на сервере",
-  "voice.deafen_members": "Отключать звук участников на сервере",
-  "voice.disconnect_members": "Отключать участников от голосовых каналов",
-  "workspace.update": "Менять название, значок и приветствие",
-  "role.manage": "Редактировать права и настройки ролей",
-};
-
-const ROLE_LABELS_RU: Record<string, string> = {
-  admin: "Админ",
-  moderator: "Модератор",
-  member: "Участник",
-};
 
 export const SCREEN_SHARE_PRESETS: Record<
   ScreenShareQualityKey,
@@ -362,17 +334,6 @@ let _pttHeld = false;
 
 let _pttReleaseTimer: ReturnType<typeof setTimeout> | null = null;
 
-// Wave 2: клиентские slash-команды (Discord-набор). Неизвестная /команда
-// уходит обычным текстом — как в Discord. /nick — действие без отправки.
-const SLASH_COMMANDS: { name: string; args: string; desc: string }[] = [
-  { name: "shrug", args: "[текст]", desc: "¯\\_(ツ)_/¯ в конец сообщения" },
-  { name: "tableflip", args: "[текст]", desc: "(╯°□°)╯︵ ┻━┻" },
-  { name: "unflip", args: "[текст]", desc: "┬─┬ ノ( ゜-゜ノ)" },
-  { name: "me", args: "текст", desc: "Курсивное сообщение-действие" },
-  { name: "spoiler", args: "текст", desc: "Спрятать текст под спойлер" },
-  { name: "nick", args: "имя", desc: "Сменить отображаемое имя" },
-];
-
 // Wave 2: typing-индикатор «X печатает…». Полностью transient: отправка с
 // клиентским throttle 3с (сервер дополнительно троттлит 2с), приём — TTL 8с
 // в module-map. Строка под композером обновляется прямым DOM-mutate, без
@@ -423,24 +384,6 @@ const ROLE_COLORS_FALLBACK: Record<string, string> = {
 // Кеш сбрасывается при смене wsRoles/воркспейса (userColorCache = null).
 let userColorCache: Map<string, string | undefined> | null = null;
 
-// Wave 7 (I.15–I.16): CSS-пресеты рамок аватара и эффектов баннера.
-// Без файлов-ассетов — всё рисуют keyframes в styles.css. Неизвестный id
-// (например, из будущей версии) молча игнорируется.
-const AVATAR_DECORATIONS: Array<{ id: string; label: string }> = [
-  { id: "gold", label: "Золотое кольцо" },
-  { id: "neon", label: "Неоновое свечение" },
-  { id: "rainbow", label: "Радуга" },
-  { id: "frost", label: "Иней" },
-  { id: "ember", label: "Уголёк" },
-];
-
-const PROFILE_EFFECTS: Array<{ id: string; label: string }> = [
-  { id: "sparkles", label: "Искры" },
-  { id: "pulse", label: "Пульс" },
-  { id: "rain", label: "Дождь" },
-  { id: "aurora", label: "Северное сияние" },
-];
-
 // Wave 0: avatarMediaId собеседника для call-bar/call-card. members и dms —
 // синхронные источники; если юзера нет ни там, ни там (например, звонок
 // пришёл, пока state.members ещё не загружен) — лениво тянем /users/{id},
@@ -455,42 +398,43 @@ const userNoteCache = new Map<string, string>();
 // глаголы + иконку категории. Если код не известен (новый action, забыли
 // добавить) — fallback к сырому коду в describeAuditEntry, чтобы не
 // потерять видимость новой активности в логе.
-const AUDIT_ACTION_INFO: Record<string, { ru: string; icon: string }> = {
-  "workspace.created": { ru: "создал воркспейс", icon: "🏠" },
-  "workspace.updated": { ru: "изменил воркспейс", icon: "✎" },
-  "workspace.member.added": { ru: "добавил участника", icon: "👥" },
-  "workspace.deleted": { ru: "удалил пространство", icon: "🗑" },
-  "role.created": { ru: "создал роль", icon: "＋" },
-  "role.updated": { ru: "изменил роль", icon: "✎" },
-  "role.deleted": { ru: "удалил роль", icon: "🗑" },
-  "role.assigned": { ru: "выдал роль участнику", icon: "＋" },
-  "role.unassigned": { ru: "снял роль у участника", icon: "−" },
-  "voice.disconnect_members": { ru: "отключил участника от голосового канала", icon: "☎" },
-  "voice.move_members": { ru: "переместил участника в голосовой канал", icon: "⇄" },
-  "voice.mute_members": { ru: "изменил состояние микрофона участника", icon: "🎙" },
-  "voice.deafen_members": { ru: "изменил состояние звука участника", icon: "🔊" },
-  "category.created": { ru: "создал категорию", icon: "📁" },
-  "category.updated": { ru: "изменил категорию", icon: "✎" },
-  "category.deleted": { ru: "удалил категорию", icon: "🗑" },
-  "message.pinned": { ru: "закрепил сообщение", icon: "📌" },
-  "message.unpinned": { ru: "открепил сообщение", icon: "📌" },
-  "user.created": { ru: "создал учётную запись", icon: "👤" },
-  "channel.created": { ru: "создал канал", icon: "📁" },
-  "channel.updated": { ru: "изменил канал", icon: "✎" },
-  "channel.deleted": { ru: "удалил канал", icon: "🗑" },
-  "channel.member.added": { ru: "добавил в канал", icon: "➕" },
-  "channel.member.removed": { ru: "убрал из канала", icon: "➖" },
-  "channel.permissions.updated": { ru: "обновил права канала", icon: "🔒" },
-  "message.deleted": { ru: "удалил сообщение", icon: "🗑" },
-  "invite.created": { ru: "создал инвайт", icon: "🔗" },
-  "invite.revoked": { ru: "отозвал инвайт", icon: "✖" },
-  "invite.used": { ru: "использовал инвайт", icon: "✓" },
-  "profile.updated": { ru: "обновил профиль", icon: "✎" },
-  "user.banned": { ru: "забанил пользователя", icon: "🚫" },
-  "user.unbanned": { ru: "разбанил пользователя", icon: "🔓" },
-  "user.deleted": { ru: "удалил пользователя", icon: "🗑" },
-  "server.settings.updated": { ru: "изменил настройки сервера", icon: "⚙" },
-  "server.retention.sweep": { ru: "запустил очистку", icon: "🧹" },
+const AUDIT_ACTION_INFO: Record<string, { labelKey: string; icon: string }> = {
+  "workspace.created": { labelKey: "audit.event.workspace.created", icon: "🏠" },
+  "workspace.updated": { labelKey: "audit.event.workspace.updated", icon: "✎" },
+  "workspace.member.added": { labelKey: "audit.event.workspace.member.added", icon: "👥" },
+  "workspace.deleted": { labelKey: "audit.event.workspace.deleted", icon: "🗑" },
+  "role.created": { labelKey: "audit.event.role.created", icon: "＋" },
+  "role.updated": { labelKey: "audit.event.role.updated", icon: "✎" },
+  "role.deleted": { labelKey: "audit.event.role.deleted", icon: "🗑" },
+  "role.assigned": { labelKey: "audit.event.role.assigned", icon: "＋" },
+  "role.unassigned": { labelKey: "audit.event.role.unassigned", icon: "−" },
+  "voice.disconnect_members": { labelKey: "audit.event.voice.disconnect_members", icon: "☎" },
+  "voice.moderation_updated": { labelKey: "audit.event.voice.moderation_updated", icon: "🎙" },
+  "voice.move_members": { labelKey: "audit.event.voice.move_members", icon: "⇄" },
+  "voice.mute_members": { labelKey: "audit.event.voice.mute_members", icon: "🎙" },
+  "voice.deafen_members": { labelKey: "audit.event.voice.deafen_members", icon: "🔊" },
+  "category.created": { labelKey: "audit.event.category.created", icon: "📁" },
+  "category.updated": { labelKey: "audit.event.category.updated", icon: "✎" },
+  "category.deleted": { labelKey: "audit.event.category.deleted", icon: "🗑" },
+  "message.pinned": { labelKey: "audit.event.message.pinned", icon: "📌" },
+  "message.unpinned": { labelKey: "audit.event.message.unpinned", icon: "📌" },
+  "user.created": { labelKey: "audit.event.user.created", icon: "👤" },
+  "channel.created": { labelKey: "audit.event.channel.created", icon: "📁" },
+  "channel.updated": { labelKey: "audit.event.channel.updated", icon: "✎" },
+  "channel.deleted": { labelKey: "audit.event.channel.deleted", icon: "🗑" },
+  "channel.member.added": { labelKey: "audit.event.channel.member.added", icon: "➕" },
+  "channel.member.removed": { labelKey: "audit.event.channel.member.removed", icon: "➖" },
+  "channel.permissions.updated": { labelKey: "audit.event.channel.permissions.updated", icon: "🔒" },
+  "message.deleted": { labelKey: "audit.event.message.deleted", icon: "🗑" },
+  "invite.created": { labelKey: "audit.event.invite.created", icon: "🔗" },
+  "invite.revoked": { labelKey: "audit.event.invite.revoked", icon: "✖" },
+  "invite.used": { labelKey: "audit.event.invite.used", icon: "✓" },
+  "profile.updated": { labelKey: "audit.event.profile.updated", icon: "✎" },
+  "user.banned": { labelKey: "audit.event.user.banned", icon: "🚫" },
+  "user.unbanned": { labelKey: "audit.event.user.unbanned", icon: "🔓" },
+  "user.deleted": { labelKey: "audit.event.user.deleted", icon: "🗑" },
+  "server.settings.updated": { labelKey: "audit.event.server.settings.updated", icon: "⚙" },
+  "server.retention.sweep": { labelKey: "audit.event.server.retention.sweep", icon: "🧹" },
 };
 
 // Wave 8: блок «Архив» — отдельная секция в самом низу. По умолчанию
@@ -500,10 +444,10 @@ const ARCHIVE_COLLAPSED_KEY = "cirvo:archive-collapsed";
 
 const SPEAKING_THRESHOLD = 12;
 
-const WS_TABS: { id: WorkspaceSettingsTab; label: string }[] = [
-  { id: "overview", label: "Обзор" },
-  { id: "roles", label: "Роли" },
-  { id: "delete", label: "Удалить" },
+const WS_TABS: { id: WorkspaceSettingsTab; labelKey: string }[] = [
+  { id: "overview", labelKey: "panel.overview" },
+  { id: "roles", labelKey: "modal.roles" },
+  { id: "delete", labelKey: "common.delete" },
 ];
 
 // Полный список action-кодов для cherry-pick checkboxes. Должен совпадать
@@ -514,7 +458,7 @@ const ALL_PERMISSION_ACTIONS = [
   "channel.update",
   "channel.delete",
   "channel.manage_members",
-  "message.moderate",
+  "message.moderate", "message.bypass_slow_mode",
   "invite.manage",
   "audit.read",
   "member.manage_role",
@@ -646,29 +590,29 @@ let _adminCreate: AdminCreateState = newAdminCreate();
 // Tab «Удалить канал» — typed-confirm на имя.
 const CHANNEL_SETTINGS_TABS: {
   id: ChannelSettingsTab;
-  label: string;
+  labelKey: string;
   danger?: boolean;
 }[] = [
-  { id: "overview", label: "Обзор" },
-  { id: "permissions", label: "Права доступа" },
-  { id: "invites", label: "Приглашения" },
-  { id: "delete", label: "Удалить канал", danger: true },
+  { id: "overview", labelKey: "panel.overview" },
+  { id: "permissions", labelKey: "panel.permissions" },
+  { id: "invites", labelKey: "modal.invites" },
+  { id: "delete", labelKey: "menu.delete_channel", danger: true },
 ];
 
 // Discord-парные значения slow-mode из спеки.
-const SLOW_MODE_OPTIONS: { value: number; label: string }[] = [
-  { value: 0, label: "Выключено" },
-  { value: 5, label: "5 секунд" },
-  { value: 10, label: "10 секунд" },
-  { value: 15, label: "15 секунд" },
-  { value: 30, label: "30 секунд" },
-  { value: 60, label: "1 минута" },
-  { value: 120, label: "2 минуты" },
-  { value: 300, label: "5 минут" },
-  { value: 600, label: "10 минут" },
-  { value: 900, label: "15 минут" },
-  { value: 1800, label: "30 минут" },
-  { value: 3600, label: "1 час" },
+const SLOW_MODE_OPTIONS: { value: number; labelKey: string }[] = [
+  { value: 0, labelKey: "vs.dn.off" },
+  { value: 5, labelKey: "panel.5Seconds" },
+  { value: 10, labelKey: "panel.10Seconds" },
+  { value: 15, labelKey: "panel.15Seconds" },
+  { value: 30, labelKey: "panel.30Seconds" },
+  { value: 60, labelKey: "panel.1Minute" },
+  { value: 120, labelKey: "panel.2Minutes" },
+  { value: 300, labelKey: "panel.5Minutes" },
+  { value: 600, labelKey: "panel.10Minutes" },
+  { value: 900, labelKey: "panel.15Minutes" },
+  { value: 1800, labelKey: "panel.30Minutes" },
+  { value: 3600, labelKey: "panel.1Hour" },
 ];
 // Shared mutable values stay behind accessors; feature modules do not export live let bindings.
 export const uiContext = {
@@ -693,12 +637,12 @@ export const uiContext = {
   get DRAFT_KEY_PREFIX() {
     return DRAFT_KEY_PREFIX;
   },
-  get ACTION_LABELS_RU() {
-    return ACTION_LABELS_RU;
+  actionLabel(action: string) {
+    const key = "permission." + action;
+    const label = t(key);
+    return label === key ? action : label;
   },
-  get ROLE_LABELS_RU() {
-    return ROLE_LABELS_RU;
-  },
+
   get SCREEN_SHARE_PRESETS() {
     return SCREEN_SHARE_PRESETS;
   },
@@ -838,7 +782,14 @@ export const uiContext = {
     _pttReleaseTimer = value;
   },
   get SLASH_COMMANDS() {
-    return SLASH_COMMANDS;
+    return [
+      { name: "shrug", args: t("slash.optionalText"), desc: t("slash.shrug") },
+      { name: "tableflip", args: t("slash.optionalText"), desc: "(╯°□°)╯︵ ┻━┻" },
+      { name: "unflip", args: t("slash.optionalText"), desc: "┬─┬ ノ( ゜-゜ノ)" },
+      { name: "me", args: t("slash.text"), desc: t("slash.me") },
+      { name: "spoiler", args: t("slash.text"), desc: t("slash.spoiler") },
+      { name: "nick", args: t("slash.name"), desc: t("slash.nick") },
+    ];
   },
   get TYPING_SEND_INTERVAL_MS() {
     return TYPING_SEND_INTERVAL_MS;
@@ -880,10 +831,21 @@ export const uiContext = {
     userColorCache = value;
   },
   get AVATAR_DECORATIONS() {
-    return AVATAR_DECORATIONS;
+    return [
+      { id: "gold", label: t("deco.gold") },
+      { id: "neon", label: t("deco.neon") },
+      { id: "rainbow", label: t("deco.rainbow") },
+      { id: "frost", label: t("deco.frost") },
+      { id: "ember", label: t("deco.ember") },
+    ];
   },
   get PROFILE_EFFECTS() {
-    return PROFILE_EFFECTS;
+    return [
+      { id: "sparkles", label: t("fx.sparkles") },
+      { id: "pulse", label: t("fx.pulse") },
+      { id: "rain", label: t("fx.rain") },
+      { id: "aurora", label: t("fx.aurora") },
+    ];
   },
   get peerProfileCache() {
     return peerProfileCache;

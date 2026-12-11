@@ -1,10 +1,12 @@
+import { roomTransitionSounds } from "../../call/voiceChannelSounds";
+import { t } from "../i18n";
 import type { CallManager } from "../../call/callManager";
 import type { VoiceChannelManager } from "../../call/voiceChannelManager";
 import type { ApiError, HttpClient } from "../../network/httpClient";
 import { isSessionRejected, isTransientError } from "../../network/httpClient";
 import type { RealtimeClient } from "../../realtime/realtimeClient";
 import { applyAppearance, watchSystemTheme } from "../appearance";
-import { enableCallAudio } from "../notificationSettings";
+import { enableCallAudio, playVoiceSound } from "../notificationSettings";
 import { describeError } from "../errors";
 import { isConversationActive, resetPresence } from "../presence";
 import { installQaHarness } from "../qaHarness";
@@ -166,7 +168,7 @@ export function renderApp(
     attachVoiceVideoStreams();
   });
   voiceManager.subscribe((snap) => {
-    if ((snap.state === "joining" || snap.state === "active") && uiContext.state.status === VOICE_CONNECTION_FAILED) {
+    if ((snap.state === "joining" || snap.state === "active") && uiContext.state.status === t(VOICE_CONNECTION_FAILED)) {
       setTransientStatus("");
     }
     const previous = uiContext.state.voiceSnapshot;
@@ -175,6 +177,7 @@ export function renderApp(
     const changed =
       JSON.stringify(previous) !== JSON.stringify(next);
     uiContext.state.voiceSnapshot = next;
+    for (const cue of roomTransitionSounds(previous, next)) playVoiceSound(cue);
     if (wasActive !== isConversationActive(next?.state, uiContext.state.callSnapshot?.state)) notePresenceActivity();
     if (!previous?.channelId && next?.channelId) applyPttModeToActiveSessions();
     if (next?.channelId && previous?.channelId && next.channelId !== previous.channelId &&
@@ -237,7 +240,7 @@ export function renderApp(
 
 export async function bootstrapSession(): Promise<void> {
   try {
-    uiContext.state.status = "Загрузка профиля…";
+    uiContext.state.status = t("profile.loading");
     render();
     const appearanceStarted = profileAppearanceRevision();
     const me = await uiContext.httpClient.get<Me>("/api/v1/users/me");
@@ -278,7 +281,7 @@ export async function bootstrapSession(): Promise<void> {
         const status = (err as ApiError | null)?.status ?? 0;
         uiContext.state.bootError =
           status >= 500
-            ? `Сервер вернул ошибку ${status}. Возможно, он перезапускается.`
+            ? t("network.serverRestart", { status })
             : describeError(err);
       } else {
         // Профиль есть, а один из запросов загрузки вернул ошибку (не сбой

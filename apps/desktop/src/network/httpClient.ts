@@ -1,3 +1,4 @@
+import { t } from "../app/i18n";
 import { DEFAULT_FETCH_TIMEOUT_MS, FetchTimeoutError, fetchWithTimeout } from "./fetchWithTimeout";
 import { browserTokenStore, type TokenStore } from "./tokenStore";
 
@@ -76,9 +77,9 @@ async function sendRequest(url: string, init: RequestInit, timeoutMs: number): P
     return await fetchWithTimeout(url, { ...init, redirect: "error" }, timeoutMs);
   } catch (err) {
     if (err instanceof FetchTimeoutError) {
-      throw transportError("timeout", `Сервер не отвечает (таймаут ${Math.round(timeoutMs / 1000)} с)`);
+      throw transportError("timeout", t("network.serverTimeout", { seconds: Math.round(timeoutMs / 1000) }));
     }
-    throw transportError("network", "Нет связи с сервером");
+    throw transportError("network", t("network.offline"));
   }
 }
 
@@ -164,7 +165,7 @@ export class HttpClient {
     // Пути вложений приходят от сервера. Авторизованные запросы используют
     // только корневой путь выбранного API, включая режим локального Vite proxy.
     if (!path.startsWith("/") || path.startsWith("//") || /[\\\u0000-\u001f]/.test(path)) {
-      throw new Error("Сервер вернул недопустимый путь API");
+      throw new Error(t("network.invalidPath"));
     }
     return `${this.baseUrl}${path}`;
   }
@@ -306,7 +307,7 @@ export class HttpClient {
         next = (await response.json()) as AuthTokens;
       } catch {
         // Ответ оборвался или пришёл не JSON: токены остаются, это временный сбой.
-        throw transportError("network", "Ответ сервера не распознан");
+        throw transportError("network", t("network.invalidResponse"));
       }
       this.setTokens({
         accessToken: next.accessToken,

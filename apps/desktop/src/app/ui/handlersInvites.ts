@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { inviteExpiresAt } from "../invites";
@@ -64,7 +65,7 @@ export function attachInvitesRegion(): void {
       const code = btn.dataset.code ?? "";
       try {
         await navigator.clipboard.writeText(code);
-        setTransientStatus("Код скопирован");
+        setTransientStatus(t("chat.ui.codeCopied"));
       } catch {
         uiContext.state.status = code;
         render();

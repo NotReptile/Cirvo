@@ -223,3 +223,18 @@ test("late profile responses cannot repopulate a dismissed mini-profile", async 
   await expect(page.locator(".user-profile-popup")).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => (window as any).__CIRVO_QA__.state().userProfileData)).toBeNull();
 });
+
+test("quick messages, note actions and profile tooltips use the selected language", async ({page}) => {
+  await page.locator("#open-profile").click();
+  await page.locator('[data-settings-tab="language"]').click();
+  await page.locator("#settings-locale").selectOption("en");
+  await page.locator(".settings-close").click();
+  await page.locator('[data-member-user="qa-user-0"]').click();
+  const profile = page.locator(".user-profile-popup");
+  await expect(profile.getByRole("textbox", {name: "Direct message"})).toHaveAttribute("placeholder", /^Message @/);
+  const note = profile.getByRole("button", {name: "Private note"});
+  await expect(note).toHaveAttribute("data-tooltip", "Add a private note");
+  await note.click();
+  await expect(profile.getByRole("textbox", {name: "Private note"})).toHaveAttribute("placeholder", "Write a note…");
+  await expect(profile.getByRole("button", {name: "Save", exact: true})).toBeVisible();
+});

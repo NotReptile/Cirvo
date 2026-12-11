@@ -1,3 +1,4 @@
+import { t } from "../app/i18n";
 // F.2: клиентская сторона SFU. Снимает mesh-потолок (~5): вместо N-1
 // peer-connection'ов клиент держит ровно два PC с сервером —
 // publisher (шлём свой звук/видео) и subscriber (получаем форвард-треки
@@ -92,9 +93,7 @@ export class SfuSession {
     this.iceServers = opts.iceServers;
   }
 
-  // start открывает сокет, поднимает оба PC и публикует локальные треки.
-  // Резолвится, когда pub-PC отправил первый offer (медиа потечёт после
-  // ICE/DTLS — ждать коннекта тут не нужно, UI покажет участника сразу).
+  // start открывает сокет, поднимает оба PC и ждёт установления медиасвязи.
   async start(localStream: MediaStream): Promise<void> {
     this.localStream = localStream;
     await this.connectTransport(localStream);
@@ -160,7 +159,7 @@ export class SfuSession {
     // Если negotiationneeded по какой-то причине не выстрелил (тайминги
     // некоторых webview) — гарантируем первый offer явно.
     this.pubOfferPending = true;
-    await this.renegotiatePub();
+    void this.renegotiatePub();
     await this.waitForConnected(pub, sub);
   }
 
@@ -170,7 +169,7 @@ export class SfuSession {
       const timer = setInterval(() => {
         if (this.closed) {
           clearInterval(timer);
-          reject(new DOMException("Подключение отменено", "AbortError"));
+          reject(new DOMException(t("voice.cancelled"), "AbortError"));
           return;
         }
         if (pub.connectionState === "connected" && sub.connectionState === "connected") {
@@ -180,7 +179,7 @@ export class SfuSession {
         }
         if (["failed", "closed"].includes(pub.connectionState) || ["failed", "closed"].includes(sub.connectionState) || Date.now() - started >= 15_000) {
           clearInterval(timer);
-          reject(new Error(VOICE_CONNECTION_FAILED));
+          reject(new Error(t(VOICE_CONNECTION_FAILED)));
         }
       }, 100);
     });
@@ -276,7 +275,7 @@ export class SfuSession {
 
   private async openSocket(): Promise<void> {
     const ticket = await this.opts.getTicket?.();
-    if (!ticket) throw new Error("Не удалось получить разрешение на подключение к голосу");
+    if (!ticket) throw new Error(t("voice.permissionFailed"));
     if (this.closed) return;
     return new Promise((resolve, reject) => {
       const url = new URL(resolveSfuWsUrl(this.opts.wsUrl, this.opts.serverUrl));
@@ -290,7 +289,7 @@ export class SfuSession {
         if (settled) return;
         settled = true;
         ws.close();
-        reject(new Error(VOICE_CONNECTION_FAILED));
+        reject(new Error(t(VOICE_CONNECTION_FAILED)));
       }, 10_000);
       ws.onopen = () => {
         if (settled) return;
@@ -302,13 +301,13 @@ export class SfuSession {
         if (settled) return;
         settled = true;
         clearTimeout(timeout);
-        reject(new Error(VOICE_CONNECTION_FAILED));
+        reject(new Error(t(VOICE_CONNECTION_FAILED)));
       };
       ws.onclose = () => {
         clearTimeout(timeout);
         if (!settled) {
           settled = true;
-          reject(this.closed ? new DOMException("Подключение отменено", "AbortError") : new Error(VOICE_CONNECTION_FAILED));
+          reject(this.closed ? new DOMException(t("voice.cancelled"), "AbortError") : new Error(t(VOICE_CONNECTION_FAILED)));
           return;
         }
         if (ws === this.ws && this.hasStarted && !this.closed && !this.resetting) this.scheduleReconnect("sfu signaling closed");

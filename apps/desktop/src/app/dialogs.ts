@@ -1,3 +1,4 @@
+import { t } from "./i18n";
 import { escapeHtml } from "./util/html";
 // K.8: стилизованные confirm/prompt вместо browser-нативных. Живут в
 // отдельном DOM-контейнере поверх всего приложения, не требуют
@@ -57,12 +58,12 @@ export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
         <h3 class="dlg-title">${escapeHtml(opts.title)}</h3>
         ${opts.body ? `<p class="dlg-body">${escapeHtml(opts.body)}</p>` : ""}
         ${needTyped
-          ? `<label class="dlg-typed-label">Чтобы подтвердить, введите <code>${escapeHtml(opts.confirmText!)}</code>:</label>
+          ? `<label class="dlg-typed-label">${t("dialog.typeToConfirm")} <code>${escapeHtml(opts.confirmText!)}</code>:</label>
              <input type="text" class="dlg-typed-input" autocomplete="off" />`
           : ""}
         <div class="dlg-actions">
-          <button class="dlg-cancel">${escapeHtml(opts.cancelLabel ?? "Отмена")}</button>
-          <button class="dlg-confirm ${opts.danger ? "danger" : "primary"}" ${needTyped ? "disabled" : ""}>${escapeHtml(opts.confirmLabel ?? "Подтвердить")}</button>
+          <button class="dlg-cancel">${escapeHtml(opts.cancelLabel ?? t("common.cancel"))}</button>
+          <button class="dlg-confirm ${opts.danger ? "danger" : "primary"}" ${needTyped ? "disabled" : ""}>${escapeHtml(opts.confirmLabel ?? t("common.confirm"))}</button>
         </div>
       </div>
     `;
@@ -132,7 +133,7 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
         ${inputHtml}
         <div class="dlg-error" hidden></div>
         <div class="dlg-actions">
-          <button class="dlg-cancel">${escapeHtml(opts.cancelLabel ?? "Отмена")}</button>
+          <button class="dlg-cancel">${escapeHtml(opts.cancelLabel ?? t("common.cancel"))}</button>
           <button class="dlg-confirm primary">${escapeHtml(opts.confirmLabel ?? "OK")}</button>
         </div>
       </div>

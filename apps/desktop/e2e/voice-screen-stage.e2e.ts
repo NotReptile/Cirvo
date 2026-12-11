@@ -10,14 +10,67 @@ const fullscreenExit = "[data-voice-fs-exit]";
 test("the browser can present and close the selected share in its own picture-in-picture window", async ({page}) => {
   test.skip(!(await page.evaluate(() => document.pictureInPictureEnabled)), "Browser PiP unavailable");
   const tile = page.locator(peer);
+  const audioHolder = page.locator("audio").filter({visible: false});
+  await expect(audioHolder).toHaveCount(1);
+  const held = await audioHolder.elementHandle();
   await expect.poll(() => tile.locator("video").evaluate(v => (v as HTMLVideoElement).readyState)).toBeGreaterThan(1);
   await tile.hover();
   await tile.locator(pip).click();
   await expect.poll(() => page.evaluate(() => document.pictureInPictureElement?.getAttribute("data-pip-source"))).toBe("peer");
+  await expect(tile.getByRole("status")).toHaveText("Демонстрация открыта в отдельном окне");
+  await expect(tile.locator("video")).toBeHidden();
+  expect(await tile.locator("video").evaluate(v => (v as HTMLVideoElement).srcObject)).toBeNull();
+  expect(await page.evaluate(() => (document.pictureInPictureElement as HTMLVideoElement).muted)).toBe(true);
+  expect(await audioHolder.evaluate((el, original) => el === original && (el as HTMLAudioElement).muted, held)).toBe(true);
+  expect(await page.evaluate(() => ((document.pictureInPictureElement as HTMLVideoElement).srcObject as MediaStream).getAudioTracks())).toEqual([]);
   await page.locator('[data-ch="qa-chat"]').click();
   await expect.poll(() => page.evaluate(() => document.pictureInPictureElement?.getAttribute("data-pip-source"))).toBe("peer");
   await page.evaluate(() => document.exitPictureInPicture());
   await expect.poll(() => page.evaluate(() => document.pictureInPictureElement)).toBeNull();
+  await page.locator('[data-ch="qa-voice"]').click();
+  await expect(tile.locator("video")).toBeVisible();
+  expect(await audioHolder.evaluate((el, original) => el === original, held)).toBe(true);
+  await expect.poll(() => tile.locator("video").evaluate(v => !!(v as HTMLVideoElement).srcObject)).toBe(true);
+});
+
+test("the Cirvo popup names the selected share and receives only the video track", async ({ page }) => {
+  const tile = page.locator(peer);
+  await expect.poll(() => tile.locator("video").evaluate(v => (v as HTMLVideoElement).readyState)).toBeGreaterThan(1);
+  await page.evaluate(() => {
+    // Let Chromium exercise the desktop frontend. The Windows shell supplies the topmost window.
+    const originalAgent = navigator.userAgent;
+    const open = window.open;
+    Object.defineProperty(navigator, "userAgent", { value: "Windows", configurable: true });
+    const desktop = window as Window & { __TAURI_INTERNALS__?: object };
+    desktop.__TAURI_INTERNALS__ = {};
+    window.open = (...args) => {
+      delete desktop.__TAURI_INTERNALS__;
+      Object.defineProperty(navigator, "userAgent", { value: originalAgent, configurable: true });
+      window.open = open;
+      return open.apply(window, args);
+    };
+  });
+  const pendingPopup = page.waitForEvent("popup");
+  await tile.hover();
+  await tile.locator(pip).click();
+  const popup = await pendingPopup;
+  await expect(popup).toHaveTitle("Демонстрация экрана · Мария — Cirvo");
+  await expect(popup.locator("[data-pip-caption]")).toHaveText("Cirvo · Демонстрация экрана · Мария");
+  await expect(popup.locator("[data-pip-live]")).toHaveText("Эфир");
+  await expect(popup.getByRole("button")).toHaveCount(1);
+  await expect.poll(() => popup.locator("video").evaluate(v => (v as HTMLVideoElement).videoWidth)).toBeGreaterThan(0);
+  expect(await popup.locator("video").evaluate(v => {
+    const stream = (v as HTMLVideoElement).srcObject as MediaStream;
+    return stream.getTracks().map(track => track.kind);
+  })).toEqual(["video"]);
+  await expect(tile.getByRole("status")).toHaveText("Демонстрация открыта в отдельном окне");
+  await page.locator('[data-ch="qa-chat"]').click();
+  expect(popup.isClosed()).toBe(false);
+  const closed = popup.waitForEvent("close");
+  await popup.getByRole("button", { name: "Вернуть демонстрацию в канал" }).click();
+  await closed;
+  await page.locator('[data-ch="qa-voice"]').click();
+  await expect(tile.locator("video")).toBeVisible();
 });
 
 test.beforeEach(async ({ page }) => {
@@ -55,6 +108,8 @@ test.beforeEach(async ({ page }) => {
       stream.getVideoTracks()[0].addEventListener("ended", () => clearInterval(timer));
       return stream;
     };
+    const audio = new AudioContext();
+    const screenAudio = audio.createMediaStreamDestination().stream.getAudioTracks()[0];
     const sources = {
       localCamera: makeStream("#6750a4", "Своя камера"), localScreen: makeStream("#285c4d", "Свой экран"),
       peerCamera: makeStream("#294e86", "Камера участника"), peerScreen: makeStream("#874d4d", "Экран участника"),
@@ -70,7 +125,7 @@ test.beforeEach(async ({ page }) => {
       getRemoteStream: () => sources.peerCamera,
       getLocalVideoStream: (slot: string) => slot === "camera" ? sources.localCamera : sources.localScreen,
       getRemoteVideoStream: (_id: string, slot: string) => slot === "camera" ? sources.peerCamera : sources.peerScreen,
-      getRemoteAudioTracks: () => ({ voice: null, screen: null }),
+      getRemoteAudioTracks: () => ({ voice: null, screen: screenAudio }),
       updateRemoteScreenPlayout: () => {},
       isActive: () => true,
       toggleScreenShare: stopLocal,
@@ -115,9 +170,9 @@ test("the camera and share keep separate videos, and selection, pin and fullscre
   await page.screenshot({ path: testInfo.outputPath("voice-focused-share.png") });
   expect(await remote.locator("video").evaluate((video, held) => video === held, stream)).toBe(true);
   expect(await page.locator('video[data-voice-peer="peer"]').evaluate((video, held) => video === held, camera)).toBe(true);
-  await remote.getByRole("button", { name: "Закрепить" }).click();
-  await expect(remote.getByRole("button", { name: "Открепить" })).toHaveAttribute("aria-pressed", "true");
-  await expect(remote.getByRole("button", { name: "Открепить" })).toHaveAttribute("data-tooltip", /общей раскладке/);
+  await remote.getByRole("button", { name: "Закрепить эту демонстрацию крупно для себя" }).click();
+  await expect(remote.getByRole("button", { name: "Открепить демонстрацию и вернуть общую раскладку" })).toHaveAttribute("aria-pressed", "true");
+  await expect(remote.getByRole("button", { name: "Открепить демонстрацию и вернуть общую раскладку" })).toHaveAttribute("data-tooltip", /общую раскладку/);
   await remote.locator(fullscreen).click();
   const view = page.locator(fullscreenView);
   await expect(view).toHaveAttribute("data-voice-fullscreen", "screen:peer");
@@ -128,7 +183,7 @@ test("the camera and share keep separate videos, and selection, pin and fullscre
   expect(await remote.locator("video").evaluate((shown, previous) => shown === previous, stream)).toBe(true);
   await view.locator(fullscreenExit).click();
   await expect(view).toHaveCount(0);
-  await remote.getByRole("button", { name: "Открепить" }).click();
+  await remote.getByRole("button", { name: "Открепить демонстрацию и вернуть общую раскладку" }).click();
   await expect(page.locator(".voice-stream-grid [data-voice-stream]")).toHaveCount(2);
   await expect(self).toBeVisible();
 });
@@ -286,6 +341,8 @@ test("PiP falls back inside the app, and blur pauses only the chat preview", asy
   });
   await page.locator(peer).locator(pip).click();
   await expect(page.locator('video[data-floating-voice-screen="peer"]')).toBeVisible();
+  await expect(page.locator(peer).getByRole("status")).toHaveText("Демонстрация открыта в отдельном окне");
+  expect(await page.locator(peer).locator("video").evaluate(v => (v as HTMLVideoElement).srcObject)).toBeNull();
   await page.locator('[data-ch="qa-chat"]').click();
   await expect(page.locator('video[data-floating-voice-screen="peer"]')).toBeVisible();
   await page.locator("[data-close-voice-pip]").click();
@@ -365,4 +422,20 @@ test("another browser tab publishes independent camera and screen tracks over We
   await page.locator(peer).getByRole("button", { name: /Показать стрим крупно/ }).click();
   await expect.poll(sizes).toEqual([320, 640]);
   await sender.close();
+});
+
+test("participant tiles show microphone and headphone states independently", async ({page}) => {
+  const tile = page.locator('[data-voice-tile="peer"]');
+  const update = (patch: Record<string, boolean>) => page.evaluate(values => {
+    const qa = (window as any).__CIRVO_QA__;
+    Object.assign(qa.state().voiceSnapshot.participants.find((p: any) => p.sessionId === "peer"), values);
+    qa.render();
+  }, patch);
+  await update({selfMuted: true});
+  await expect(tile.getByRole("img", {name: "Микрофон выключен", exact: true})).toBeVisible();
+  await update({selfMuted: false, selfDeafened: true});
+  await expect(tile.getByRole("img", {name: "Звук выключен", exact: true})).toBeVisible();
+  await expect(tile.getByRole("img", {name: "Микрофон выключен", exact: true})).toHaveCount(0);
+  await update({selfDeafened: false, serverMuted: true});
+  await expect(tile.getByRole("img", {name: "Микрофон выключен на сервере", exact: true})).toBeVisible();
 });

@@ -1,3 +1,4 @@
+import type { ChannelSoundSettings } from "../call/voiceChannelSounds";
 import type { CallSnapshot } from "../call/callManager";
 import type { IceCheckResult } from "../call/iceCheck";
 import type { VoiceSnapshot } from "../call/voiceChannelManager";
@@ -24,6 +25,7 @@ export interface Me {
   updatedAt?: string;
   // idle выставлен таймером неактивности (а не вручную): вернуть «В сети» при вводе.
   autoIdle?: boolean;
+  presenceExpiresAt?: string | null;
   // I.6: расширенный профиль
   bio?: string;
   bannerColor?: string;
@@ -81,7 +83,7 @@ export interface Workspace {
   createdAt: string;
 }
 
-export interface Channel {
+export interface Channel extends ChannelSoundSettings {
 	// Present on servers exposing effective capabilities; absent on v0.2.0.
 	actions?: string[];
   id: string;
@@ -492,7 +494,7 @@ export interface ChannelSettingsState {
   // J.3: draft для таба «Обзор» — отдельный от permission'ов draft.
   // J.5: categoryId draft — пустая строка "" = «Без категории» (NULL).
   // Wave 8: nameColor — '#rrggbb' либо "" = цвет темы.
-  overviewDraft: {
+  overviewDraft: ChannelSoundSettings & {
     name: string;
     topic: string;
     slowMode: number;
@@ -821,7 +823,7 @@ export interface AppState {
 }
 
 export interface ProfileEditState {
-  mediaStatus?: string;
+  mediaStatus?: { key: string } | { error: string };
   field: "displayName" | "password" | "bio" | "bannerColor" | null;
   draftDisplayName: string;
   currentPassword: string;
@@ -855,6 +857,8 @@ export interface VoicePeekParticipant {
   joinedAt: string;
   screenSharing?: boolean;
   cameraOn?: boolean;
+  selfMuted?: boolean;
+  selfDeafened?: boolean;
   serverMuted?: boolean;
   serverDeafened?: boolean;
   revision?: number;

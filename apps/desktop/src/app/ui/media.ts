@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { getAppearance } from "../appearance";
 import { bindEvent } from "../dom";
 import { gifStaticCache, mediaBlobCache } from "../mediaCache";
@@ -38,7 +39,7 @@ export function hydrateMedia(fragment: ParentNode): void {
         );
         (fresh ?? slot).innerHTML = `<img src="${blobUrl}" alt="" />`;
       } catch {
-        slot.innerHTML = `<div class="attach-image-loader">Не удалось загрузить</div>`;
+        slot.innerHTML = `<div class="attach-image-loader">${t("chat.ui.loadFailed")}</div>`;
       }
     })();
   });

@@ -22,7 +22,7 @@ export interface RemoteAudioSlot {
 }
 
 export interface RemoteAudioOutput {
-  // Общая громкость вывода, 0..1 (настройка «Громкость вывода»).
+  // Общая громкость вывода, 0..2 (настройка «Громкость вывода»).
   volume?: number;
   deafened?: boolean;
   // Идентификатор устройства вывода; "" — системное по умолчанию.
@@ -135,7 +135,7 @@ export class RemoteAudioRouter {
 
   setOutput(output: RemoteAudioOutput): void {
     if (output.volume !== undefined && Number.isFinite(output.volume)) {
-      this.outputVolume = Math.min(1, Math.max(0, output.volume));
+      this.outputVolume = clampVolume(output.volume);
     }
     if (output.deafened !== undefined) this.deafened = output.deafened;
     if (output.sinkId !== undefined && output.sinkId !== this.sinkId) {

@@ -66,9 +66,8 @@ export function syncVoiceFullscreen(): void {
   else closeVoiceFullscreen(false);
 }
 
-export function openVoiceFullscreen(root: HTMLElement, tile: HTMLElement): boolean {
+export function openVoiceFullscreen(root: HTMLElement, tile: HTMLElement, stream = liveStream(tile)): boolean {
   const key = tile.dataset.voiceStageKey;
-  const stream = liveStream(tile);
   if (active || !key || !stream) return false;
 
   const dialog = document.createElement("dialog");

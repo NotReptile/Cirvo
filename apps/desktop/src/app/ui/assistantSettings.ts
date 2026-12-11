@@ -1,3 +1,4 @@
+import { t } from "../i18n";
 import { bindEvent } from "../dom";
 import { describeError } from "../errors";
 import { polishListboxes } from "../listbox";
@@ -8,39 +9,39 @@ import { refreshAssistant, updateModelButtons, type AssistantStatus } from "./as
 
 function options(items: AssistantModel[], selected: string): string {
   const values = items.map(item => `<option value="${escapeHtml(item.id)}"${item.id === selected ? " selected" : ""}>${escapeHtml(item.label || item.id)}</option>`);
-  if (!values.length) return '<option value="">Нет доступных моделей</option>';
-  if (!items.some(item => item.id === selected)) values.unshift('<option value="" selected>Выберите модель</option>');
+  if (!values.length) return `<option value="">${t("admin.models.noModelsAvailable")}</option>`;
+  if (!items.some(item => item.id === selected)) values.unshift(`<option value="" selected>${t("admin.models.selectAModel")}</option>`);
   return values.join("");
 }
 
 export function renderModelControls(bots: AdminBotsSettings, models: AssistantModel[]): string {
   const managed = bots.assistantProvider === "ollama";
   return `<div id="assistant-model-controls" class="assistant-controls">
-    <label class="admin-field"><span class="admin-field-label">Источник модели</span>
-      <select name="assistantProvider" aria-label="Источник модели">
-        <option value="ollama"${managed ? " selected" : ""}>Модели сервера (Ollama)</option>
-        <option value="chat_completions"${managed ? "" : " selected"}>Совместимый API</option>
+    <label class="admin-field"><span class="admin-field-label">${t("admin.models.modelSource")}</span>
+      <select name="assistantProvider" aria-label="${t("admin.models.modelSource")}">
+        <option value="ollama"${managed ? " selected" : ""}>${t("admin.models.serverModelsOllama")}</option>
+        <option value="chat_completions"${managed ? "" : " selected"}>${t("admin.models.compatibleApi")}</option>
       </select>
     </label>
     <div class="assistant-runtime"><i data-assistant-indicator></i><strong data-assistant-state role="status"></strong>
-      <span data-assistant-model-label></span><progress data-assistant-progress aria-label="Операция с моделью" hidden></progress></div>
+      <span data-assistant-model-label></span><progress data-assistant-progress aria-label="${t("admin.models.modelOperation")}" hidden></progress></div>
     <div data-managed-fields ${managed ? "" : "hidden"}>
-      <label class="admin-field"><span class="admin-field-label">Модель Ollama</span>
-      <select name="managedModel" aria-label="Модель Ollama">${options(models, managed ? bots.assistantModel : "")}</select></label>
+      <label class="admin-field"><span class="admin-field-label">${t("admin.models.ollamaModel")}</span>
+      <select name="managedModel" aria-label="${t("admin.models.ollamaModel")}">${options(models, managed ? bots.assistantModel : "")}</select></label>
       <p class="admin-field-hint" data-model-catalog-status role="status" hidden></p>
-      <button type="button" class="ghost" data-model-catalog-retry hidden>Повторить загрузку списка</button>
+      <button type="button" class="ghost" data-model-catalog-retry hidden>${t("admin.models.reloadModelList")}</button>
       <div class="assistant-model-actions">
-        <button type="button" class="primary" data-model-action="load">Загрузить выбранную</button>
-        <button type="button" class="ghost" data-model-action="unload">Выгрузить</button>
+        <button type="button" class="primary" data-model-action="load">${t("admin.models.loadSelectedModel")}</button>
+        <button type="button" class="ghost" data-model-action="unload">${t("admin.models.unload")}</button>
       </div>
-      <small>После сохранения Ollama загрузит выбранную модель при первом вопросе. Чтобы загрузить её сразу, используйте кнопку выше. После 20 минут простоя модель выгружается.</small>
+      <small>${t("admin.models.loadModelHint")}</small>
     </div>
     <div data-generic-fields ${managed ? "hidden" : ""}>
-      <label class="admin-field"><span class="admin-field-label">Адрес API чата</span>
+      <label class="admin-field"><span class="admin-field-label">${t("admin.models.chatApiUrl")}</span>
         <input type="url" name="assistantEndpoint" maxlength="1024" placeholder="https://llm.example.com/v1/chat/completions" value="${escapeHtml(bots.assistantEndpoint)}" /></label>
-      <label class="admin-field"><span class="admin-field-label">Идентификатор модели</span>
+      <label class="admin-field"><span class="admin-field-label">${t("admin.models.modelId")}</span>
         <input name="assistantModel" maxlength="160" value="${escapeHtml(managed ? "" : bots.assistantModel)}" />
-        <span class="admin-field-hint">Укажите идентификатор, который принимает ваш Chat Completions API.</span></label>
+        <span class="admin-field-hint">${t("admin.models.modelIdHint")}</span></label>
     </div>
     <p class="admin-error" data-model-error role="alert" hidden></p>
   </div>`;
@@ -78,7 +79,7 @@ export function attachModelControls(form: HTMLFormElement): void {
     const request = ++catalogRequest;
     catalogPending = true;
     retry.hidden = true;
-    showCatalogStatus("Загрузка списка моделей…");
+    showCatalogStatus(t("admin.models.loadingModels"));
     update();
     const isCurrent = () => form.isConnected && provider.value === "ollama" && catalogRequest === request;
     try {
@@ -88,11 +89,11 @@ export function attachModelControls(form: HTMLFormElement): void {
       const selected = model.value || (saved?.assistantProvider === "ollama" ? saved.assistantModel : "");
       uiContext.state.admin.botModelCatalog = result.items;
       model.innerHTML = options(result.items, selected);
-      showCatalogStatus(selected && !model.value ? "Выбранная ранее модель недоступна на сервере." : "");
+      showCatalogStatus(selected && !model.value ? t("admin.models.selectedModelUnavailable") : "");
     } catch {
       if (!isCurrent()) return;
-      model.innerHTML = '<option value="">Список недоступен</option>';
-      showCatalogStatus("Не удалось получить список моделей Ollama.");
+      model.innerHTML = `<option value="">${t("admin.models.modelListUnavailable")}</option>`;
+      showCatalogStatus(t("admin.models.catalogLoadFailed"));
       retry.hidden = false;
     } finally {
       if (isCurrent()) {

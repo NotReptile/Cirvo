@@ -1,17 +1,7 @@
-// I.7: язык и формат времени.
-//
-// Минимальная инфраструктура для i18n + time-format. Локаль и time-format
-// персистятся в localStorage и читаются на старте. t("key") — функция
-// перевода с fallback на ключ если строки нет в словаре (Wesensgleich:
-// видишь `settings.language.title` в UI = забыли добавить перевод).
-//
-// Coverage migration — инкрементальный: новые/часто-видимые строки сразу
-// идут через t(), миграция остальных по мере касания. Это нормальный
-// подход для постепенной локализации без big-bang переписывания
-// 9000-строчного ui.ts за один присест.
-//
-// Backend strings (audit-actions, system messages, server errors) НЕ
-// локализуем — они приходят на русском от сервера и остаются как есть.
+import { clientMessages } from "./clientMessages";
+import { panelMessages } from "./panelMessages";
+import { settingsMessages } from "./settingsMessages";
+import { chatMessages } from "./chatMessages";
 
 export type Locale = "ru" | "en";
 export type TimeFormat = "auto" | "h12" | "h24";
@@ -102,8 +92,12 @@ function notify(): void {
 type Dict = Record<string, string>;
 type DictMap = Record<Locale, Dict>;
 
-const DICT: DictMap = {
+export const messages: DictMap = {
   ru: {
+    ...clientMessages.ru,
+    ...panelMessages.ru,
+    ...settingsMessages.ru,
+    ...chatMessages.ru,
     "common.save": "Сохранить",
     "common.cancel": "Отмена",
     "common.close": "Закрыть",
@@ -125,7 +119,7 @@ const DICT: DictMap = {
     "settings.logout": "Выйти из аккаунта",
     "settings.user.edit": "Редактировать профиль…",
     "settings.language.title": "Язык интерфейса",
-    "settings.language.hint": "Перезагрузка не требуется — UI обновится сразу. Серверные сообщения (журнал событий, системные плашки) остаются на русском.",
+    "settings.language.hint": "Язык интерфейса изменится сразу.",
     "settings.language.option.ru": "Русский",
     "settings.language.option.en": "English",
     "settings.timeformat.title": "Формат времени",
@@ -149,7 +143,17 @@ const DICT: DictMap = {
     "presence.mode.dnd": "Не беспокоить",
     "presence.mode.invisible": "Невидимый",
     "presence.mode.offline": "Не в сети",
+    "vs.ss.details": "Технические подробности",
     "presence.menu.title": "Мой статус",
+    "presence.duration": "Длительность",
+    "presence.duration.15": "15 минут",
+    "presence.duration.60": "1 час",
+    "presence.duration.480": "8 часов",
+    "presence.duration.1440": "24 часа",
+    "presence.duration.4320": "3 дня",
+    "presence.duration.0": "Навсегда",
+    "presence.duration.until": "до {time}",
+
     "presence.menu.open": "Изменить статус ({mode})",
     "presence.menu.close": "Закрыть меню статуса",
     "presence.menu.custom": "Статус профиля",
@@ -499,6 +503,8 @@ const DICT: DictMap = {
     "nt.perm.error": "Не удалось проверить разрешение уведомлений. Повторите попытку.",
     "nt.sound.title": "Звук уведомления",
     "nt.sound.toggle": "Звуки сообщений и упоминаний",
+    "nt.volume": "Громкость сигналов Cirvo",
+    "nt.volume.hint": "Для уведомлений, звонков и звуков голосовых каналов.",
     "nt.ring.title": "Мелодия входящего звонка",
     "nt.ring.toggle": "Звонить до ответа",
     "nt.ring.double": "Двойной сигнал",
@@ -534,7 +540,6 @@ const DICT: DictMap = {
     "vs.sysdefault.n": "Системное по умолчанию",
     "vs.nosink": "Браузер не поддерживает выбор output-device.",
     "vs.micgain": "Громкость микрофона",
-    "vs.micgain.hint": "Выше 100% — программный boost (GainNode), применится в новых звонках.",
     "vs.outvol": "Громкость динамика",
     "vs.mictest.start": "Проверить микрофон",
     "vs.mictest.stop": "Остановить тест",
@@ -729,6 +734,10 @@ const DICT: DictMap = {
     "sv.switch.button": "Сменить сервер"
   },
   en: {
+    ...clientMessages.en,
+    ...panelMessages.en,
+    ...settingsMessages.en,
+    ...chatMessages.en,
     "common.save": "Save",
     "common.cancel": "Cancel",
     "common.close": "Close",
@@ -750,7 +759,7 @@ const DICT: DictMap = {
     "settings.logout": "Log out",
     "settings.user.edit": "Edit profile…",
     "settings.language.title": "Interface language",
-    "settings.language.hint": "No reload needed — the UI refreshes immediately. Server messages (audit log, system notices) remain in Russian.",
+    "settings.language.hint": "The interface language changes immediately.",
     "settings.language.option.ru": "Russian",
     "settings.language.option.en": "English",
     "settings.timeformat.title": "Time format",
@@ -774,7 +783,17 @@ const DICT: DictMap = {
     "presence.mode.dnd": "Do not disturb",
     "presence.mode.invisible": "Invisible",
     "presence.mode.offline": "Offline",
+    "vs.ss.details": "Technical details",
     "presence.menu.title": "My status",
+    "presence.duration": "Duration",
+    "presence.duration.15": "15 minutes",
+    "presence.duration.60": "1 hour",
+    "presence.duration.480": "8 hours",
+    "presence.duration.1440": "24 hours",
+    "presence.duration.4320": "3 days",
+    "presence.duration.0": "Forever",
+    "presence.duration.until": "until {time}",
+
     "presence.menu.open": "Change status ({mode})",
     "presence.menu.close": "Close status menu",
     "presence.menu.custom": "Profile status",
@@ -1124,6 +1143,8 @@ const DICT: DictMap = {
     "nt.perm.error": "Unable to check notification permission. Please retry.",
     "nt.sound.title": "Notification sound",
     "nt.sound.toggle": "Message and mention sounds",
+    "nt.volume": "Cirvo sound volume",
+    "nt.volume.hint": "Applies to notifications, ringtones and voice channel sounds.",
     "nt.ring.title": "Incoming ringtone",
     "nt.ring.toggle": "Ring until answered",
     "nt.ring.double": "Double ring",
@@ -1159,7 +1180,6 @@ const DICT: DictMap = {
     "vs.sysdefault.n": "System default",
     "vs.nosink": "This browser doesn't support output device selection.",
     "vs.micgain": "Microphone volume",
-    "vs.micgain.hint": "Above 100% is a software boost (GainNode); applies in new calls.",
     "vs.outvol": "Output volume",
     "vs.mictest.start": "Test microphone",
     "vs.mictest.stop": "Stop test",
@@ -1358,12 +1378,9 @@ const DICT: DictMap = {
 // t("chat.typing.one", { a: "Вася" }) — плейсхолдеры вида {a} в строке
 // словаря заменяются значениями vars. Без vars — как раньше.
 export function t(key: string, vars?: Record<string, string | number>): string {
-  const dict = DICT[currentLocale];
-  let s = dict[key] ?? DICT[DEFAULT_LOCALE][key] ?? key;
-  if (vars) {
-    for (const [k, v] of Object.entries(vars)) {
-      s = s.split(`{${k}}`).join(String(v));
-    }
-  }
-  return s;
+  const template = messages[currentLocale][key] ?? messages[DEFAULT_LOCALE][key] ?? key;
+  if (!vars) return template;
+  return template.replace(/\{(\w+)\}/g, (placeholder, name: string) =>
+    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : placeholder,
+  );
 }

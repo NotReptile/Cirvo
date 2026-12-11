@@ -628,6 +628,24 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 }
 .channel-list li.has-unread:not(.active) .channel-prefix { color: var(--text-strong); }
 .channel-list li .channel-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.channel-age-badge {
+  flex: none;
+  padding: 1px 5px;
+  border: 1px solid #6b421c;
+  border-radius: 4px;
+  background-color: #ffcf70;
+  color: #2b1700;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1.15;
+}
+@media (forced-colors: active) {
+  .channel-age-badge {
+    background-color: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+}
 
 /* J.2: hover-actions на канале (Discord-like). По умолчанию скрыты,
    проявляются на hover'е li. unread-badge остаётся видим — он
@@ -825,15 +843,15 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   margin: 4px 6px;
 }
 
-/* K.6: замьюченный канал в sidebar — приглушённый + перечёркнутый.
-   Раньше был просто opacity 0.5, но при normal=text-channel это было плохо
-   видно. Сейчас 0.4 на всю строку + line-through на имени; badge скрыт. */
-.channel-list li.muted { opacity: 0.4; }
+/* Приглушаем строку, сохраняя контраст метки 18+. */
+.channel-list li.muted:not(:has(> .channel-age-badge)) { opacity: 0.4; }
+.channel-list li.muted:has(> .channel-age-badge) > :not(.channel-age-badge) { filter: opacity(0.4); }
 .channel-list li.muted .channel-name { text-decoration: line-through; }
 .channel-list li.muted .unread-badge { display: none; }
 
-/* Wave 8: архивные каналы — приглушённый блок внизу sidebar'а. */
-.channel-list-archived li.archived:not(.active) { opacity: 0.55; }
+/* Архивные каналы внизу списка. */
+.channel-list-archived li.archived:not(.active, :has(> .channel-age-badge)) { opacity: 0.55; }
+.channel-list-archived li.archived:not(.active):has(> .channel-age-badge) > :not(.channel-age-badge) { filter: opacity(0.55); }
 
 /* Wave 8: бейдж «в архиве» в шапке канала. */
 .channel-archived-badge {
@@ -1810,7 +1828,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   background: rgba(67, 181, 129, 0.18);
 }
 .voice-strip.ptt-mode::after, .call-bar.ptt-mode::after {
-  content: "Рация: зажми клавишу";
+  content: attr(data-ptt-label);
   display: block;
   font-size: 11px;
   color: #faa61a;
@@ -1820,7 +1838,6 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   text-align: center;
 }
 .voice-strip.ptt-mode.ptt-active::after, .call-bar.ptt-mode.ptt-active::after {
-  content: "🎙 Говорите";
   color: #43b581;
 }
 .voice-strip.ptt-mode::after { flex-basis: 100%; margin-top: 0; text-align: left; }

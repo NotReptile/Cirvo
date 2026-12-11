@@ -93,16 +93,17 @@ type authResponse struct {
 }
 
 type userView struct {
-	UpdatedAt     time.Time `json:"updatedAt,omitempty"`
-	ID            string    `json:"id"`
-	Email         string    `json:"email"`
-	Username      string    `json:"username"`
-	DisplayName   string    `json:"displayName,omitempty"`
-	IsRoot        bool      `json:"isRoot,omitempty"`
-	AvatarMediaID string    `json:"avatarMediaId,omitempty"`
-	PresenceMode  string    `json:"presenceMode,omitempty"`
-	AutoIdle      bool      `json:"autoIdle"`
-	CustomStatus  string    `json:"customStatus,omitempty"`
+	UpdatedAt         time.Time  `json:"updatedAt,omitempty"`
+	ID                string     `json:"id"`
+	Email             string     `json:"email"`
+	Username          string     `json:"username"`
+	DisplayName       string     `json:"displayName,omitempty"`
+	IsRoot            bool       `json:"isRoot,omitempty"`
+	AvatarMediaID     string     `json:"avatarMediaId,omitempty"`
+	PresenceMode      string     `json:"presenceMode,omitempty"`
+	PresenceExpiresAt *time.Time `json:"presenceExpiresAt"`
+	AutoIdle          bool       `json:"autoIdle"`
+	CustomStatus      string     `json:"customStatus,omitempty"`
 	// I.6: расширенный профиль. Опциональные.
 	Bio              string `json:"bio,omitempty"`
 	BannerColor      string `json:"bannerColor,omitempty"`
@@ -224,31 +225,32 @@ func (m *Module) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var (
-		userID       uuid.UUID
-		passwordHash string
-		email        string
-		username     string
-		displayName  *string
-		bannedAt     *time.Time
-		isRoot       bool
-		avatarID     *uuid.UUID
-		presenceMode string
-		autoIdle     bool
-		customStatus *string
-		bio          *string
-		bannerColor  *string
-		bannerID     *uuid.UUID
-		mustChange   bool
-		updatedAt    time.Time
+		userID            uuid.UUID
+		passwordHash      string
+		email             string
+		username          string
+		displayName       *string
+		bannedAt          *time.Time
+		isRoot            bool
+		avatarID          *uuid.UUID
+		presenceMode      string
+		autoIdle          bool
+		presenceExpiresAt *time.Time
+		customStatus      *string
+		bio               *string
+		bannerColor       *string
+		bannerID          *uuid.UUID
+		mustChange        bool
+		updatedAt         time.Time
 	)
 	err := m.db.QueryRow(r.Context(),
 		`select id, email, username, display_name, password_hash, banned_at, is_root,
-		        avatar_media_id, presence_mode, presence_auto_idle, custom_status,
+		        avatar_media_id, presence_mode, presence_auto_idle, presence_expires_at, custom_status,
 		        bio, banner_color, banner_media_id, must_change_password, updated_at
 		 from users where email = $1 or username = $1`,
 		req.Login,
 	).Scan(&userID, &email, &username, &displayName, &passwordHash, &bannedAt, &isRoot,
-		&avatarID, &presenceMode, &autoIdle, &customStatus,
+		&avatarID, &presenceMode, &autoIdle, &presenceExpiresAt, &customStatus,
 		&bio, &bannerColor, &bannerID, &mustChange, &updatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -288,6 +290,7 @@ func (m *Module) handleLogin(w http.ResponseWriter, r *http.Request) {
 		IsRoot:             isRoot,
 		PresenceMode:       presenceMode,
 		AutoIdle:           autoIdle,
+		PresenceExpiresAt:  presenceExpiresAt,
 		UpdatedAt:          updatedAt,
 		MustChangePassword: mustChange,
 	}
@@ -529,28 +532,29 @@ func (m *Module) handleMe(w http.ResponseWriter, r *http.Request) {
 	userID := authctx.MustUserID(r.Context())
 	var view userView
 	var (
-		email        string
-		username     string
-		displayName  *string
-		isRoot       bool
-		avatarID     *uuid.UUID
-		presenceMode string
-		autoIdle     bool
-		customStatus *string
-		bio          *string
-		bannerColor  *string
-		bannerID     *uuid.UUID
-		mustChange   bool
-		updatedAt    time.Time
+		email             string
+		username          string
+		displayName       *string
+		isRoot            bool
+		avatarID          *uuid.UUID
+		presenceMode      string
+		autoIdle          bool
+		presenceExpiresAt *time.Time
+		customStatus      *string
+		bio               *string
+		bannerColor       *string
+		bannerID          *uuid.UUID
+		mustChange        bool
+		updatedAt         time.Time
 	)
 	err := m.db.QueryRow(r.Context(),
-		`select email, username, display_name, is_root, avatar_media_id, presence_mode, presence_auto_idle, custom_status,
+		`select email, username, display_name, is_root, avatar_media_id, presence_mode, presence_auto_idle, presence_expires_at, custom_status,
 		        bio, banner_color, banner_media_id, must_change_password, updated_at,
 		        coalesce(profile_theme, ''), coalesce(name_gradient, ''), coalesce(badge_emoji, ''),
 		        coalesce(badge_label, ''), coalesce(avatar_decoration, ''), coalesce(profile_effect, ''), message_card
 		 from users where id = $1`,
 		userID,
-	).Scan(&email, &username, &displayName, &isRoot, &avatarID, &presenceMode, &autoIdle, &customStatus,
+	).Scan(&email, &username, &displayName, &isRoot, &avatarID, &presenceMode, &autoIdle, &presenceExpiresAt, &customStatus,
 		&bio, &bannerColor, &bannerID, &mustChange, &updatedAt, &view.ProfileTheme, &view.NameGradient,
 		&view.BadgeEmoji, &view.BadgeLabel, &view.AvatarDecoration, &view.ProfileEffect, &view.MessageCard)
 	if err != nil {
@@ -562,7 +566,7 @@ func (m *Module) handleMe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	view.ID, view.Email, view.Username, view.IsRoot = userID.String(), email, username, isRoot
-	view.PresenceMode, view.AutoIdle = presenceMode, autoIdle
+	view.PresenceMode, view.AutoIdle, view.PresenceExpiresAt = presenceMode, autoIdle, presenceExpiresAt
 	view.UpdatedAt, view.MustChangePassword = updatedAt, mustChange
 	if displayName != nil {
 		view.DisplayName = *displayName
