@@ -51,7 +51,8 @@ export function patchChildren(element: HTMLElement, html: string): void {
         from.querySelector("img")
       )
         return false;
-      if (from.classList.contains("speaking")) to.classList.add("speaking");
+      if (from.classList.contains("speaking") && from.matches(".call-video-tile, .call-bar-info"))
+        to.classList.add("speaking");
       if (
         from.classList.contains("revealed") &&
         to.hasAttribute("data-spoiler")

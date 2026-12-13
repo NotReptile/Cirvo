@@ -1,4 +1,4 @@
-import { roomTransitionSounds } from "../../call/voiceChannelSounds";
+import { createRoomSoundTracker } from "../../call/voiceChannelSounds";
 import { t } from "../i18n";
 import type { CallManager } from "../../call/callManager";
 import type { VoiceChannelManager } from "../../call/voiceChannelManager";
@@ -19,7 +19,6 @@ import type {
   Me,
   Workspace,
 } from "../types";
-import { escapeHtml } from "../util/html";
 import { loadPublicConfig } from "./authentication";
 import { handleRealtimeEvent } from "./events";
 import { setTransientStatus } from "./helpers";
@@ -57,51 +56,6 @@ export function saveCollapsedCategories(): void {
   } catch {
     /* quota / disabled */
   }
-}
-
-export function insertWsRailImg(
-  slot: HTMLButtonElement,
-  animatedUrl: string,
-  staticUrl?: string,
-): void {
-  const def = staticUrl ?? animatedUrl;
-  const escAnim = escapeHtml(animatedUrl);
-  const escDef = escapeHtml(def);
-  slot.insertAdjacentHTML(
-    "afterbegin",
-    `<img class="ws-rail-img" src="${escDef}" data-anim-src="${escAnim}" data-static-src="${escDef}" alt="" />`,
-  );
-}
-
-export function extractFirstFrame(
-  blob: Blob,
-  blobUrl: string,
-): Promise<string | null> {
-  // I.14: APNG тоже анимированный — first frame снимается тем же canvas'ом
-  // (drawImage на onload рисует первый кадр).
-  if (blob.type !== "image/gif" && blob.type !== "image/apng")
-    return Promise.resolve(null);
-  return new Promise<string | null>((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const c = document.createElement("canvas");
-        c.width = img.naturalWidth || 64;
-        c.height = img.naturalHeight || 64;
-        const ctx = c.getContext("2d");
-        if (!ctx) {
-          resolve(null);
-          return;
-        }
-        ctx.drawImage(img, 0, 0);
-        resolve(c.toDataURL("image/png"));
-      } catch {
-        resolve(null);
-      }
-    };
-    img.onerror = () => resolve(null);
-    img.src = blobUrl;
-  });
 }
 
 export function renderApp(
@@ -167,6 +121,7 @@ export function renderApp(
     if (changed) queueRender("call");
     attachVoiceVideoStreams();
   });
+  const roomSounds = createRoomSoundTracker();
   voiceManager.subscribe((snap) => {
     if ((snap.state === "joining" || snap.state === "active") && uiContext.state.status === t(VOICE_CONNECTION_FAILED)) {
       setTransientStatus("");
@@ -177,7 +132,7 @@ export function renderApp(
     const changed =
       JSON.stringify(previous) !== JSON.stringify(next);
     uiContext.state.voiceSnapshot = next;
-    for (const cue of roomTransitionSounds(previous, next)) playVoiceSound(cue);
+    for (const cue of roomSounds(next)) playVoiceSound(cue);
     if (wasActive !== isConversationActive(next?.state, uiContext.state.callSnapshot?.state)) notePresenceActivity();
     if (!previous?.channelId && next?.channelId) applyPttModeToActiveSessions();
     if (next?.channelId && previous?.channelId && next.channelId !== previous.channelId &&

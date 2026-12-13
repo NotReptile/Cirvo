@@ -1,7 +1,7 @@
 import {chooseImageFile} from "../imageCrop";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
-import { mediaBlobCache } from "../mediaCache";
+import { sessionMediaCache } from "../mediaCache";
 import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
@@ -674,7 +674,9 @@ export function attachProfileEditHandlers(): void {
             if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId) return;
             if (uiContext.state.me) {
               if (updated.bannerMediaId === uploaded.id) {
-                mediaBlobCache.set(`/api/v1/media/${uploaded.id}`, URL.createObjectURL(file));
+                const images = sessionMediaCache(client);
+                await images.load(`/api/v1/media/${uploaded.id}`, "banner", file).catch(() => undefined);
+                if (!images.isActive || uiContext.httpClient !== client || !uiContext.state.me) return;
               }
               uiContext.state.me = {
                 ...uiContext.state.me,

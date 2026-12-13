@@ -4,15 +4,14 @@
 // как ui-state инициализирован.
 
 import { refreshWallpaper } from "./wallpaper";
+import { configureMotion } from "./motion";
 
 export type ThemeMode = "dark" | "light" | "auto" | "ocean" | "forest" | "plum" | "prism" | "aurora" | "blueprint" | "contour" | "eclipse" | "nightfall";
 export function hasThemeBackdrop(theme: ThemeMode): boolean {
   return ["prism","aurora","blueprint","contour","eclipse","nightfall"].includes(theme);
 }
 export type Density = "cozy" | "compact";
-// Wave 7 (I.14): анимация GIF/APNG-аватаров. hover = статичный первый
-// кадр, анимация при наведении; never = всегда статичный кадр.
-export type GifAvatarsMode = "always" | "hover" | "never";
+export type GifAvatarsMode = "smart" | "always" | "hover" | "never";
 
 export interface AppearanceSettings {
   theme: ThemeMode;
@@ -39,7 +38,7 @@ const DEFAULTS: AppearanceSettings = {
   groupMessages: true,
   roleColors: true,
   reduceMotion: false,
-  gifAvatars: "always"
+  gifAvatars: "smart"
 };
 
 let cache: AppearanceSettings | null = null;
@@ -49,7 +48,9 @@ function read(): AppearanceSettings {
   try {
     const raw = localStorage.getItem(LS_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<AppearanceSettings>;
+      const parsed = JSON.parse(raw) as Partial<AppearanceSettings> & { motionVersion?: number };
+      // Older clients saved "always" even when only the theme changed.
+      if (!parsed.motionVersion && parsed.gifAvatars === "always") parsed.gifAvatars = "smart";
       cache = { ...DEFAULTS, ...parsed };
       return cache;
     }
@@ -63,7 +64,7 @@ function read(): AppearanceSettings {
 function write(next: AppearanceSettings): void {
   cache = next;
   try {
-    localStorage.setItem(LS_KEY, JSON.stringify(next));
+    localStorage.setItem(LS_KEY, JSON.stringify({ ...next, motionVersion: 1 }));
   } catch {
     /* quota */
   }
@@ -103,7 +104,7 @@ export function applyAppearance(): void {
   root.style.setProperty("--panel-opacity", String(Math.max(0.25, Math.min(1, s.panelOpacity / 100))));
   root.style.setProperty("--panel-blur", Math.max(0, Math.min(24, s.glassBlur)) + "px");
   root.toggleAttribute("data-channels-collapsed", s.channelsCollapsed);
-  refreshWallpaper();
+  configureMotion(s.gifAvatars, s.reduceMotion, refreshWallpaper);
   if (s.density === "compact") root.dataset.density = "compact";
   else delete root.dataset.density;
   if (s.accent) {

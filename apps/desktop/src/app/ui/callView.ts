@@ -1,4 +1,6 @@
 import { t } from "../i18n";
+import { renderScreenQualitySelect } from "./screenQuality";
+import { previewNotice } from "./localPreview";
 import { getAppearance } from "../appearance";
 import { icon } from "../icons";
 import { roleDisplayName } from "../roleName";
@@ -47,6 +49,7 @@ export function renderCallOverlay(): string {
           </div>
           <div class="call-video-tile self">
             <video data-call-self="1" autoplay playsinline muted></video>
+            ${snap.screenSharing ? previewNotice() : ""}
           </div>
         </div>
       </div>
@@ -57,6 +60,7 @@ export function renderCallOverlay(): string {
             <button class="call-bar-title ghost" data-profile-user="${escapeHtml(snap.peerUserId)}">${escapeHtml(peerName)}</button>
             <div class="call-bar-meta">
               <span class="call-bar-timer" id="call-timer">${escapeHtml(duration)}</span>
+              ${snap.recovering ? `<span role="status">${t("voice.reconnecting")}</span>` : ""}
               ${snap.via ? `<span class="call-via ${snap.via}" data-tooltip="${snap.via === "relay" ? t("call.relayHint") : t("call.directHint")}">${snap.via === "relay" ? t("call.relay") : t("call.direct")}</span>` : ""}
             </div>
           </div>
@@ -65,6 +69,7 @@ export function renderCallOverlay(): string {
           ${renderActiveCallAudioControls()}
           ${callIconButton("call-camera", snap.cameraOn ? "camera-off" : "camera", snap.cameraOn ? t("voice.cam.off") : t("voice.cam.on"), snap.cameraOn ? "active" : "", snap.screenSharing, snap.cameraOn)}
           ${callIconButton("call-screen", snap.screenSharing ? "screen-off" : "screen", snap.screenSharing ? t("voice.screen.stop") : t("voice.screen.start"), snap.screenSharing ? "active" : "", false, snap.screenSharing)}
+          ${renderScreenQualitySelect()}
           ${callIconButton("call-hangup", "phone-off", t("call.end"), "hangup")}
         </div>
       </div>

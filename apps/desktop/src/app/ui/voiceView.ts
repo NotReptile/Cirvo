@@ -8,7 +8,8 @@ import { t } from "../i18n";
 import { icon } from "../icons";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import type { AttachmentDraft, Channel, PendingUpload, ScreenShareQualityKey } from "../types";
+import type { AttachmentDraft, Channel, PendingUpload } from "../types";
+import { renderScreenQualitySelect } from "./screenQuality";
 import { escapeHtml } from "../util/html";
 import { authorBadge, authorColorStyle, callIconButton, describePeer } from "./callView";
 import { channelPrefix } from "./channelView";
@@ -29,21 +30,7 @@ import {
   togglePinnedSession,
 } from "./voiceLayout";
 import { attachVoiceOverlays, bindStageVideo, closeVoicePip, getStageVideoStream, isScreenInPip, isStageScreenActive } from "./voiceStageMedia";
-
-// В голосовом канале пресет можно менять во время демонстрации.
-export function renderScreenQualitySelect(): string {
-  if (uiContext.state.callSnapshot?.screenSharing) return "";
-  const cur = uiContext.state.screenShareQuality;
-  const opts = (
-    Object.keys(uiContext.SCREEN_SHARE_PRESETS) as ScreenShareQualityKey[]
-  )
-    .map(
-      (k) =>
-        `<option value="${k}"${k === cur ? " selected" : ""}>${k === "4k30" ? "4K30" : k}</option>`,
-    )
-    .join("");
-  return `<select class="screen-quality-select ghost" aria-label="${t("voice.quality")}">${opts}</select>`;
-}
+import { bindLocalPreview, previewNotice } from "./localPreview";
 
 export function renderActiveVoiceAudioControls(includeIdle = false): string {
   const voice = uiContext.state.voiceSnapshot;
@@ -59,6 +46,20 @@ export function renderActiveVoiceAudioControls(includeIdle = false): string {
 
 function resolveVoicePresence(userId: string) {
   return resolveUserPresence(userId, membersById().get(userId) ?? uiContext.peerProfileCache.get(userId) ?? undefined);
+}
+
+export function voiceAudioBadges(p: {
+  userId: string; selfMuted?: boolean; selfDeafened?: boolean; serverMuted?: boolean; serverDeafened?: boolean;
+}, self: boolean): string {
+  const muted = self ? uiContext.state.voiceSnapshot?.muted : p.selfMuted;
+  const deafened = self ? isDeafened() : p.selfDeafened;
+  const badge = (key: string, glyph: "mic-off" | "headphones-off") =>
+    `<span class="voice-tile-audio-status" role="img" aria-label="${t(key)}" data-tooltip="${t(key)}">${icon(glyph, {size: 14})}</span>`;
+  const mic = p.serverMuted ? "voice.tile.micServerMuted" : muted ? "voice.tile.micMuted" : "";
+  const audio = p.serverDeafened ? "voice.tile.serverDeafened" : deafened ? "voice.tile.deafened" : "";
+  const local = !self && participantVolumes.isMuted(p.userId);
+  return (mic ? badge(mic, "mic-off") : "") + (audio ? badge(audio, "headphones-off") : "")
+    + (local ? badge("voice.tile.mutedForMe", "headphones-off") : "");
 }
 
 export function renderVoiceChannelView(channel: Channel): string {
@@ -91,12 +92,7 @@ export function renderVoiceChannelView(channel: Channel): string {
     const key = `camera:${p.sessionId}`;
     const presence = resolveVoicePresence(p.userId);
     const avatarMediaId = appearance.avatarMediaId ?? resolvePeerAvatarMediaId(p.userId);
-    const speaking = p.bot === "music" && isVoiceSpeaking(p.sessionId);
-    const deafen = p.serverDeafened ? "voice.tile.serverDeafened" : (self ? isDeafened() : p.selfDeafened) ? "voice.tile.deafened" : null;
-    const mute = p.serverMuted ? "voice.tile.micServerMuted" : (self ? voice?.muted : p.selfMuted) ? "voice.tile.micMuted" : null;
-    const localMute = !self && participantVolumes.isMuted(p.userId);
-    const audioBadge = (key: string, glyph: "mic-off" | "headphones-off") =>
-      `<span class="voice-tile-audio-status" role="img" aria-label="${t(key)}" data-tooltip="${t(key)}">${icon(glyph, {size: 14})}</span>`;
+    const speaking = joined && isVoiceSpeaking(p.sessionId);
     const drag = voiceDragAttributes(p, channel.id, self);
     return `<div class="voice-tile${self ? " self" : ""}${speaking ? " speaking" : ""}" data-voice-stage-key="${escapeHtml(key)}" data-voice-tile="${escapeHtml(p.sessionId)}" data-voice-user="${escapeHtml(p.userId)}"${drag}>
       <video class="voice-tile-video" ${tag} autoplay playsinline muted disablepictureinpicture></video>
@@ -114,9 +110,7 @@ export function renderVoiceChannelView(channel: Channel): string {
         <button type="button" class="voice-name ghost" data-profile-user="${escapeHtml(p.userId)}"${authorColorStyle(p.userId, appearance)}>${escapeHtml(name)}${self ? ` ${t("voice.you")}` : ""}</button>
         ${p.bot ? "" : authorBadge(p.userId, appearance)}
         ${p.bot === "music" ? `<span class="voice-music-playing" aria-label="${t("voice.music.playing")}" data-tooltip="${t("voice.music.playing")}">${icon("music", { size: 15 })}</span>` : ""}
-        ${mute ? audioBadge(mute, "mic-off") : ""}
-        ${deafen ? audioBadge(deafen, "headphones-off") : ""}
-        ${localMute ? audioBadge("voice.tile.mutedForMe", "headphones-off") : ""}
+        ${voiceAudioBadges(p, self)}
       </div>
     </div>`;
   };
@@ -136,11 +130,11 @@ export function renderVoiceChannelView(channel: Channel): string {
     const canChoose = joined && streams.length > 1 && (!primary || !pinned);
     return `<div class="voice-tile sharing ${layoutClass}${self ? " self" : ""}${pinned ? " pinned" : ""}" data-voice-stage-key="${key}" data-voice-stream="${sid}" data-voice-user="${escapeHtml(p.userId)}" data-voice-channel="${escapeHtml(channel.id)}" role="group" aria-label="${t("voice.stage.screen")} · ${escapeHtml(name)}">
       <video class="voice-tile-video" data-voice-screen-video="${sid}" autoplay playsinline muted disablepictureinpicture ${inPip ? "hidden" : ""}></video>
+      ${self && !inPip ? previewNotice() : ""}
       ${inPip ? `<div class="voice-pip-placeholder" role="status">${icon("pip", {size: 24})}<span>${t("voice.pip.playingElsewhere")}</span></div>`
         : `<div class="voice-screen-loading"><span>${t("voice.stage.loading")}</span></div>`}
       ${canChoose ? `<button type="button" class="voice-stream-select" data-voice-select="${sid}" aria-label="${focusLabel} · ${escapeHtml(name)}" aria-pressed="${primary}"></button>` : ""}
       <div class="voice-tile-overlay voice-screen-caption">
-        <span class="voice-tile-live">${t("voice.live")}</span>
         <span class="voice-name"${authorColorStyle(p.userId, appearance)}>${escapeHtml(name)}${self ? ` ${t("voice.you")}` : ""}</span>
         ${p.bot ? "" : authorBadge(p.userId, appearance)}
       </div>
@@ -215,7 +209,8 @@ export function renderVoiceChannelView(channel: Channel): string {
         <div class="voice-strip-tiles">${participantTiles}</div>
       </div>`;
   } else {
-    tiles = `<div class="voice-tiles" style="--voice-columns:${Math.max(1, Math.min(participants.length, 3))};--voice-columns-small:${Math.max(1, Math.min(participants.length, 2))}">${participantTiles}</div>`;
+    const columns = Math.max(1, Math.ceil(Math.sqrt(participants.length)));
+    tiles = `<div class="voice-tiles" style="--voice-columns:${columns};--voice-rows:${Math.ceil(participants.length / columns) || 1}">${participantTiles}</div>`;
   }
 
   const actions = joined
@@ -302,7 +297,8 @@ export function attachVoiceVideoStreams(): void {
     const sid = el.dataset.voiceScreenVideo ?? el.dataset.voicePeer ?? self;
     const stream = sid ? getStageVideoStream(sid, el.dataset.voiceScreenVideo !== undefined ? "screen" : "camera") : null;
     const displayed = el.dataset.voiceScreenVideo && sid && isScreenInPip(sid) ? null : stream;
-    bindStageVideo(el, displayed, el.dataset.voiceScreenVideo && sid !== self ? sid ?? undefined : undefined);
+    if (el.dataset.voiceScreenVideo && sid === self) bindLocalPreview(el, displayed);
+    else bindStageVideo(el, displayed, el.dataset.voiceScreenVideo ? sid ?? undefined : undefined);
     const tile = el.closest(".voice-tile");
     const hasVideo = !!stream?.getVideoTracks().some(track => track.readyState === "live");
     tile?.classList.toggle("has-video", hasVideo);
@@ -326,7 +322,12 @@ export function attachVoiceVideoStreams(): void {
   for (const el of uiContext.rootEl.querySelectorAll<HTMLVideoElement>(
     "video[data-call-self]",
   )) {
-    if (el.srcObject !== callLocal) el.srcObject = callLocal;
+    if (uiContext.state.callSnapshot?.screenSharing) bindLocalPreview(el, callLocal);
+    else {
+      delete el.dataset.localPreview;
+      el.autoplay = true;
+      if (el.srcObject !== callLocal) el.srcObject = callLocal;
+    }
   }
   for (const el of uiContext.rootEl.querySelectorAll<HTMLVideoElement>(
     "video[data-call-remote]",

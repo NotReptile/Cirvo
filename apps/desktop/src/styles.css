@@ -1966,17 +1966,8 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .voice-tiles {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: repeat(var(--voice-columns, 2), minmax(0, 1fr));
-  grid-auto-rows: minmax(150px, 1fr);
   gap: 12px;
   overflow-y: auto;
-}
-@container (max-width: 720px) {
-  .voice-tiles:not(.screen-layout) { grid-template-columns: repeat(var(--voice-columns-small, 2), minmax(0, 1fr)); }
-}
-@container (max-width: 420px) {
-  .voice-tiles:not(.screen-layout) { grid-template-columns: minmax(0, 1fr); }
 }
 /* Когда кто-то шарит экран — layout «primary + strip»: один большой
    tile сверху, остальные в горизонтальной полосе. Большой растягивается
@@ -2007,10 +1998,6 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .voice-strip-tiles .voice-tile {
   aspect-ratio: 16/9;
   min-height: 0;
-}
-.voice-tile.sharing {
-  border-color: rgba(88,101,242,0.5);
-  box-shadow: 0 0 0 1px rgba(88,101,242,0.3);
 }
 .screen-quality-select {
   background: var(--bg-elev-2);
@@ -4905,29 +4892,17 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   white-space: nowrap;
 }
 .voice-inline-live {
-  background: #ed4245;
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 2px 6px;
-  border-radius: 4px;
-  letter-spacing: 0.5px;
   flex: 0 0 auto;
 }
 .voice-inline-live-dot {
-  display: none;
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ed4245;
 }
 @container (max-width: 180px) {
   .voice-inline-participant { gap: 5px; }
-  .voice-inline-live { background: transparent; padding: 0 2px; }
-  .voice-inline-live-label { display: none; }
-  .voice-inline-live-dot {
-    display: block;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #ed4245;
-  }
 }
 .voice-inline-camera,
 .voice-music-playing {
@@ -4941,16 +4916,6 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .voice-music-playing {
   display: none;
-}
-.voice-tile-live {
-  background: #ed4245;
-  color: #fff;
-  font-size: 10px;
-  font-weight: 700;
-  padding: 2px 6px;
-  border-radius: 4px;
-  letter-spacing: 0.5px;
-  margin-left: 4px;
 }
 
 .audit-filter {
@@ -6388,26 +6353,32 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   object-fit: contain;
   background: #0f1115;
 }
-.voice-tile.sharing { box-shadow: none; border-color: var(--accent); }
+.voice-tile.sharing { box-shadow: none; border: 0; }
 .voice-tile-placeholder { background: #1c1f26; }
 .call-video-tile { background: #0f1115; }
 
-/* 2+ стрима: сетка равных плиток, высота делится поровну. */
-.voice-tiles.screen-layout.multi { min-height: 0; }
-.voice-stream-grid {
+/* Ограничиваем ширину высотой ряда. Перенос центрирует неполный последний ряд. */
+.voice-stream-grid, .voice-tiles:not(.screen-layout) {
   flex: 1;
   min-height: 0;
-  display: grid;
-  grid-template-columns: repeat(var(--stream-cols, 2), minmax(0, 1fr));
-  grid-template-rows: repeat(var(--stream-rows, 1), minmax(0, 1fr));
+  container-type: size;
+  display: flex;
+  flex-wrap: wrap;
+  align-content: safe center;
+  justify-content: center;
   gap: 12px;
+  overflow-y: auto;
 }
-.voice-stream-grid .voice-tile.stream {
+.voice-stream-grid > .voice-tile, .voice-tiles:not(.screen-layout) > .voice-tile {
+  --columns: var(--stream-cols, var(--voice-columns));
+  --rows: var(--stream-rows, var(--voice-rows));
+  --cell-width: calc((100% + 12px) / var(--columns) - 12px);
+  --cell-height: calc((100cqh + 12px) / var(--rows) - 12px);
+  flex: none;
+  box-sizing: border-box;
+  width: min(100%, max(184px, min(var(--cell-width), var(--cell-height) * 16 / 9)));
+  aspect-ratio: 16 / 9;
   min-height: 0;
-  height: 100%;
-}
-@container (max-width: 520px) {
-  .voice-stream-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; grid-auto-rows: minmax(140px, 1fr); overflow-y: auto; }
 }
 /* Полоса миниатюр: плитки фиксированной высоты, без растягивания одной плитки на всю ширину. */
 .voice-strip-tiles {

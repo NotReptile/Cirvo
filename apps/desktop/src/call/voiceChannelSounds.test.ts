@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { roomTransitionSounds } from "./voiceChannelSounds";
+import { createRoomSoundTracker, roomTransitionSounds } from "./voiceChannelSounds";
 import type { VoiceParticipant, VoiceSnapshot } from "./voiceChannelManager";
 
 function participant(userId: string, sessionId = userId, bot?: string): VoiceParticipant {
@@ -15,6 +15,17 @@ const active: VoiceSnapshot = {
 };
 
 describe("channel sound transitions", () => {
+  it("waits for the new channel before playing one move cue", () => {
+    const cues = createRoomSoundTracker();
+    const next = { ...active, channelId: "next" };
+    expect(cues(active)).toEqual(["bell"]);
+    expect(cues({ ...active, pendingChannelId: next.channelId })).toEqual([]);
+    expect(cues({ ...next, state: "joining" })).toEqual([]);
+    expect(cues(next)).toEqual(["move"]);
+    expect(cues(next)).toEqual([]);
+    expect(cues({ ...active, state: "joining" })).toEqual([]);
+    expect(cues(null)).toEqual(["tap"]);
+  });
   it("plays exactly the configured arrival and departure to both clients", () => {
     const initial = { ...active, participants: [self] };
     const arrival = { ...active, selfSessionId: viewer.sessionId };
@@ -29,7 +40,9 @@ describe("channel sound transitions", () => {
 
   it("uses the source and destination settings when moving and backfills older channels", () => {
     const other = { ...active, channelId: "second", voiceJoinSound: undefined, voiceLeaveSound: undefined };
-    expect(roomTransitionSounds(active, other)).toEqual(["tap", "rise"]);
+    expect(roomTransitionSounds(active, other)).toEqual(["move"]);
+    expect(roomTransitionSounds(active, { ...other, voiceJoinSound: "off" })).toEqual(["tap"]);
+    expect(roomTransitionSounds({ ...active, voiceLeaveSound: "off" }, other)).toEqual(["rise"]);
     expect(roomTransitionSounds(other, null)).toEqual(["fall"]);
     expect(roomTransitionSounds(null, { ...active, voiceJoinSound: "off" })).toEqual(["off"]);
   });

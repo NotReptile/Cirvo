@@ -14,7 +14,7 @@ test.beforeEach(async ({ page }) => {
   await page.waitForFunction(() => "__CIRVO_QA__" in window);
 });
 
-test("RNNoise reduces seeded fan and broad-band noise and applies the live dry/wet mix", async ({ page }) => {
+test("GTCRN reduces seeded fan noise, clicks and broad-band noise with live control", async ({ page }) => {
   const rms = await page.evaluate(async () => {
     const { media } = (window as any).__CIRVO_QA__;
     const ctx = new AudioContext({ sampleRate: 48_000 });
@@ -26,7 +26,8 @@ test("RNNoise reduces seeded fan and broad-band noise and applies the live dry/w
       seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
       const time = i / ctx.sampleRate;
       const fan = 0.035 * Math.sin(2 * Math.PI * 120 * time) + 0.014 * Math.sin(2 * Math.PI * 240 * time);
-      samples[i] = fan * (1 + 0.13 * Math.sin(2 * Math.PI * 4 * time)) + 0.13 * (2 * seed / 2 ** 32 - 1);
+      const click = i % 10080 < 300 ? 0.35 * Math.exp(-(i % 10080) / 75) : 0;
+      samples[i] = fan * (1 + 0.13 * Math.sin(2 * Math.PI * 4 * time)) + (0.13 + click) * (2 * seed / 2 ** 32 - 1);
     }
     const source = ctx.createBufferSource();
     source.buffer = buffer;
@@ -71,8 +72,13 @@ test("RNNoise reduces seeded fan and broad-band noise and applies the live dry/w
         const aggressiveOut = analyzer(ctx.createMediaStreamSource(aggressive.stream));
         const forcedWet = await read(aggressiveOut, 1_500);
         media.updateVoiceSettings({ denoiserMode: "cirvo", denoiserIntensity: 0 });
-        const forcedWetAfterPreference = await read(aggressiveOut, 350);
-        return { input: inputRms, dry, half, full, forcedWet, forcedWetAfterPreference };
+        const dryAfterSwitch = await read(aggressiveOut, 350);
+        media.updateVoiceSettings({ denoiserMode: "browser" });
+        const browser = await read(aggressiveOut, 350);
+        const bypass = !aggressive.active;
+        media.updateVoiceSettings({ denoiserMode: "cirvo", denoiserIntensity: 100 });
+        const restored = await read(aggressiveOut, 700);
+        return { input: inputRms, dry, half, full, forcedWet, dryAfterSwitch, browser, bypass, restored };
       } finally { aggressive.dispose(); }
     } finally {
       normal.dispose();
@@ -81,19 +87,22 @@ test("RNNoise reduces seeded fan and broad-band noise and applies the live dry/w
       await ctx.close();
     }
   });
-  console.log("RNNoise RMS", rms);
+  console.log("GTCRN RMS", rms);
   expect(rms.input).toBeGreaterThan(0.06);
   expect(rms.dry / rms.input).toBeGreaterThan(0.92);
   expect(rms.dry / rms.input).toBeLessThan(1.08);
   expect(rms.half / rms.dry).toBeGreaterThan(0.38);
   expect(rms.half / rms.dry).toBeLessThan(0.67);
-  for (const wet of [rms.full, rms.forcedWet, rms.forcedWetAfterPreference]) {
+  expect(rms.bypass).toBe(true);
+  expect(rms.browser / rms.dry).toBeGreaterThan(0.9);
+  expect(rms.dryAfterSwitch / rms.dry).toBeGreaterThan(0.9);
+  for (const wet of [rms.full, rms.forcedWet, rms.restored]) {
     expect(wet).toBeGreaterThan(0.0001);
     expect(wet / rms.dry).toBeLessThan(0.54);
   }
 });
 
-test("DM and voice-channel send RNNoise tracks with the selected native constraints", async ({ page }) => {
+test("DM and voice-channel change microphone filters while keeping the sender and mute", async ({ page }) => {
   await page.context().grantPermissions(["microphone"]);
   const cases = await page.evaluate(async () => {
     const callPath = "/src/call/callManager.ts", voicePath = "/src/call/voiceChannelManager.ts";
@@ -127,13 +136,33 @@ test("DM and voice-channel send RNNoise tracks with the selected native constrai
     };
     const realtime = { subscribe: () => () => {}, send: () => {} };
     const result = [];
-    for (const mode of ["cirvo", "cirvo-aggressive"]) {
+    for (const mode of ["browser", "rnnoise", "cirvo", "cirvo-aggressive"]) {
       media.updateVoiceSettings({ denoiserMode: mode });
       const dm = new CallManager(http, realtime);
       const voice = new VoiceChannelManager(http, realtime);
       try {
         await dm.placeCall("peer");
         await voice.join("voice");
+        if (mode === "browser") {
+          const output = voice.getLocalStream().getAudioTracks()[0];
+          const active = () => captured.filter(c => c.track.readyState === "live");
+          const device = captured[0].track.getSettings().deviceId;
+          voice.setMute(true);
+          media.updateVoiceSettings({ denoiserMode: "cirvo", autoGainControl: false, echoCancellation: false });
+          for (let i = 0; i < 80 && active().some(c => c.track.getSettings().noiseSuppression); i++) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          if (active().length !== 2 || active().some(c => {
+            const s = c.track.getSettings();
+            return s.deviceId !== device || s.noiseSuppression || s.autoGainControl || s.echoCancellation;
+          })) throw new Error("Native settings did not change during the call");
+          if (output.enabled || output !== voice.getLocalStream().getAudioTracks()[0]) throw new Error("Mute was lost");
+          media.updateVoiceSettings({ denoiserMode: "browser", autoGainControl: true, echoCancellation: true });
+          for (let i = 0; i < 80 && active().some(c => !c.track.getSettings().noiseSuppression); i++) {
+            await new Promise(resolve => setTimeout(resolve, 25));
+          }
+          if (active().length !== 2 || active().some(c => !c.track.getSettings().noiseSuppression)) throw new Error("Native suppression not restored");
+        }
         for (const manager of [dm, voice]) {
           const capture = captured.shift()!;
           const output = manager.getLocalStream().getAudioTracks()[0];
@@ -144,11 +173,17 @@ test("DM and voice-channel send RNNoise tracks with the selected native constrai
         dm.dispose();
         await voice.leave();
         voice.dispose();
+        if (captured.some(c => c.track.readyState !== "ended")) throw new Error("Microphone leaked");
+        captured.length = 0;
       }
     }
     return result;
   });
   expect(cases).toEqual([
+    { mode: "browser", requested: true, applied: true, processed: true, sent: true },
+    { mode: "browser", requested: true, applied: true, processed: true, sent: true },
+    { mode: "rnnoise", requested: false, applied: false, processed: true, sent: true },
+    { mode: "rnnoise", requested: false, applied: false, processed: true, sent: true },
     { mode: "cirvo", requested: false, applied: false, processed: true, sent: true },
     { mode: "cirvo", requested: false, applied: false, processed: true, sent: true },
     { mode: "cirvo-aggressive", requested: true, applied: true, processed: true, sent: true },

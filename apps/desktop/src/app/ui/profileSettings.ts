@@ -23,6 +23,7 @@ import { hydrateMedia } from "./media";
 import { renderProfileCardVisuals, widgetIcon } from "./profile";
 import { applyUserAppearanceUpdate, messageCardClass, normalizeMessageCard } from "./profileAppearance";
 import { attachSettingsAppearanceHandlers } from "./settingsAppearance";
+import { catalogBack, catalogScroll, catalogTile, restoreCatalogScroll } from "./appearanceCatalog";
 import { attachSettingsHotkeysHandlers } from "./settingsHotkeys";
 import { attachSettingsNotificationsHandlers } from "./settingsNotifications";
 import { attachSettingsPrivacyHandlers } from "./settingsPrivacy";
@@ -96,10 +97,11 @@ function renderProfileMediaActions(me: Me): string {
 
 type StyleCatalog = "effect" | "decoration" | "message-card";
 let activeCatalog: StyleCatalog | null = null;
+let profileCatalogScroll = 0;
 const catalogKeys = { effect: "ps.all.effects", decoration: "ps.all.frames", "message-card": "ps.all.cards" } as const;
 
-function catalogButton(kind: StyleCatalog): string {
-  return `<button type="button" class="style-choice catalog-open" data-open-catalog="${kind}">${escapeHtml(t(catalogKeys[kind]))} ›</button>`;
+function catalogButton(kind: StyleCatalog, count: number): string {
+  return catalogTile(t(catalogKeys[kind]), count, `data-open-catalog="${kind}" aria-expanded="false"`);
 }
 
 export function renderSettingsProfileTab(): string {
@@ -108,7 +110,7 @@ export function renderSettingsProfileTab(): string {
   const editing = uiContext.state.profileEdit.field;
   if (activeCatalog) {
     const draft = ensureStyleDraft();
-    return `<section class="appearance-catalog"><button type="button" class="ghost" data-catalog-back>‹ ${t("ps.title")}</button>
+    return `<section class="appearance-catalog">${catalogBack(t(catalogKeys[activeCatalog]), "data-catalog-back", "profile")}
       ${activeCatalog === "message-card" ? renderMessageCardSettings(me, draft) : profileChoices(activeCatalog, draft)}</section>`;
   }
   const mediaStatus = uiContext.state.profileEdit.mediaStatus;
@@ -313,7 +315,7 @@ function renderStyleChoices(kind: "effect" | "decoration", label: string, value:
       ? `<span aria-hidden="true" class="effect-sample"><i class="profile-effect profile-effect-${o.id}"></i></span>`
       : `<span aria-hidden="true" class="avatar-pic deco-sample ${o.id ? "avatar-deco-" + o.id : ""}">A</span>`;
     return `<label class="style-choice"><input type="radio" name="ps-${kind}" value="${o.id}" ${o.id === value ? "checked" : ""} />${sample}<span>${escapeHtml(o.name)}</span></label>`;
-  }).join("")}${activeCatalog ? "" : catalogButton(kind)}</div></fieldset>`;
+  }).join("")}${activeCatalog ? "" : catalogButton(kind, options.length)}</div></fieldset>`;
 }
 
 function profileChoices(kind: "effect" | "decoration", draft: ProfileStyleDraft): string {
@@ -398,8 +400,8 @@ function renderMessageCardSettings(me: Me, draft: ProfileStyleDraft): string {
             <span>${escapeHtml(label)}</span>
           </label>
         `).join("")}
+        ${activeCatalog ? "" : catalogButton("message-card", options.length)}
       </div>
-      ${activeCatalog ? "" : catalogButton("message-card")}
       <div class="profile-message-card-preview">
         ${renderMessageCardExample(me, draft)}
       </div>
@@ -676,15 +678,18 @@ export function attachSettingsHandlers(): void {
     });
   }, "profile-badge-picker");
   delegate<HTMLElement, "click">(uiContext.rootEl, "[data-open-catalog]", "click", (_, el) => {
+    profileCatalogScroll = catalogScroll(uiContext.rootEl);
     activeCatalog = el.dataset.openCatalog as StyleCatalog;
     render();
-    uiContext.rootEl.querySelector<HTMLButtonElement>("[data-catalog-back]")?.focus();
+    uiContext.rootEl.querySelector<HTMLButtonElement>("[data-catalog-back]")?.focus({ preventScroll: true });
+    restoreCatalogScroll(uiContext.rootEl, 0);
   }, "profile-catalog-open");
   delegate(uiContext.rootEl, "[data-catalog-back]", "click", () => {
     const previous = activeCatalog;
     activeCatalog = null;
     render();
-    uiContext.rootEl.querySelector<HTMLButtonElement>(`[data-open-catalog="${previous}"]`)?.focus();
+    uiContext.rootEl.querySelector<HTMLButtonElement>(`[data-open-catalog="${previous}"]`)?.focus({ preventScroll: true });
+    restoreCatalogScroll(uiContext.rootEl, profileCatalogScroll);
   }, "profile-catalog-back");
   delegate<HTMLElement, "click">(uiContext.rootEl, "[data-style-preset]", "click", (_, el) => {
     const preset = stylePresets.find(p => p.id === el.dataset.stylePreset);

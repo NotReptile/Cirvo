@@ -1,7 +1,9 @@
 import { t } from "./i18n";
+import { isAnimated } from "./mediaCache";
 let database: Promise<IDBDatabase> | undefined;
 let currentUrl = "";
 let file: Blob | null = null;
+let animatedImage = false;
 let revision = 0;
 let pauseForShare = false;
 let lastState = "";
@@ -46,8 +48,7 @@ export function refreshWallpaper(sharing = pauseForShare): void {
   const host = document.querySelector<HTMLElement>("#cirvo-wallpaper");
   if (!host) return;
   const show = root.hasAttribute("data-layered-theme");
-  const paused = document.hidden || !show || sharing || root.hasAttribute("data-reduce-motion") ||
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const paused = document.hidden || !show || sharing || root.hasAttribute("data-motion-paused");
   root.toggleAttribute("data-wallpaper-paused", paused);
   root.toggleAttribute("data-custom-wallpaper", !!file);
   const state = [revision, show, paused].join("-");
@@ -64,7 +65,8 @@ export function refreshWallpaper(sharing = pauseForShare): void {
     if (paused) v.pause(); else void v.play().catch(() => {});
     return;
   }
-  if (paused) {
+  if (host.querySelector("img") && !animatedImage) return;
+  if (paused && animatedImage) {
     const image = host.querySelector("img");
     if (image?.complete && image.naturalWidth) {
       const still = document.createElement("canvas");
@@ -78,7 +80,7 @@ export function refreshWallpaper(sharing = pauseForShare): void {
     if (host.querySelector("canvas")) return;
   }
   const img = document.createElement("img"); img.alt = ""; img.src = currentUrl;
-  if (paused) img.onload = () => { if (host.contains(img)) { lastState = ""; refreshWallpaper(); } };
+  if (paused && animatedImage) img.onload = () => { if (host.contains(img)) { lastState = ""; refreshWallpaper(); } };
   host.replaceChildren(img);
 }
 
@@ -86,11 +88,15 @@ export function wallpaperName(): string {
   return file instanceof File ? file.name : "";
 }
 
-function showFile(next: Blob | null): void {
+async function showFile(next: Blob | null): Promise<void> {
+  const version = ++revision;
+  const animated = next && (next.type === "image/avif" || await isAnimated(next).catch(() => true));
+  if (version !== revision) return;
+  animatedImage = !!animated;
   if (currentUrl) URL.revokeObjectURL(currentUrl);
   file = next; currentUrl = next ? URL.createObjectURL(next) : "";
   document.querySelector("#cirvo-wallpaper")?.replaceChildren();
-  revision++;
+  lastState = "";
   refreshWallpaper();
 }
 
@@ -104,7 +110,7 @@ export async function setWallpaper(next: File | null): Promise<void> {
     if (next) store.put(next, "background"); else store.delete("background");
     tx.oncomplete = () => resolve(); tx.onabort = tx.onerror = () => reject(tx.error);
   });
-  showFile(next);
+  await showFile(next);
 }
 
 export async function installWallpaper(): Promise<void> {
@@ -113,8 +119,6 @@ export async function installWallpaper(): Promise<void> {
   host.addEventListener("load", syncWallpaperPreview, true);
   host.addEventListener("loadeddata", syncWallpaperPreview, true);
   host.id = "cirvo-wallpaper"; host.setAttribute("aria-hidden", "true"); document.body.prepend(host);
-  document.addEventListener("visibilitychange", () => refreshWallpaper());
-  window.matchMedia("(prefers-reduced-motion: reduce)").addEventListener("change", () => refreshWallpaper());
   const version = revision;
   try {
     const db = await openDatabase();

@@ -16,11 +16,8 @@ import {
 
 export type CameraResolution = "360p" | "720p" | "1080p";
 
-// I.3: режимы шумоподавления. `off` — никакого NS; `browser` — нативный
-// WebRTC-стек Chromium (NS3); `cirvo` — RNNoise через AudioWorklet
-// (denoiser.ts, интенсивность = dry/wet микс); `cirvo-aggressive` —
-// нативный NS + RNNoise на 100% поверх.
-export type DenoiserMode = "off" | "browser" | "cirvo" | "cirvo-aggressive";
+// Cirvo uses GTCRN. RNNoise remains available as a separate filter.
+export type DenoiserMode = "off" | "browser" | "rnnoise" | "cirvo" | "cirvo-aggressive";
 
 // Wave 9: эффект камеры (videoEffects.ts) — размытие фона через Mediapipe
 // Selfie Segmentation. Применяется при следующем включении камеры.
@@ -35,13 +32,8 @@ export interface VoiceSettings {
   cameraResolution: CameraResolution;
   echoCancellation: boolean;
   autoGainControl: boolean;
-  // I.3: единый источник истины для шумоподавления. Раньше тут был
-  // bool noiseSuppression — он же теперь выводится из denoiserMode
-  // в buildAudioConstraints() (off → false, остальные → true).
   denoiserMode: DenoiserMode;
-  denoiserIntensity: number; // 0..100, применится когда N.* модели появятся
-  // Wave 9: размытие фона камеры. Живёт здесь же, потому что и звук, и
-  // видео настраиваются в одном табе «Голос и видео».
+  denoiserIntensity: number; // 0..100, доля сигнала GTCRN в улучшенном режиме
   cameraEffect: CameraEffect;
   // I.9: push-to-talk режим. Когда включён — микрофон по умолчанию замьючен,
   // unmute только пока зажат PTT-биндинг из I.4. `pttReleaseDelay` — сколько
@@ -68,7 +60,7 @@ const DEFAULTS: VoiceSettings = {
   echoCancellation: true,
   autoGainControl: true,
   denoiserMode: "browser",
-  denoiserIntensity: 50,
+  denoiserIntensity: 100,
   cameraEffect: "none",
   pushToTalk: false,
   pttReleaseDelay: 200,
@@ -147,12 +139,7 @@ export function subscribeVoiceSettings(fn: (s: VoiceSettings) => void): () => vo
   };
 }
 
-// Constraints для getUserMedia({audio}). Матрица NS по denoiserMode (N.2/N.4):
-//   off               → нативный NS выключен, RNNoise нет;
-//   browser           → только нативный NS Chromium (NS3);
-//   cirvo            → нативный NS ВЫКЛЮЧЕН — RNNoise (denoiser.ts) должен
-//                       видеть сырой шум, иначе два NS подряд режут речь;
-//   cirvo-aggressive → нативный NS + RNNoise 100% поверх (максимум подавления).
+// Only aggressive mode stacks the native filter with a Cirvo worklet.
 export function buildAudioConstraints(): MediaTrackConstraints {
   const s = read();
   const c: MediaTrackConstraints = {

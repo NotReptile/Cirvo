@@ -302,13 +302,27 @@ test("channel player uses shared commands and retains the local search during st
   await expect(player.locator("[data-playing]")).toHaveCSS("white-space","nowrap");
   await player.evaluate(el => el.style.removeProperty("--music-full-width"));
   const beforeTall = (await player.boundingBox())!;
+  const resultsHeight = async () => (await player.locator(".music-results").boundingBox())!.height;
+  const beforeResults = await resultsHeight();
   await player.locator("[data-resize=n]").hover();
   await page.mouse.down();
   await page.mouse.move(beforeTall.x + beforeTall.width / 2, beforeTall.y - 140, {steps: 4});
   await page.mouse.up();
   expect((await player.boundingBox())!.height).toBeGreaterThan(beforeTall.height + 40);
+  expect(await resultsHeight()).toBeGreaterThan(beforeResults + 35);
   await player.locator(".music-window-body").evaluate(el => el.scrollTop = 0);
   await expect(player.locator("[data-add=remote-fixture]")).toHaveText("В очередь");
+  const list = await player.locator(".music-results").evaluate(el => {
+    const extra = Array.from({length: 14}, () => el.firstElementChild!.cloneNode(true) as HTMLElement);
+    el.append(...extra);
+    const metrics = {height: el.clientHeight, total: el.scrollHeight, bottom: el.getBoundingClientRect().bottom};
+    extra.forEach(row => row.remove());
+    return metrics;
+  });
+  expect(list.total).toBeGreaterThan(list.height);
+  expect(list.height).toBeGreaterThan(beforeResults + 35);
+  const tall = (await player.boundingBox())!;
+  expect(list.bottom).toBeLessThanOrEqual(tall.y + tall.height);
   await player.screenshot({path:testInfo.outputPath("player-full.png")});
   await player.getByRole("button", {name: "Свернуть плеер"}).click();
   await expect(player.getByRole("searchbox")).toBeHidden();

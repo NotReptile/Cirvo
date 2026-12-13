@@ -6,6 +6,7 @@ import { t } from "../app/i18n";
 // значения счётчиков, чтобы считать скорость по разности.
 
 export interface OutboundVideoStats {
+  sourceFps?: number | null;
   fps: number | null;
   width: number | null;
   height: number | null;
@@ -38,6 +39,7 @@ export interface InboundVideoStats {
 }
 
 export interface VideoStatsSnapshot {
+  recent?: OutboundVideoStats[];
   out: OutboundVideoStats | null;
   inbound: InboundVideoStats[];
   rttMs: number | null;
@@ -110,7 +112,9 @@ export function summarizeReport(
       const bitrate = ratePerSec(bytes, prev?.bytes, dt);
       const reason = str(s.qualityLimitationReason);
       const available = num(pair?.availableOutgoingBitrate);
+      const source = stats.get(str(s.mediaSourceId) ?? "");
       out = {
+        sourceFps: source?.type === "media-source" ? round(num(source.framesPerSecond)) : null,
         fps: round(num(s.framesPerSecond) ?? ratePerSec(frames, prev?.frames, dt), 0),
         width: num(s.frameWidth),
         height: num(s.frameHeight),
@@ -214,6 +218,7 @@ export class VideoStatsCollector {
 
   async collect(
     streams: Array<{ pc: RTCPeerConnection; track: MediaStreamTrack }>,
+    recent?: OutboundVideoStats[],
   ): Promise<VideoStatsSnapshot> {
     let out: OutboundVideoStats | null = null;
     const inbound: InboundVideoStats[] = [];
@@ -231,7 +236,7 @@ export class VideoStatsCollector {
         /* PC закрыт — пропускаем */
       }
     }
-    const result: VideoStatsSnapshot = { out, inbound, rttMs, hints: [] };
+    const result: VideoStatsSnapshot = { out, inbound, rttMs, hints: [], recent };
     result.hints = diagnose(result);
     return result;
   }

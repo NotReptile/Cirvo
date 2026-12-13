@@ -1,4 +1,5 @@
 import { onLocaleChange, t } from "./i18n";
+import { watchMotion } from "./motion";
 // Wave 2: lightbox для превью изображений. Клик по картинке в чате →
 // полноэкранное затемнение с оригиналом, «Скачать» и закрытие по
 // Esc / клику мимо / ✕. Self-contained DOM-контейнер как dialogs.ts —
@@ -12,7 +13,7 @@ export interface LightboxOpts {
   /** object-URL превью для мгновенного показа (null — сразу спиннер). */
   thumbUrl: string | null;
   /** Загрузчик оригинала → object-URL (кешируется снаружи). */
-  loadFull: () => Promise<string>;
+  loadFull: () => Promise<{ url: string; still?: string }>;
   filename: string;
 }
 
@@ -89,19 +90,27 @@ export function openLightbox(opts: LightboxOpts): void {
   let fullUrl: string | null = null;
   void opts
     .loadFull()
-    .then((url) => {
+    .then(({ url, still }) => {
       fullUrl = url;
       // Лайтбокс могли уже закрыть, пока оригинал ехал.
-      if (!root.querySelector(".lb-stage")) return;
-      stage.innerHTML = `<img class="lb-img" src="${url}" alt="" draggable="false" />`;
+      if (!stage.isConnected) return;
+      const img = document.createElement("img");
+      img.className = "lb-img";
+      img.alt = "";
+      img.draggable = false;
+      img.src = still ?? url;
+      stage.replaceChildren(img);
+      if (still) watchMotion(img, "content", play => {
+        const next = play ? url : still;
+        if (img.src !== next) img.src = next;
+      });
       downloadBtn.disabled = false;
     })
     .catch(() => {
-      const st = root.querySelector(".lb-stage");
-      if (st) {
+      if (stage.isConnected) {
         // Хотя бы thumb остаётся, если был; иначе — текст ошибки.
-        if (!st.querySelector("img")) st.innerHTML = `<div class="lb-error">${t("chat.ui.loadImageFailed")}</div>`;
-        else st.querySelector("img")?.classList.remove("loading");
+        if (!stage.querySelector("img")) stage.innerHTML = `<div class="lb-error">${t("chat.ui.loadImageFailed")}</div>`;
+        else stage.querySelector("img")?.classList.remove("loading");
       }
     });
 

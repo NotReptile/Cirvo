@@ -1,5 +1,18 @@
 import { uiContext } from "../state";
 import { speakingState } from "./speakingState";
+import { refreshProfileMotion, watchForeground } from "../motion";
+
+let stopWatching: (() => void) | undefined;
+
+function setSpeakingMeterActive(active: boolean): void {
+  if (active && speakingState.speakingTimer === null) {
+    speakingLoop();
+    speakingState.speakingTimer = window.setInterval(speakingLoop, 100);
+  } else if (!active && speakingState.speakingTimer !== null) {
+    window.clearInterval(speakingState.speakingTimer);
+    speakingState.speakingTimer = null;
+  }
+}
 
 // эмпирически: тишина ~3-6, разговор 20+
 const musicSamples = new Float32Array(512);
@@ -21,21 +34,31 @@ export function ensureSpeakingContext(): AudioContext | null {
 }
 
 export function isVoiceSpeaking(sessionId: string): boolean {
-  return speakingState.speakingNodes.get(`peer:${sessionId}`)?.isSpeaking ?? false;
+  const key = sessionId === uiContext.state.voiceSnapshot?.selfSessionId ? "self" : `peer:${sessionId}`;
+  return speakingState.speakingNodes.get(key)?.isSpeaking ?? false;
 }
 
 function showSpeaking(key: string, speaking: boolean): void {
   if (key === "call-remote") {
     uiContext.rootEl.querySelector(".call-video-tile")?.classList.toggle("speaking", speaking);
+    const bar = uiContext.rootEl.querySelector(".call-bar .call-bar-info");
+    if (bar) {
+      bar.classList.toggle("speaking", speaking);
+      refreshProfileMotion(bar);
+    }
     return;
   }
   const sessionId = key === "self" ? uiContext.state.voiceSnapshot?.selfSessionId : key.slice(5);
   if (!sessionId) return;
+  const channelId = uiContext.state.voiceSnapshot?.channelId;
+  if (!channelId) return;
   const sid = CSS.escape(sessionId);
+  const channel = `[data-voice-channel="${CSS.escape(channelId)}"]`;
   for (const element of uiContext.rootEl.querySelectorAll(
-    `[data-voice-tile="${sid}"], [data-voice-inline-session="${sid}"]`,
+    `${channel}[data-voice-tile="${sid}"], ${channel}[data-voice-inline-session="${sid}"]`,
   )) {
     element.classList.toggle("speaking", speaking);
+    refreshProfileMotion(element);
   }
 }
 
@@ -116,11 +139,12 @@ export function refreshSpeakingIndicators(
       showSpeaking(key, false);
     }
   }
-  if (speakingState.speakingNodes.size > 0 && speakingState.speakingTimer === null) {
-    speakingState.speakingTimer = window.setInterval(speakingLoop, 100);
-  } else if (speakingState.speakingNodes.size === 0 && speakingState.speakingTimer !== null) {
-    window.clearInterval(speakingState.speakingTimer);
-    speakingState.speakingTimer = null;
+  if (speakingState.speakingNodes.size > 0) {
+    stopWatching ??= watchForeground(setSpeakingMeterActive);
+  } else {
+    stopWatching?.();
+    stopWatching = undefined;
+    setSpeakingMeterActive(false);
     speakingState.speakingCtx = null;
     void ctx.close().catch(() => {});
   }

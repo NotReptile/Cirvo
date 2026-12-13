@@ -17,8 +17,8 @@ const q1080p30 = { width: 1920, height: 1080, frameRate: 30, maxBitrate: 6_000_0
 const q1440p60 = { width: 2560, height: 1440, frameRate: 60, maxBitrate: 18_000_000 };
 
 describe("режим плавность / чёткость", () => {
-  it("авто: плавность для 60 FPS, баланс для 30", () => {
-    expect(resolveMode("auto", q1080p60)).toBe("smooth");
+  it("авто: сохраняет детали на 1080p60 и QHD, баланс на 1080p30", () => {
+    expect(resolveMode("auto", q1080p60)).toBe("sharp");
     expect(resolveMode("auto", q1440p60)).toBe("sharp");
     expect(resolveMode("auto", q1080p30)).toBe("balanced");
   });
@@ -76,6 +76,20 @@ describe("scaleResolutionDownBy", () => {
 });
 
 describe("параметры sender'а", () => {
+  it.each([
+    ["smooth", "maintain-framerate"], ["sharp", "maintain-resolution"], ["balanced", "balanced"],
+  ] as const)("применяет приоритет %s даже без расширенных полей", async (mode, expected) => {
+    const calls: RTCRtpSendParameters[] = [];
+    const sender = {
+      getParameters: () => ({ encodings: [{}] }),
+      setParameters: async (params: RTCRtpSendParameters) => {
+        calls.push(params);
+        if (calls.length === 1) throw Error("priority unsupported");
+      },
+    } as unknown as RTCRtpSender;
+    await applySenderTuning(sender, q1080p60, mode, []);
+    expect(calls.map(p => p.degradationPreference)).toEqual([expected, expected]);
+  });
   it("задаёт потолки, приоритет и degradationPreference", () => {
     const params = { encodings: [{}] } as unknown as RTCRtpSendParameters;
     buildSendParameters(params, q1440p60, { width: 2560, height: 1440 });

@@ -19,6 +19,7 @@ import { delegate } from "../dom";
 import { t } from "../i18n";
 import { uiContext } from "../state";
 import { escapeHtml } from "../util/html";
+import { applyScreenQuality } from "./screenQuality";
 
 function radioGroup<T extends string>(
   name: string,
@@ -95,7 +96,8 @@ async function refreshStats(): Promise<void> {
   if (statsBusy) return;
   statsBusy = true;
   try {
-    const snap = await uiContext.voiceMgr.collectVideoStats();
+    const manager = uiContext.callMgr.isActive() ? uiContext.callMgr : uiContext.voiceMgr;
+    const snap = await manager.collectVideoStats();
     if (!el.isConnected) return;
     const details = uiContext.rootEl.querySelector<HTMLDetailsElement>("#vs-ss-details")!;
     details.hidden = !snap.out && !snap.inbound.length;
@@ -117,6 +119,20 @@ async function refreshStats(): Promise<void> {
       const size = stream.width && stream.height ? `${stream.width}×${stream.height}` : "—";
       return `<div>${escapeHtml(label)}: ${size} · ${stream.fps ?? "—"} FPS</div>`;
     });
+    if (snap.out?.sourceFps != null) {
+      overview.unshift(`<div>${escapeHtml(t("vs.ss.stats.source"))}: ${snap.out.sourceFps} FPS</div>`);
+    }
+    if (snap.out && snap.recent && snap.recent.length >= 3) {
+      const rows = snap.recent;
+      const summary = (field: "sourceFps" | "fps", label: string) => {
+        const values = rows.map(r => r[field]).filter((n): n is number => n != null);
+        if (values.length < 3) return "";
+        const average = Math.round(values.reduce((sum, n) => sum + n, 0) / values.length);
+        return `${label} ${Math.min(...values)} / ${average}`;
+      };
+      const parts = [summary("sourceFps", t("vs.ss.stats.source")), summary("fps", t("vs.ss.stats.out"))].filter(Boolean);
+      if (parts.length) overview.push(`<div>${escapeHtml(t("vs.ss.stats.recent"))} · ${escapeHtml(parts.join(" · "))}</div>`);
+    }
     el.innerHTML = overview.join("") +
       hints.map((h) => `<div><b>${escapeHtml(h)}</b></div>`).join("");
   } catch {
@@ -137,11 +153,7 @@ export function attachScreenShareSettingsHandlers(): void {
       if (r.checked) {
         updateVoiceSettings({ screenShareMode: r.value as ScreenShareMode });
         // Идёт демонстрация — применяем сразу, без переподключения.
-        if (uiContext.voiceMgr.getSnapshot().screenSharing) {
-          void uiContext.voiceMgr.applyScreenShareQuality(
-            uiContext.SCREEN_SHARE_PRESETS[uiContext.state.screenShareQuality],
-          );
-        }
+        applyScreenQuality();
       }
     },
     "vs-ss-mode",

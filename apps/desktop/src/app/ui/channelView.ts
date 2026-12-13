@@ -34,7 +34,7 @@ import { presenceDotClass, renderAvatar } from "./shell";
 import { resolveVoiceAppearance } from "./profileAppearance";
 import { isVoiceSpeaking } from "./speaking";
 import { voiceDragAttributes } from "./voiceParticipantDrag";
-import { renderVoiceChannelView } from "./voiceView";
+import { renderVoiceChannelView, voiceAudioBadges } from "./voiceView";
 import { canChannel, canWorkspace } from "./capabilities";
 import { channelAgeBadge, needsChannelAgeConfirmation } from "./channelAge";
 
@@ -262,8 +262,9 @@ export function renderVoiceInlineParticipants(channelId: string): string {
     cameraOn?: boolean;
   };
   let participants: P[] = [];
-  const selfSessionId = voice?.selfSessionId ?? null;
-  if (voice && voice.channelId === channelId) {
+  const joined = voice?.channelId === channelId;
+  const selfSessionId = joined ? voice.selfSessionId : null;
+  if (joined) {
     participants = voice.participants;
   } else {
     participants = uiContext.state.voicePeekAll[channelId] ?? [];
@@ -275,7 +276,7 @@ export function renderVoiceInlineParticipants(channelId: string): string {
       const isSelf = selfSessionId !== null && p.sessionId === selfSessionId;
       const live = !!p.screenSharing || (isSelf && !!voice?.screenSharing);
       const camera = isSelf ? !!voice?.cameraOn : !!p.cameraOn;
-      const speaking = p.bot === "music" && isVoiceSpeaking(p.sessionId);
+      const speaking = joined && isVoiceSpeaking(p.sessionId);
       const identity = `
         ${renderAvatar({
           avatarMediaId: appearance.avatarMediaId,
@@ -289,7 +290,8 @@ export function renderVoiceInlineParticipants(channelId: string): string {
         <li class="voice-inline-participant${isSelf ? " self" : ""}${speaking ? " speaking" : ""}" data-voice-inline-session="${escapeHtml(p.sessionId)}" data-voice-user="${escapeHtml(p.userId)}"${p.bot ? ' tabindex="0"' : ""}${voiceDragAttributes(p, channelId, isSelf)}>
           ${p.bot ? identity : `<button type="button" class="voice-inline-profile" data-profile-user="${escapeHtml(p.userId)}" aria-label="${escapeHtml(t("menu.profile"))} ${escapeHtml(name)}">${identity}</button>`}
           ${p.bot === "music" ? `<span class="voice-music-playing" aria-label="${t("voice.music.playing")}" data-tooltip="${t("voice.music.playing")}">${icon("music", { size: 14 })}</span>` : ""}
-          ${live ? `<span class="voice-inline-live" role="img" aria-label="${t("voice.live")}" data-tooltip="${t("voice.live")}"><span class="voice-inline-live-label" aria-hidden="true">${t("voice.live")}</span><span class="voice-inline-live-dot" aria-hidden="true"></span></span>` : ""}
+          ${voiceAudioBadges(p, isSelf)}
+          ${live ? `<span class="voice-inline-live" role="img" aria-label="${t("voice.live")}" data-tooltip="${t("voice.live")}"><span class="voice-inline-live-dot" aria-hidden="true"></span></span>` : ""}
           ${camera ? `<span class="voice-inline-camera" role="img" aria-label="${t("voice.camera.active")}" data-tooltip="${t("voice.camera.active")}">${icon("camera", { size: 14 })}</span>` : ""}
         </li>
       `;

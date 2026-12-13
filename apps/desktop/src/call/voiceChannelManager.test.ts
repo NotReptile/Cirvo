@@ -26,7 +26,7 @@ it("mesh initial/renegotiated offers, ICE, answer, state and leave retain channe
     await peer.pc.onnegotiationneeded();
     expect(send.mock.calls.filter(([event]) => event === "voice.offer")).toHaveLength(2);
     peer.pc.onicecandidate({ candidate: { toJSON: () => ({ candidate: "QA" }) } });
-    await internal.handleOffer({ call_id: "mesh-call", from_session_id: "peer-session", sdp: { type: "offer", sdp: "QA" } });
+    await internal.handleOffer({ call_id: peer.callId, from_session_id: "peer-session", sdp: { type: "offer", sdp: "QA" } });
     await manager.leave();
     for (const event of ["voice.offer", "voice.ice", "voice.answer", "voice.state", "voice.hangup"]) {
       expect(send).toHaveBeenCalledWith(event, expect.objectContaining({ channel_id: "voice-channel", target_session_id: "peer-session" }));

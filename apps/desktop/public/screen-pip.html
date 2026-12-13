@@ -30,7 +30,6 @@
         touch-action: none;
       }
       [data-pip-caption] > * { pointer-events: none; }
-      [data-pip-caption] strong { flex: none; font-weight: 600; }
       [data-pip-title] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e4e6ed; }
       button {
         display: grid;
@@ -46,29 +45,12 @@
       }
       button:hover, button:focus-visible { background: #ffffff30; }
       button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
-      [data-pip-live] {
-        position: absolute;
-        bottom: 10px;
-        left: 12px;
-        display: flex;
-        align-items: center;
-        gap: 6px;
-        padding: 2px 6px;
-        border-radius: 4px;
-        background: #101117c0;
-        pointer-events: none;
-        opacity: 0;
-      }
-      [data-pip-live]::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #fb7185; }
-      body:hover [data-pip-live], body:focus-within [data-pip-live] { opacity: 1; }
     </style>
   </head>
   <body>
     <video autoplay muted playsinline disablepictureinpicture></video>
     <header>
       <div data-pip-caption>
-        <strong>Cirvo</strong>
-        <span aria-hidden="true">·</span>
         <span data-pip-title></span>
       </div>
       <button type="button" data-pip-close aria-label="Закрыть">
@@ -77,6 +59,5 @@
         </svg>
       </button>
     </header>
-    <span data-pip-live></span>
   </body>
 </html>

@@ -25,6 +25,7 @@ export const ringtones: Record<Exclude<Ringtone, "custom">, Phrase> = {
 };
 
 export const voiceSounds: Record<Exclude<LocalVoiceSound, "off">, Phrase> = {
+  move: { timbre: "keys", notes: [[67, 0, .21, .74], [64, .09, .22], [72, .19, .32, .82]] },
   rise: { timbre: "keys", notes: [[60, 0, .38], [67, .16, .40], [72, .32, .56], [76, .40, .44, .54]] },
   fall: { timbre: "keys", notes: [[72, 0, .38], [67, .17, .42], [64, .34, .45], [60, .48, .50, .68]] },
   bell: { timbre: "bell", notes: [[69, 0, .64], [76, .12, .61, .68], [81, .29, .52, .47]] },

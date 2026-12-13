@@ -35,6 +35,14 @@ const outbound = (ts: number, bytes: number, frames: number, extra: Row = {}): R
 ];
 
 describe("разбор статистики отправки", () => {
+  it("reports actual screen source FPS independently of the encoded stream and camera", () => {
+    const rows = outbound(1000, 100, 1, { mediaSourceId: "screen" });
+    rows.push({ id: "camera", type: "media-source", framesPerSecond: 30 },
+      { id: "screen", type: "media-source", framesPerSecond: 60 });
+    expect(summarizeReport(report(rows), new Map()).out).toMatchObject({ fps: 58, sourceFps: 60 });
+    rows.pop();
+    expect(summarizeReport(report(rows), new Map()).out?.sourceFps).toBeNull();
+  });
   it("uses the transport selected for this screen even when another pair is nominated", () => {
     const rows = outbound(1000, 100, 1, { transportId: "T" });
     rows.push({ id: "T", type: "transport", selectedCandidatePairId: "CP" },
