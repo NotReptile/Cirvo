@@ -14,8 +14,10 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 
 import { escapeHtml } from "../util/html";
+import { catalogBack, catalogScroll, catalogTile, restoreCatalogScroll } from "./appearanceCatalog";
 
 let showAllThemes = false;
+let themeScroll = 0;
 
 // I.5: тема, accent, density, группировка, цвета ролей. Все изменения —
 // сразу пишутся через updateAppearance() (которое триггерит applyAppearance()
@@ -83,13 +85,13 @@ export function renderSettingsAppearanceTab(): string {
   const accentDisplay = s.accent || t("ap.accent.default");
 
   if (showAllThemes) return `<section class="settings-section appearance-catalog">
-    <button class="ghost" id="ap-theme-catalog" aria-expanded="true">‹ ${t("ap.theme.title")}</button>
-    <h3>${t("ap.theme.all")}</h3><div class="theme-grid">${themeCards}</div></section>`;
+    ${catalogBack(t("ap.theme.all"), 'id="ap-theme-catalog" aria-expanded="true"')}
+    <div class="theme-grid">${themeCards}</div></section>`;
   return `
     <div class="settings-section">
       <h3>${t("ap.theme.title")}</h3>
       <div class="theme-grid">${themeCards}
-        ${!showAllThemes ? `<button type="button" class="theme-tile theme-catalog" id="ap-theme-catalog" aria-expanded="false"><span>${t("ap.theme.all")}</span></button>` : ""}
+        ${catalogTile(t("ap.theme.all"), themeOpts.length, 'id="ap-theme-catalog" aria-expanded="false"')}
       </div>
       ${hasThemeBackdrop(s.theme) ? `<div class="glass-options">
         <div class="wallpaper-preview">
@@ -144,6 +146,7 @@ export function renderSettingsAppearanceTab(): string {
       <label class="settings-check"><input id="ap-motion" type="checkbox" ${s.reduceMotion ? "checked" : ""} /><span>${t("ap.motion")}</span></label>
       <div class="settings-row" style="display:flex; gap:8px; align-items:center;">
         <select id="ap-gif-avatars" class="settings-select">
+          <option value="smart" ${s.gifAvatars === "smart" ? "selected" : ""}>${t("ap.gif.smart")}</option>
           <option value="always" ${s.gifAvatars === "always" ? "selected" : ""}>${t("ap.gif.always")}</option>
           <option value="hover" ${s.gifAvatars === "hover" ? "selected" : ""}>${t("ap.gif.hover")}</option>
           <option value="never" ${s.gifAvatars === "never" ? "selected" : ""}>${t("ap.gif.never")}</option>
@@ -164,9 +167,11 @@ export function attachSettingsAppearanceHandlers(): void {
     { showAllThemes = false; return; }
   syncWallpaperPreview();
   delegate(uiContext.rootEl, "#ap-theme-catalog", "click", () => {
+    if (!showAllThemes) themeScroll = catalogScroll(uiContext.rootEl);
     showAllThemes = !showAllThemes;
     render();
-    uiContext.rootEl.querySelector<HTMLButtonElement>("#ap-theme-catalog")?.focus();
+    uiContext.rootEl.querySelector<HTMLButtonElement>("#ap-theme-catalog")?.focus({ preventScroll: true });
+    restoreCatalogScroll(uiContext.rootEl, showAllThemes ? 0 : themeScroll);
   }, "theme-catalog");
   delegate<HTMLInputElement, "change">(
     uiContext.rootEl,
@@ -260,8 +265,6 @@ export function attachSettingsAppearanceHandlers(): void {
         "bind-356686",
       )
     : undefined;
-  // I.14: режим анимации аватаров. render() пересоздаёт avatar-слоты —
-  // attachAvatarSlots перезаполнит их уже в новом режиме.
   uiContext.rootEl.querySelector<HTMLSelectElement>("#ap-gif-avatars")
     ? bindEvent(
         uiContext.rootEl.querySelector<HTMLSelectElement>("#ap-gif-avatars"),
@@ -271,7 +274,6 @@ export function attachSettingsAppearanceHandlers(): void {
             gifAvatars: (e.currentTarget as HTMLSelectElement)
               .value as GifAvatarsMode,
           });
-          render();
         },
         "bind-357019",
       )

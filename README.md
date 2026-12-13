@@ -97,7 +97,7 @@ npm ci
 npm run dev:desktop      # Vite dev server on http://127.0.0.1:1420
 ```
 
-The [local development runbook](docs/runbooks/local-development.md) explains how to load the environment and test message delivery (in Russian).
+The [local development runbook](docs/runbooks/local-development.en.md) explains how to load the environment and test message delivery.
 
 ## Desktop client
 
@@ -130,7 +130,7 @@ npm --workspace apps/desktop run tauri build    # Windows exe; needs Rust and a 
 
 ## Documentation
 
-Start at the [documentation index](docs/README.md). The detailed runbooks are in Russian.
+Start at the [documentation index](docs/README.en.md). Links to guides available only in Russian are marked.
 
 ## Contributing
 

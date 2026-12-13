@@ -561,7 +561,7 @@ test("light theme fits supported window sizes with an active call", async ({
   await page.screenshot({ path: "../../dev-notes/perf/light-call-1920.png" });
 });
 
-test("RNNoise worklet and MediaPipe WASM load under the release CSP", async ({
+test("GTCRN, RNNoise and MediaPipe WASM load under the release CSP", async ({
   page,
 }) => {
   await page.context().grantPermissions(["microphone", "camera"]);
@@ -580,15 +580,20 @@ test("RNNoise worklet and MediaPipe WASM load under the release CSP", async ({
     });
     const audio = await navigator.mediaDevices.getUserMedia({ audio: true });
     const mic = await media.wrapMicStream(audio);
+    const enhanced = mic.active;
+    mic.dispose();
+    media.updateVoiceSettings({ denoiserMode: "rnnoise" });
+    const legacy = await media.wrapMicStream(await navigator.mediaDevices.getUserMedia({ audio: true }));
     const camera = await navigator.mediaDevices.getUserMedia({
       video: { width: 320, height: 240 },
     });
     const effect = await media.wrapCameraTrack(camera.getVideoTracks()[0]);
-    const active = { mic: mic.active, camera: effect.active };
-    mic.dispose();
+    const active = { mic: enhanced, legacy: legacy.active, camera: effect.active };
+    legacy.dispose();
     effect.dispose();
     return active;
   });
   expect(result.mic).toBeTruthy();
+  expect(result.legacy).toBeTruthy();
   expect(result.camera).toBeTruthy();
 });

@@ -11,6 +11,8 @@ import {
   updateVoiceSettings,
 } from "../../call/voiceSettings";
 import { bindEvent, delegate } from "../dom";
+import { watchForeground } from "../motion";
+import { wrapMicStream, type MicPipeline } from "../../call/denoiser";
 import { describeError } from "../errors";
 import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
@@ -23,6 +25,8 @@ import {
 } from "./settingsScreenShare";
 
 let micGeneration = 0;
+let stopWatchingMeter: (() => void) | undefined;
+let meterPipeline: MicPipeline | null = null;
 let camGeneration = 0;
 let deviceGeneration = 0;
 let micPending = false;
@@ -133,6 +137,7 @@ export function renderSettingsVoiceTab(): string {
           <div id="vs-meter-fill" class="vs-meter-fill"></div>
         </div>
       </div>
+      <small class="settings-hint">${t("vs.mictest.hint")}</small>
       ${
         needPerm && !micTesting
           ? `<small class="settings-hint">${t("vs.needperm")}</small>`
@@ -233,24 +238,12 @@ export function renderSettingsVoiceTab(): string {
   `;
 }
 
-// I.3 + N.2/N.4: блок выбора режима шумоподавления. Опции:
-// - off               — никакого NS, голос идёт «как есть» (полезно для
-//                       музыкальных стримов / гитары — браузерный NS режет
-//                       обертоны).
-// - browser           — нативный WebRTC-стек Chromium (NS3). Дефолт.
-//                       Хорошо чистит вентилятор/клавиатуру/эхо.
-// - cirvo            — RNNoise (ML) через AudioWorklet, denoiser.ts.
-//                       Слайдер интенсивности = dry/wet микс.
-// - cirvo-aggressive — нативный NS + RNNoise на 100% поверх; для сложных
-//                       шумов (кафе, улица, открытое окно).
-//
-// Slider intensity 0-100 виден всегда, но активен только для cirvo:
-// browser-NS не принимает intensity, aggressive всегда работает на 100%.
-// Смена режима применяется со следующего звонка; интенсивность — на лету.
+// Менять режим и интенсивность можно во время звонка.
 export function renderDenoiserBlock(s: VoiceSettings): string {
   const modes: { id: DenoiserMode; label: string; sub: string }[] = [
     { id: "off", label: t("vs.dn.off"), sub: t("vs.dn.off.sub") },
     { id: "browser", label: t("vs.dn.browser"), sub: t("vs.dn.browser.sub") },
+    { id: "rnnoise", label: "RNNoise", sub: t("vs.dn.rnnoise.sub") },
     { id: "cirvo", label: t("vs.dn.cirvo"), sub: t("vs.dn.cirvo.sub") },
     {
       id: "cirvo-aggressive",
@@ -284,8 +277,8 @@ export function renderDenoiserBlock(s: VoiceSettings): string {
                value="${s.denoiserIntensity}" ${intensityActive ? "" : "disabled"} />
         <span id="vs-denoiser-intensity-val" class="settings-slider-val">${s.denoiserIntensity}%</span>
       </div>
-
     </div>
+    ${intensityActive ? `<small class="settings-hint">${t("vs.dn.intensity.active")}</small>` : ""}
   `;
 }
 
@@ -319,7 +312,15 @@ export async function startMicTest(): Promise<void> {
       stopStream(stream);
       return;
     }
-    uiContext._micTestStream = stream;
+    const pipeline = await wrapMicStream(stream, message => {
+      if (generation === micGeneration) uiContext.state.status = message;
+    });
+    if (generation !== micGeneration || !voiceTabActive()) {
+      pipeline.dispose();
+      return;
+    }
+    meterPipeline = pipeline;
+    uiContext._micTestStream = pipeline.stream;
   } catch (err) {
     if (generation === micGeneration && voiceTabActive()) {
       uiContext.state.status = describeError(err);
@@ -356,7 +357,10 @@ export async function startMicTest(): Promise<void> {
       if (fill) fill.style.width = `${Math.min(100, avg * 200)}%`;
       uiContext._micTestRaf = requestAnimationFrame(loop);
     };
-    uiContext._micTestRaf = requestAnimationFrame(loop);
+    stopWatchingMeter = watchForeground(active => {
+      if (uiContext._micTestRaf !== null) cancelAnimationFrame(uiContext._micTestRaf);
+      uiContext._micTestRaf = active ? requestAnimationFrame(loop) : null;
+    });
     // Освежим имена устройств — теперь labels доступны.
     refreshSettingsDevices();
     render();
@@ -709,6 +713,8 @@ export function ensureVoiceSettingsSubscribed(): void {
 }
 
 export function stopMicTest(): void {
+  stopWatchingMeter?.();
+  stopWatchingMeter = undefined;
   ++micGeneration;
   micPending = false;
   if (uiContext._micTestRaf !== null) {
@@ -721,7 +727,11 @@ export function stopMicTest(): void {
     void uiContext._micTestAudioCtx.close().catch(() => {});
     uiContext._micTestAudioCtx = null;
   }
-  if (uiContext._micTestStream) {
+  if (meterPipeline) {
+    meterPipeline.dispose();
+    meterPipeline = null;
+    uiContext._micTestStream = null;
+  } else if (uiContext._micTestStream) {
     for (const t of uiContext._micTestStream.getTracks()) t.stop();
     uiContext._micTestStream = null;
   }

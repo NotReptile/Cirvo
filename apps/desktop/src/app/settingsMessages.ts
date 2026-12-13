@@ -2,7 +2,6 @@ export const settingsMessages = {
   ru: {
     "voice.pip.playingElsewhere": "Демонстрация открыта в отдельном окне",
     "voice.pip.return": "Вернуть демонстрацию в канал",
-    "voice.pip.live": "Эфир",
     "voice.pin.focus": "Закрепить эту демонстрацию крупно для себя",
     "voice.pin.release": "Открепить демонстрацию и вернуть общую раскладку",
     "voice.tile.micMuted": "Микрофон выключен",
@@ -81,7 +80,6 @@ export const settingsMessages = {
   en: {
     "voice.pip.playingElsewhere": "Screen share is playing in a separate window",
     "voice.pip.return": "Return screen share to channel",
-    "voice.pip.live": "Live",
     "voice.pin.focus": "Keep this share in the main view for me",
     "voice.pin.release": "Unpin this share and return to the gallery",
     "voice.tile.micMuted": "Microphone muted",

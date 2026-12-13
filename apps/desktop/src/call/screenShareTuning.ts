@@ -57,7 +57,9 @@ export function resolveMode(
 ): ResolvedScreenShareMode {
   if (mode === "smooth") return "smooth";
   if (mode === "sharp") return "sharp";
-  if (quality.height >= 1440) return "sharp";
+  // With desktop detail at 1080p60, automatic framerate priority can turn
+  // even a local stream into 480×270. Reserve that trade-off for explicit motion.
+  if (quality.height >= 1440 || (quality.height >= 1080 && quality.frameRate >= 60)) return "sharp";
   return quality.frameRate >= 60 ? "smooth" : "balanced";
 }
 
@@ -111,6 +113,8 @@ export function buildSendParameters(
   params: RTCRtpSendParameters,
   quality: ScreenShareQualityLike,
   source?: { width?: number; height?: number } | null,
+  mode: ResolvedScreenShareMode = resolveMode("auto", quality),
+  priority = true,
 ): RTCRtpSendParameters {
   if (!params.encodings || params.encodings.length === 0) {
     params.encodings = [{}];
@@ -119,10 +123,12 @@ export function buildSendParameters(
   enc.maxBitrate = quality.maxBitrate;
   enc.maxFramerate = quality.frameRate;
   enc.scaleResolutionDownBy = scaleDownFor(quality, source);
-  enc.networkPriority = "high";
-  enc.priority = "high";
-  (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
-    "maintain-resolution";
+  if (priority) {
+    enc.networkPriority = "high";
+    enc.priority = "high";
+  }
+  params.degradationPreference = mode === "smooth" ? "maintain-framerate"
+    : mode === "sharp" ? "maintain-resolution" : "balanced";
   return params;
 }
 
@@ -151,21 +157,13 @@ export async function applySenderTuning(
   const settings = sender.track?.getSettings?.();
   if (sender.track) applyContentHint(sender.track, mode);
   const source = settings ? { width: settings.width, height: settings.height } : null;
-  const attempt = async (full: boolean): Promise<void> => {
-    const params = sender.getParameters();
-    if (full) {
-      buildSendParameters(params, quality, source);
-    } else {
-      if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
-      params.encodings[0].maxBitrate = quality.maxBitrate;
-      params.encodings[0].maxFramerate = quality.frameRate;
-      params.encodings[0].scaleResolutionDownBy = scaleDownFor(quality, source);
-      params.degradationPreference = "maintain-resolution";
-    }
+  const attempt = async (full: boolean, preferMode = true): Promise<void> => {
+    const params = buildSendParameters(sender.getParameters(), quality, source, mode, full);
+    if (!preferMode) delete params.degradationPreference;
     await sender.setParameters(params);
   };
   const tryOnce = async (): Promise<boolean> => {
-    if (latestTuning.get(sender) !== request) return true;
+    if (latestTuning.get(sender) !== request || sender.track?.readyState === "ended") return true;
     try {
       await attempt(true);
       return true;
@@ -174,7 +172,11 @@ export async function applySenderTuning(
       try {
         await attempt(false);
         return true;
-      } catch {
+      } catch (error) {
+        if (latestTuning.get(sender) !== request) return true;
+        if (error instanceof TypeError || (error instanceof Error && error.name === "NotSupportedError")) {
+          try { await attempt(false, false); return true; } catch { /* retry after negotiation */ }
+        }
         return false;
       }
     }

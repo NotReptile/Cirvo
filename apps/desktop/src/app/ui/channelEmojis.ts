@@ -1,9 +1,10 @@
 import { t } from "../i18n";
 import type { EmojiLibrary, LibraryEmoji } from "../emojiPicker";
-import { mediaBlobCache } from "../mediaCache";
+import { sessionMediaCache } from "../mediaCache";
 import { uiContext } from "../state";
 import type { PendingUpload } from "../types";
 import { canWorkspace } from "./capabilities";
+import { bindMotionImage } from "./motionImage";
 
 export function channelEmojiLibrary(): EmojiLibrary {
   const client = uiContext.httpClient;
@@ -66,42 +67,28 @@ async function prepareEmojiFile(file: File): Promise<File> {
   }
 }
 
-const pendingEmojiImages = new Map<string, Promise<string>>();
 export function hydrateChannelEmojis(fragment: ParentNode): void {
-  const targets = fragment instanceof HTMLElement && fragment.matches("[data-emoji-media], [data-server-icon]")
-    ? [fragment] : Array.from(fragment.querySelectorAll<HTMLElement>("[data-emoji-media], [data-server-icon]"));
+  const selector = "[data-emoji-media], [data-server-icon]";
+  const targets = fragment instanceof HTMLElement && fragment.matches(selector)
+    ? [fragment] : Array.from(fragment.querySelectorAll<HTMLElement>(selector));
   if (!targets.length) return;
-  const client = uiContext.httpClient;
-  const sessionId = client.getTokens()?.sessionId;
+  const images = sessionMediaCache(uiContext.httpClient);
   targets.forEach((slot) => {
-    if (slot.querySelector("img") || slot.dataset.emojiLoading) return;
-    const url = slot.dataset.serverIcon ? `/api/v1/media/${slot.dataset.serverIcon}` : `/api/v1/emojis/${slot.dataset.emojiMedia}`;
-    const apply = (src: string) => {
-      if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId || !slot.isConnected) return;
+    if (slot.querySelector("img")) return;
+    const id = slot.dataset.serverIcon ?? slot.dataset.emojiMedia;
+    if (!id) return;
+    const server = !!slot.dataset.serverIcon;
+    const url = server ? `/api/v1/media/${id}` : `/api/v1/emojis/${id}`;
+    images.hydrate(slot, url, server ? "avatar" : "emoji", () =>
+      id === (server ? slot.dataset.serverIcon : slot.dataset.emojiMedia),
+    (media, cache) => {
       const img = document.createElement("img");
-      img.src = src;
       img.alt = "";
       slot.replaceChildren(img);
-    };
-    const cached = mediaBlobCache.get(url);
-    if (cached) {
-      apply(cached);
-      return;
-    }
-    const key = `${sessionId}:${url}`;
-    let request = pendingEmojiImages.get(key);
-    if (!request) {
-      request = client.getBlob(url).then((blob) => {
-        if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId) return "";
-        const src = URL.createObjectURL(blob);
-        mediaBlobCache.set(url, src);
-        return src;
-      }).finally(() => pendingEmojiImages.delete(key));
-      pendingEmojiImages.set(key, request);
-    }
-    slot.dataset.emojiLoading = "true";
-    void request.then((src) => { if (src) apply(src); }).catch(() => {
+      bindMotionImage(cache, img, media, server ? "server" : "content");
+      if (slot.title === t("emoji.unavailable")) slot.removeAttribute("title");
+    }, () => {
       slot.title = t("emoji.unavailable");
-    }).finally(() => { delete slot.dataset.emojiLoading; });
+    });
   });
 }

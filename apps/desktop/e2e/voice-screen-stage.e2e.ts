@@ -55,8 +55,8 @@ test("the Cirvo popup names the selected share and receives only the video track
   await tile.locator(pip).click();
   const popup = await pendingPopup;
   await expect(popup).toHaveTitle("Демонстрация экрана · Мария — Cirvo");
-  await expect(popup.locator("[data-pip-caption]")).toHaveText("Cirvo · Демонстрация экрана · Мария");
-  await expect(popup.locator("[data-pip-live]")).toHaveText("Эфир");
+  await expect(popup.locator("[data-pip-caption]")).toHaveText("Мария");
+  await expect(popup.locator("[data-pip-live]")).toHaveCount(0);
   await expect(popup.getByRole("button")).toHaveCount(1);
   await expect.poll(() => popup.locator("video").evaluate(v => (v as HTMLVideoElement).videoWidth)).toBeGreaterThan(0);
   expect(await popup.locator("video").evaluate(v => {
@@ -333,6 +333,25 @@ test("local stop and local or remote track endings close the viewing modes", asy
   await expect(page.locator('[data-voice-tile="self"] video')).toBeVisible();
 });
 
+test("blur stops rendering the sender's stage preview without interrupting either stream", async ({ page }) => {
+  const self = page.locator(local);
+  const ownVideo = self.locator("video");
+  await expect.poll(() => ownVideo.evaluate((v: HTMLVideoElement) => v.readyState >= 2)).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(self.getByText("Демонстрация продолжается")).toBeVisible();
+  await page.evaluate(() => (window as any).__CIRVO_QA__.render());
+  await expect(self.getByText("Предпросмотр на паузе")).toBeVisible();
+  expect(await ownVideo.evaluate((v: HTMLVideoElement) => [v.paused, v.srcObject === null])).toEqual([true, true]);
+  expect(await page.locator(peer).locator("video").evaluate((v: HTMLVideoElement) => !!v.srcObject && !v.paused)).toBe(true);
+  expect(await page.evaluate(() => {
+    const track = (window as any).__voiceStage.sources.localScreen.getVideoTracks()[0];
+    return [track.enabled, track.readyState];
+  })).toEqual([true, "live"]);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => ownVideo.evaluate((v: HTMLVideoElement) =>
+    v.srcObject === (window as any).__voiceStage.sources.localScreen && !v.paused)).toBe(true);
+});
+
 test("PiP falls back inside the app, and blur pauses only the chat preview", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 800, height: 600 });
   await page.evaluate(() => {
@@ -357,9 +376,9 @@ test("PiP falls back inside the app, and blur pauses only the chat preview", asy
   });
   await expect(page.getByText("Предпросмотр на паузе")).toBeVisible();
   expect(await preview.evaluate((video: HTMLVideoElement) => {
-    const track = (video.srcObject as MediaStream).getVideoTracks()[0];
-    return { paused: video.paused, enabled: track.enabled, ready: track.readyState };
-  })).toEqual({ paused: true, enabled: true, ready: "live" });
+    const track = (window as any).__voiceStage.sources.localScreen.getVideoTracks()[0];
+    return { paused: video.paused, detached: !video.srcObject, enabled: track.enabled, ready: track.readyState };
+  })).toEqual({ paused: true, detached: true, enabled: true, ready: "live" });
   await page.screenshot({ path: testInfo.outputPath("voice-chat-preview-paused.png") });
   await page.evaluate(() => {
     Object.defineProperty(document, "hasFocus", { configurable: true, value: () => true });
@@ -432,8 +451,11 @@ test("participant tiles show microphone and headphone states independently", asy
     qa.render();
   }, patch);
   await update({selfMuted: true});
+  const row = page.locator('[data-voice-inline-session="peer"]');
+  await expect(row.getByRole("img", {name: "Микрофон выключен", exact: true})).toBeVisible();
   await expect(tile.getByRole("img", {name: "Микрофон выключен", exact: true})).toBeVisible();
   await update({selfMuted: false, selfDeafened: true});
+  await expect(row.getByRole("img", {name: "Звук выключен", exact: true})).toBeVisible();
   await expect(tile.getByRole("img", {name: "Звук выключен", exact: true})).toBeVisible();
   await expect(tile.getByRole("img", {name: "Микрофон выключен", exact: true})).toHaveCount(0);
   await update({selfDeafened: false, serverMuted: true});

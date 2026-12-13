@@ -89,9 +89,9 @@ It is not responsible for canonical message persistence, workspace membership or
 2. Клиент получает тикет: `POST /api/v1/channels/{channelId}/voice/sfu-ticket` (только для участника канала; TTL 30 с, одноразовый).
 3. Клиент открывает `wss://<domain>/sfu/ws?ticket=...` (через Caddy). SFU проверяет тикет, живую сессию и строку в `channel_participants`.
 4. Publisher PC: клиент - offerer (`pub.offer` / `pub.answer`). Subscriber PC: сервер - offerer (`sub.offer` / `sub.answer`). Разделение исключает glare. Кандидаты: `pub.ice`, `sub.ice`.
-5. RTP клиентов принимается на один UDP-порт `CIRVO_SFU_UDP_PORT` (мимо Caddy) и пересылается подписчикам комнаты без транскодинга. Пока жив видеотрек, SFU раз в 2 секунды шлёт паблишеру PLI, чтобы новые зрители получили keyframe.
+5. SFU принимает RTP на одном UDP-порту `CIRVO_SFU_UDP_PORT` в обход Caddy и пересылает подписчикам без перекодирования. При подключении зрителя и запросах PLI/FIR от получателей SFU запрашивает ключевой кадр у отправителя и объединяет частые запросы. Дополнительный запрос раз в 30 секунд применяется только к видео вне демонстрации экрана.
 
-В коде SFU нет simulcast, серверного mute и active speaker (см. `services/sfu/internal/rtc`).
+Серверная модерация применяется при пересылке. Mute блокирует исходящий звук участника, deafen блокирует входящий звук для этого подписчика, включая музыку. См. `services/sfu/internal/rtc/moderation.go` и `peer.go`.
 
 ## Client Call State Machine
 
@@ -101,7 +101,7 @@ States: `idle` → (`outgoing` | `incoming`) → `connecting` → `active` → `
 
 - One concurrent call. A second `call.invite` while not idle is auto-replied with `call.hangup{reason:"busy"}`.
 - ICE candidates received before `setRemoteDescription` are queued and drained.
-- Звонок начинается как аудио: `getUserMedia({ audio, video: false })` с constraints из `voiceSettings.ts` и опциональным шумоподавлением (`denoiser.ts`). Камера (`toggleCamera`) и демонстрация экрана (`toggleScreenShare`) включаются во время звонка и делят один video sender, поэтому одновременно работает только одно из них.
+- Звонок начинается со звука через `getUserMedia({ audio, video: false })` с настройками из `voiceSettings.ts` и опциональным шумоподавлением (`denoiser.ts`). В личном звонке запуск демонстрации заменяет камеру после успешного выбора источника. В канале камера и экран могут работать одновременно.
 - UI consumes immutable `CallSnapshot` via `subscribe(listener)` and never touches `RTCPeerConnection`. `MediaStream` менеджеры отдают UI только для отображения (`getLocalStream` / `getRemoteStream`).
 
 `VoiceChannelManager` (`voiceChannelManager.ts`) работает по той же схеме для voice-каналов. Состояния: `idle`, `joining`, `active`, `media-reconnecting`, `leaving`. В SFU-режиме медиа ведёт `SfuSession` (`sfuSession.ts`).
@@ -110,8 +110,10 @@ States: `idle` → (`outgoing` | `incoming`) → `connecting` → `active` → `
 
 - Камера: constraints из `voiceSettings.ts`; размытие фона через Mediapipe (`videoEffects.ts`) с прозрачным fallback на исходный трек.
 - Демонстрация экрана: если доступен Tauri-захват (`tauriScreenCapture.ts`, Rust-команды `screen_*`), используется собственный picker и pipeline без браузерной плашки. Иначе (web, Firefox/Safari, ошибка команды) - `getDisplayMedia`. Системный звук демонстрации (`screenAudio.ts`) есть только на Windows.
-- Качество демонстрации задаётся пресетом `ScreenShareQuality` (разрешение, fps, `maxBitrate`); он применяется через `setParameters` на video sender.
+- `ScreenShareSession` управляет захватом, звуком экрана и освобождением треков в обоих типах звонков. Пресет задаёт пределы разрешения, частоты и битрейта. При смене пресета во время эфира клиент обновляет захват и параметры отправки. Режим плавности задаёт `maintain-framerate`, чёткости — `maintain-resolution`. При несовместимости WebView2 клиент повторяет настройку без неподдерживаемых полей. Кодек согласуется при запуске.
 
 ## Media recovery
+
+В активном личном звонке при `disconnected` или `failed` клиент показывает восстановление связи и ждёт 5 секунд. Затем `PeerRecovery` допускает две попытки ICE Restart с интервалом ожидания 8 секунд на каждую. Действующие медиатреки сохраняются. Возврат связи или завершение звонка останавливает таймеры. В mesh восстановление выполняется отдельно для каждого соединения. Для этого поведения обновите оба клиента.
 
 SFU is the production voice/video/screen transport. Initial SFU failure rolls back the voice membership. After activation, signaling or ICE failure moves the client to `media-reconnecting`; publisher/subscriber PCs are rebuilt with fresh credentials and current local tracks using exponential backoff (500 мс * 2^n, не больше 30 с). Mesh is an explicit development fallback only.

@@ -4,8 +4,8 @@ import {flagMarkup} from "../flags";
 import { emojiImage, emojiLabel, replaceEmojiTokens } from "../emojiToken";
 import { canChannel, canWorkspace } from "./capabilities";
 import { icon } from "../icons";
-import { openLightbox } from "../lightbox";
-import { mediaBlobCache } from "../mediaCache";
+import { closeLightbox, openLightbox } from "../lightbox";
+import { sessionMediaCache } from "../mediaCache";
 import { renderAssistantBody, renderBody as renderMessageBody } from "../messageBody";
 import { uiContext } from "../state";
 import type {
@@ -54,23 +54,24 @@ export function renderPendingUploads(uploads: PendingUpload[] = []): string {
   `;
 }
 
-// Wave 2: лайтбокс по клику на превью. Thumb уже в mediaBlobCache (его
-// загрузил attach-image loop); оригинал тянем лениво через httpClient
-// (media-endpoint требует Authorization) и кешируем в тот же LRU.
 export function openImageLightbox(slot: HTMLDivElement): void {
-  const thumbKey = slot.dataset.mediaUrl;
   const fullUrl = slot.dataset.fullUrl;
   if (!fullUrl) return;
+  const images = sessionMediaCache(uiContext.httpClient);
+  const preview = slot.querySelector("img");
+  const thumb = preview && images.boundImage(preview);
   openLightbox({
-    thumbUrl: thumbKey ? (mediaBlobCache.get(thumbKey) ?? null) : null,
+    thumbUrl: thumb ? preview.src : null,
     filename: slot.dataset.filename || "image",
     loadFull: async () => {
-      const cached = mediaBlobCache.get(fullUrl);
-      if (cached) return cached;
-      const blob = await uiContext.httpClient.getBlob(fullUrl);
-      const blobUrl = URL.createObjectURL(blob);
-      mediaBlobCache.set(fullUrl, blobUrl);
-      return blobUrl;
+      const owner = document.querySelector("#cirvo-lightbox .lb-backdrop")!;
+      images.bind(owner, thumb ? [thumb.image] : [], closeLightbox);
+      const original = thumb && slot.dataset.mediaUrl === fullUrl
+        ? thumb
+        : await images.load(fullUrl, "original");
+      if (!owner.isConnected || !images.isActive) throw new DOMException("Lightbox closed", "AbortError");
+      const [url, still] = images.bind(owner, original.still ? [original.image, original.still] : [original.image], closeLightbox);
+      return { url, still };
     },
   });
 }

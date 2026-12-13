@@ -11,6 +11,7 @@ import { selectChannel } from "./loaders";
 import { resolveVoiceAppearance } from "./profileAppearance";
 import { closeVoiceFullscreen } from "./voiceFullscreen";
 import { setStageContext } from "./voiceLayout";
+import { bindLocalPreview, previewNotice } from "./localPreview";
 
 export type StageVideoSlot = "camera" | "screen";
 
@@ -19,8 +20,6 @@ let nativeVideo: HTMLVideoElement | null = null;
 let cirvoPip: { sessionId: string; window: NonNullable<ReturnType<typeof openCirvoScreenPip>> } | null = null;
 let pipRequest = 0;
 let callKey = "";
-let focusListenersInstalled = false;
-let previewPaused = false;
 let voiceRoom: { channelId: string; workspaceId: string } | null = null;
 const watchedTracks = new WeakSet<MediaStreamTrack>();
 const endedScreens = new Set<string>();
@@ -155,15 +154,14 @@ function bindPipTrack(video: HTMLVideoElement, sessionId: string): boolean {
 function updateCirvoPipTitle(doc: Document, sessionId: string): void {
   const participant = uiContext.state.voiceSnapshot?.participants.find(p => p.sessionId === sessionId);
   const label = t("voice.stage.screen");
-  const caption = participant ? `${label} · ${resolveVoiceAppearance(participant).name}` : label;
+  const name = participant ? resolveVoiceAppearance(participant).name : label;
+  const caption = participant ? `${label} · ${name}` : label;
   const title = `${caption} — Cirvo`;
   if (doc.title !== title) doc.title = title;
   doc.documentElement.lang = document.documentElement.lang;
   const titleText = doc.querySelector("[data-pip-title]");
-  const live = doc.querySelector("[data-pip-live]");
   const close = doc.querySelector("[data-pip-close]");
-  if (titleText && titleText.textContent !== caption) titleText.textContent = caption;
-  if (live) live.textContent = t("voice.pip.live");
+  if (titleText && titleText.textContent !== name) titleText.textContent = name;
   if (close) close.setAttribute("aria-label", t("voice.pip.return"));
 }
 
@@ -271,43 +269,21 @@ export function renderVoiceOverlays(): string {
         ${voiceRoom ? `<button type="button" class="ghost" data-voice-preview-jump="${escapeHtml(snapshot.channelId)}" aria-label="${t("voice.stage.back")}" data-tooltip="${t("voice.stage.back")}">${icon("maximize", { size: 15 })}</button>` : ""}
       </header>
       <video data-floating-voice-self="${ownSlot}" autoplay muted playsinline disablepictureinpicture></video>
-      <span class="voice-preview-paused" ${previewPaused ? "" : "hidden"}>${t("voice.stage.preview_paused")}</span>
+      ${previewNotice(ownSlot === "screen")}
     </section>` : ""}
   </div>`;
 }
 
-function updateOwnPreview(): void {
-  const video = uiContext.rootEl.querySelector<HTMLVideoElement>("video[data-floating-voice-self]");
-  const preview = video?.closest(".voice-self-preview");
-  const status = preview?.querySelector<HTMLElement>(".voice-preview-paused");
-  if (!video || !status) return;
-  status.hidden = !previewPaused;
-  video.autoplay = !previewPaused;
-  if (previewPaused) video.pause();
-  else if (video.srcObject && video.paused) void video.play().catch(() => {});
-}
-
 export function attachVoiceOverlays(): void {
   syncScreenLifecycle();
-  if (!focusListenersInstalled) {
-    focusListenersInstalled = true;
-    const sync = () => {
-      previewPaused = document.hidden || !document.hasFocus();
-      updateOwnPreview();
-    };
-    window.addEventListener("blur", sync);
-    window.addEventListener("focus", sync);
-    document.addEventListener("visibilitychange", sync);
-    sync();
-  }
   const sid = uiContext.state.voiceSnapshot?.selfSessionId;
   for (const video of uiContext.rootEl.querySelectorAll<HTMLVideoElement>("video[data-floating-voice-screen], video[data-floating-voice-self]")) {
     const sessionId = video.dataset.floatingVoiceScreen ?? sid;
     if (!sessionId) continue;
     const stream = getStageVideoStream(sessionId, video.dataset.floatingVoiceSelf === "camera" ? "camera" : "screen");
-    bindStageVideo(video, stream, video.dataset.floatingVoiceScreen && sessionId !== sid ? sessionId : undefined);
+    if (video.dataset.floatingVoiceSelf) bindLocalPreview(video, stream);
+    else bindStageVideo(video, stream, sessionId !== sid ? sessionId : undefined);
   }
-  updateOwnPreview();
   updatePipButtons();
   delegate<HTMLButtonElement, "click">(uiContext.rootEl, "[data-voice-pip]", "click", (_ev, button) => {
     const video = button.closest("[data-voice-stream]")?.querySelector<HTMLVideoElement>("video[data-voice-screen-video]");

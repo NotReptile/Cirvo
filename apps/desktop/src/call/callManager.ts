@@ -2,19 +2,21 @@ import { t } from "../app/i18n";
 import type { HttpClient } from "../network/httpClient";
 import type { RealtimeClient, RealtimeEvent } from "../realtime/realtimeClient";
 import { buildAudioConstraints, buildVideoConstraints } from "./voiceSettings";
-import {
-  acquireScreenShareStream,
-  releaseScreenShare, isScreenShareCancelled, watchScreenAudio,
-} from "./screenSharePicker";
+import { ScreenShareSession } from "./screenShareSession";
+import { applySenderTuning, type ScreenShareOptions, type ScreenShareQualityLike } from "./screenShareTuning";
+import { publishVoiceTrack, stopVoiceTrack } from "./voiceTracks";
+import { VideoStatsCollector } from "./videoStats";
 import { wrapMicStream, type MicPipeline } from "./denoiser";
 import { wrapCameraTrack, type CameraPipeline } from "./videoEffects";
 import { MEDIA_CONFIG_UNAVAILABLE } from "./mediaConfig";
+import { PeerRecovery } from "./peerRecovery";
 
 export type CallState =
   "idle" | "outgoing" | "incoming" | "connecting" | "active" | "ended";
 
 export interface CallSnapshot {
   state: CallState;
+  recovering: boolean;
   callId: string | null;
   peerUserId: string | null;
   peerSessionId: string | null;
@@ -52,7 +54,7 @@ interface RelayPayload {
   target_user_id?: string;
   target_session_id?: string;
   channel_id?: string;
-  sdp?: RTCSessionDescriptionInit;
+  sdp?: RTCSessionDescriptionInit & { negotiationId?: string };
   candidate?: RTCIceCandidateInit;
   reason?: string;
 }
@@ -61,6 +63,7 @@ type Listener = (snapshot: CallSnapshot) => void;
 
 const IDLE_SNAPSHOT: CallSnapshot = {
   state: "idle",
+  recovering: false,
   callId: null,
   peerUserId: null,
   peerSessionId: null,
@@ -77,6 +80,9 @@ export class CallManager {
   private snapshot: CallSnapshot = { ...IDLE_SNAPSHOT };
   private listeners = new Set<Listener>();
   private pc: RTCPeerConnection | null = null;
+  private recovery: PeerRecovery | null = null;
+  private localOffer?: { id: string; iceRestart: boolean };
+  private negotiationPending = false;
   private localStream: MediaStream | null = null;
   // N.4: pipeline Cirvo-шумодава. Владеет raw mic-стримом и AudioContext'ом;
   // localStream выше — это pipeline.stream (для off/browser он же raw).
@@ -85,13 +91,13 @@ export class CallManager {
   // cameraTrack ниже — это pipeline.track (для effect=none он же raw).
   private cameraPipeline: CameraPipeline | null = null;
   private cameraTrack: MediaStreamTrack | null = null;
-  private screenTrack: MediaStreamTrack | null = null;
-  // K.5(c): системный звук screen-share. Отдельный sender от mic'а.
-  private screenAudioTrack: MediaStreamTrack | null = null;
+  private readonly share = new ScreenShareSession();
+  private readonly videoStats = new VideoStatsCollector();
+  private get screenTrack() { return this.share.track; }
+  private get screenAudioTrack() { return this.share.audioTrack; }
   // PTT-гейт (см. voiceChannelManager): отделён от snapshot.muted.
   private pttGateOpen = true;
   private deafened = false;
-  private pickingScreen = false;
   private remoteStream: MediaStream | null = null;
   private iceServers: RTCIceServer[] | null = null;
   private pendingCandidates: RTCIceCandidateInit[] = [];
@@ -333,7 +339,7 @@ export class CallManager {
       preview?.dispose();
       return this.snapshot.cameraOn;
     }
-    // Камера и screen-share делят один video sender — нельзя одновременно.
+    // В личном звонке показываем один источник видео за раз.
     if (this.screenTrack || (preview && this.cameraTrack)) {
       preview?.dispose();
       return this.snapshot.cameraOn;
@@ -386,153 +392,96 @@ export class CallManager {
     return false;
   }
 
-  // Демо экрана 1-к-1. См. VoiceChannelManager.toggleScreenShare —
-  // та же стратегия: screen замещает камеру, обратно не возвращаемся.
-  async toggleScreenShare(): Promise<boolean> {
-    if (!this.pc || !this.localStream || this.snapshot.state !== "active") {
-      return this.snapshot.screenSharing;
+  async toggleScreenShare(quality: ScreenShareQualityLike, options?: ScreenShareOptions): Promise<boolean> {
+    const pc = this.pc, stream = this.localStream;
+    if (!pc || !stream || this.snapshot.state !== "active") return this.snapshot.screenSharing;
+    if (this.share.track) {
+      await this.stopScreenShare();
+      return false;
     }
-    if (!this.screenTrack) {
-      if (this.pickingScreen) return false;
-      this.pickingScreen = true;
-      const owner = this.localStream;
-      let displayStream: MediaStream;
-      let audioNotice: string | undefined;
-      try {
-        // K.5/K.9: своя capture-pipeline через Tauri, если доступна.
-        const result = await acquireScreenShareStream();
-        displayStream = result.stream;
-        audioNotice = result.audioNotice;
-      } catch (err) {
-        if (isScreenShareCancelled(err)) return false;
-        throw new Error(t("share.startFailed"));
-      } finally {
-        this.pickingScreen = false;
-      }
-      const track = displayStream.getVideoTracks()[0];
-      if (!track) return false;
-      if (owner !== this.localStream || this.snapshot.state !== "active") {
-        releaseScreenShare(track, displayStream.getAudioTracks()[0] ?? null);
-        for (const t of displayStream.getTracks()) t.stop();
-        return false;
-      }
-      this.screenTrack = track;
-      const audioTrack = displayStream.getAudioTracks()[0] ?? null;
-      this.screenAudioTrack = audioTrack;
-      track.onended = () => {
-        if (this.screenTrack === track) {
-          void this.toggleScreenShare();
-        }
-      };
-      let hadCamera = false;
-      if (this.cameraTrack) {
-        hadCamera = true;
-        const cam = this.cameraTrack;
-        this.cameraTrack = null;
-        this.localStream.removeTrack(cam);
-        cam.stop();
-        // Wave 9: screen замещает камеру — pipeline эффекта больше не нужен.
-        if (this.cameraPipeline) {
-          this.cameraPipeline.dispose();
-          this.cameraPipeline = null;
-        }
-      }
-      this.localStream.addTrack(track);
-      if (hadCamera) {
-        const sender = this.pc
-          .getSenders()
-          .find((s) => s.track?.kind === "video");
-        if (sender) {
-          try {
-            await sender.replaceTrack(track);
-          } catch {
-            /* ignore */
-          }
-        }
-      } else {
-        try {
-          this.pc.addTrack(track, this.localStream);
-        } catch {
-          /* ignore */
-        }
-        await this.renegotiate();
-      }
-      if (audioTrack) {
-        this.localStream.addTrack(audioTrack);
-        try {
-          this.pc.addTrack(audioTrack, this.localStream);
-        } catch {
-          /* ignore */
-        }
-        await this.renegotiate();
-        watchScreenAudio(audioTrack, (notice) => {
-          if (this.screenAudioTrack !== audioTrack) return;
-          this.screenAudioTrack = null;
-          this.localStream?.removeTrack(audioTrack);
-          const sender = this.pc?.getSenders().find((item) => item.track === audioTrack);
-          if (sender && this.pc) {
-            this.pc.removeTrack(sender);
-            void this.renegotiate();
-          }
-          this.notify?.(notice);
-        });
-      }
-      this.update({ screenSharing: true, cameraOn: false });
-      if (audioNotice) this.notify?.(audioNotice);
-      return true;
+    const current = () => this.pc === pc && this.localStream === stream && this.snapshot.state === "active";
+    const started = await this.share.start({
+      stream, current,
+      publishers: () => [pc],
+      publish: (track, encoding) => publishVoiceTrack(pc, track, stream, encoding),
+      unpublish: track => stopVoiceTrack(pc, track),
+      ended: () => { void this.stopScreenShare(); },
+      audioLost: () => { void this.renegotiate(); },
+      notify: this.notify,
+    }, quality, options);
+    if (!started || !current() || !this.share.track) return false;
+    // В личном звонке оставляем один видеопоток. Отменённый выбор сохраняет камеру.
+    if (this.cameraTrack) {
+      const cam = this.cameraTrack;
+      this.cameraTrack = null;
+      stream.removeTrack(cam);
+      stopVoiceTrack(pc, cam);
+      cam.stop();
+      this.cameraPipeline?.dispose();
+      this.cameraPipeline = null;
     }
-    const track = this.screenTrack;
-    this.screenTrack = null;
-    track.onended = null;
-    this.localStream.removeTrack(track);
-    track.stop();
-    const screenAudio = this.screenAudioTrack;
-    this.screenAudioTrack = null;
-    if (screenAudio) {
-      this.localStream.removeTrack(screenAudio);
-      try {
-        screenAudio.stop();
-      } catch {
-        /* ignore */
-      }
-    }
-    for (const sender of this.pc.getSenders()) {
-      if (sender.track && sender.track.kind === "video") {
-        try {
-          this.pc.removeTrack(sender);
-        } catch {
-          /* ignore */
-        }
-      }
-      if (screenAudio && sender.track === screenAudio) {
-        try {
-          this.pc.removeTrack(sender);
-        } catch {
-          /* ignore */
-        }
-      }
-    }
-    releaseScreenShare(track, screenAudio);
+    this.update({ screenSharing: true, cameraOn: false });
     await this.renegotiate();
-    this.update({ screenSharing: false });
-    return false;
+    return this.snapshot.screenSharing;
   }
 
-  private async renegotiate(): Promise<void> {
-    if (!this.pc || !this.snapshot.callId || !this.snapshot.peerSessionId)
-      return;
-    try {
-      const offer = await this.pc.createOffer();
-      await this.pc.setLocalDescription(offer);
-      this.realtime.send("call.offer", {
-        call_id: this.snapshot.callId,
-        target_user_id: this.snapshot.peerUserId,
-        target_session_id: this.snapshot.peerSessionId,
-        sdp: offer,
+  private async stopScreenShare(): Promise<void> {
+    if (!this.share.track) return;
+    this.share.stop();
+    this.update({ screenSharing: false });
+    await this.renegotiate();
+  }
+
+  async applyScreenShareQuality(quality: ScreenShareQualityLike, options?: ScreenShareOptions): Promise<void> {
+    const next = await this.share.change(quality, options);
+    if (!next || this.share.track !== next.track) return;
+    const sender = this.pc?.getSenders().find(s => s.track === next.track);
+    if (sender) await applySenderTuning(sender, quality, next.mode);
+  }
+
+  collectVideoStats() {
+    const pc = this.pc;
+    const tracks = [this.share.track, ...(this.remoteStream?.getVideoTracks() ?? [])];
+    return this.videoStats.collect(tracks.flatMap(track =>
+      pc && track && track.readyState === "live" && !track.muted ? [{ pc, track }] : []), this.share.recentFps());
+  }
+
+  private async renegotiate(iceRestart = false): Promise<void> {
+    const pc = this.pc;
+    const { callId, peerUserId, peerSessionId } = this.snapshot;
+    if (!pc || !callId || !peerSessionId) return;
+    const current = () => this.pc === pc && (!iceRestart || this.recovery?.active);
+    this.signalingQueue = this.signalingQueue.then(async () => {
+      if (!current()) return;
+      if (iceRestart && pc.signalingState === "have-local-offer") {
+        await pc.setLocalDescription({ type: "rollback" });
+        this.localOffer = undefined;
+      }
+      if (!current()) return;
+      if (pc.signalingState && pc.signalingState !== "stable") {
+        if (!iceRestart) this.negotiationPending = true;
+        return;
+      }
+      this.negotiationPending = false;
+      const offer = iceRestart ? await pc.createOffer({ iceRestart: true }) : await pc.createOffer();
+      if (!current()) return;
+      await pc.setLocalDescription(offer);
+      if (this.pc !== pc) return;
+      // An accepted answer must refer to the current offer, including after a retry.
+      const negotiationId = randomId();
+      this.localOffer = { id: negotiationId, iceRestart };
+      const sent = this.realtime.send("call.offer", {
+        call_id: callId,
+        target_user_id: peerUserId,
+        target_session_id: peerSessionId,
+        sdp: { ...offer, negotiationId },
       });
-    } catch {
-      /* ignore — peer мог закрыться */
-    }
+      if (sent === false && iceRestart && this.pc === pc) {
+        await pc.setLocalDescription({ type: "rollback" });
+        this.localOffer = undefined;
+      }
+    }).catch(() => { /* The peer may have closed while negotiating. */ });
+    await this.signalingQueue;
   }
 
   // ---------- internals -----------------------------------------------------
@@ -560,9 +509,7 @@ export class CallManager {
       audio: buildAudioConstraints(),
       video: false,
     });
-    // N.4: cirvo-режимы оборачивают микрофон в RNNoise-worklet; для
-    // off/browser pipeline прозрачный. При ошибке — fallback на raw внутри.
-    const pipeline = await wrapMicStream(raw);
+    const pipeline = await wrapMicStream(raw, this.notify);
     if (generation !== this.generation || this.disposed) {
       pipeline.dispose();
       throw new Error(t("call.alreadyEnded"));
@@ -575,9 +522,18 @@ export class CallManager {
   private createPeerConnection(): void {
     if (this.pc) return;
     const pc = new RTCPeerConnection({ iceServers: this.iceServers ?? [] });
+    const recovery = new PeerRecovery(
+      () => { void this.renegotiate(true); },
+      (recovering) => this.update({ recovering }),
+      () => {
+        const reason = `peer_${pc.connectionState === "closed" ? "closed" : "failed"}`;
+        this.sendHangup(reason);
+        this.teardown(reason);
+      },
+    );
 
     pc.onicecandidate = (event) => {
-      if (!event.candidate || !this.snapshot.callId) return;
+      if (this.pc !== pc || !event.candidate || !this.snapshot.callId) return;
       this.realtime.send("call.ice", {
         call_id: this.snapshot.callId,
         target_user_id: this.snapshot.peerUserId,
@@ -587,24 +543,41 @@ export class CallManager {
     };
 
     pc.ontrack = (event) => {
-      if (!this.remoteStream) {
-        this.remoteStream = new MediaStream();
+      if (this.pc !== pc) return;
+      const { track } = event;
+      if (this.remoteStream?.getTracks().includes(track)) return;
+      if (track.kind === "video") {
+        // A stopped transceiver can leave a muted video in a synthetic stream.
+        // Rebind the player to the new video, retaining the existing voice tracks.
+        this.remoteStream = new MediaStream([...(this.remoteStream?.getAudioTracks() ?? []), track]);
+      } else {
+        this.remoteStream ??= new MediaStream();
+        this.remoteStream.addTrack(track);
       }
-      for (const track of event.streams[0]?.getTracks() ?? [event.track]) {
-        if (!this.remoteStream.getTracks().some((t) => t.id === track.id)) {
-          this.remoteStream.addTrack(track);
-          if (track.kind === "video") {
-            const refresh = () => { if (this.pc === pc) this.emit(); };
-            track.addEventListener("mute", refresh);
-            track.addEventListener("unmute", refresh);
-            track.addEventListener("ended", refresh, { once: true });
-          }
-        }
+      const refresh = () => { if (this.pc === pc) this.emit(); };
+      const source = event.streams[0];
+      const removed = (e: MediaStreamTrackEvent) => { if (e.track === track) detach(); };
+      const detach = () => {
+        source?.removeEventListener("removetrack", removed);
+        track.removeEventListener("mute", refresh);
+        track.removeEventListener("unmute", refresh);
+        track.removeEventListener("ended", detach);
+        if (this.pc !== pc) return;
+        this.remoteStream?.removeTrack(track);
+        this.emit();
+      };
+      source?.addEventListener("removetrack", removed);
+      track.addEventListener("ended", detach);
+      if (track.kind === "video") {
+        track.addEventListener("mute", refresh);
+        track.addEventListener("unmute", refresh);
       }
       this.emit();
     };
 
     pc.onconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      if (this.snapshot.state === "active") recovery.connectionChanged(pc.connectionState);
       if (pc.connectionState === "connected") {
         if (this.snapshot.state !== "active") {
           // startedAt уже мог быть выставлен из БД (для initiator) либо
@@ -618,14 +591,15 @@ export class CallManager {
         // После коннекта (и после ICE-restart'ов) — определяем путь медиа.
         void this.detectConnectionVia();
       } else if (
-        pc.connectionState === "failed" ||
-        pc.connectionState === "disconnected"
+        this.snapshot.state !== "active" &&
+        (pc.connectionState === "failed" || pc.connectionState === "disconnected")
       ) {
         this.teardown(`peer_${pc.connectionState}`);
       }
     };
 
     this.pc = pc;
+    this.recovery = recovery;
     this.attachLocalTracks();
   }
 
@@ -672,7 +646,7 @@ export class CallManager {
         local?.candidateType === "relay" || remote?.candidateType === "relay"
           ? "relay"
           : "direct";
-      if (this.snapshot.via !== via) this.update({ via });
+      if (this.pc === pc && this.snapshot.via !== via) this.update({ via });
     } catch {
       /* stats недоступны — индикатор просто не покажется */
     }
@@ -798,32 +772,60 @@ export class CallManager {
   }
 
   private async handleOffer(p: RelayPayload): Promise<void> {
-    if (!this.pc || !p.sdp || p.call_id !== this.snapshot.callId) return;
-    await this.pc.setRemoteDescription(p.sdp);
-    await this.drainPendingCandidates();
-    this.incomingOffer?.resolve(true);
+    const pc = this.pc;
+    if (!pc || !p.sdp || p.call_id !== this.snapshot.callId) return;
+    if (p.from_session_id && this.snapshot.peerSessionId && p.from_session_id !== this.snapshot.peerSessionId) return;
     // Renegotiation — повторный offer уже на установленном соединении
     // (например, оппонент включил камеру). Отвечаем answer'ом
     // автоматически, без UI-подтверждения.
     if (this.snapshot.state === "active") {
+      // The receiver yields on glare. Chromium rolls back the local offer
+      // when setRemoteDescription applies the incoming offer.
+      if (this.isInitiator && pc.signalingState === "have-local-offer") return;
       try {
-        const answer = await this.pc.createAnswer();
-        await this.pc.setLocalDescription(answer);
+        const redoLocalOffer = pc.signalingState === "have-local-offer" &&
+          this.localOffer !== undefined && !this.localOffer.iceRestart;
+        await pc.setRemoteDescription(p.sdp);
+        if (this.pc !== pc) return;
+        this.localOffer = undefined;
+        this.negotiationPending ||= redoLocalOffer;
+        await this.drainPendingCandidates();
+        const answer = await pc.createAnswer();
+        await pc.setLocalDescription(answer);
+        if (this.pc !== pc) return;
         this.realtime.send("call.answer", {
           call_id: p.call_id,
           target_user_id: p.from_user_id ?? this.snapshot.peerUserId,
           target_session_id: p.from_session_id ?? this.snapshot.peerSessionId,
-          sdp: answer,
+          sdp: { ...answer, negotiationId: p.sdp.negotiationId },
         });
+        if (this.negotiationPending) void this.renegotiate();
       } catch {
         /* peer мог закрыться */
       }
+      return;
     }
+    await pc.setRemoteDescription(p.sdp);
+    if (this.pc !== pc) return;
+    await this.drainPendingCandidates();
+    if (this.pc === pc) this.incomingOffer?.resolve(true);
   }
 
   private async handleAnswer(p: RelayPayload): Promise<void> {
-    if (!this.pc || !p.sdp || p.call_id !== this.snapshot.callId) return;
-    await this.pc.setRemoteDescription(p.sdp);
+    const pc = this.pc;
+    if (!pc || !p.sdp || p.call_id !== this.snapshot.callId) return;
+    if (p.from_session_id && this.snapshot.peerSessionId && p.from_session_id !== this.snapshot.peerSessionId) return;
+    const active = this.snapshot.state === "active";
+    if (active && pc.signalingState && pc.signalingState !== "have-local-offer") return;
+    if (p.sdp.negotiationId && p.sdp.negotiationId !== this.localOffer?.id) return;
+    try {
+      await pc.setRemoteDescription(p.sdp);
+    } catch (error) {
+      if (active || this.pc !== pc) return;
+      throw error;
+    }
+    if (this.pc !== pc) return;
+    this.localOffer = undefined;
     if (p.from_session_id && !this.snapshot.peerSessionId) {
       this.update({
         peerSessionId: p.from_session_id,
@@ -835,6 +837,7 @@ export class CallManager {
       });
     }
     await this.drainPendingCandidates();
+    if (this.pc === pc && this.negotiationPending) void this.renegotiate();
   }
 
   private async handleIce(p: RelayPayload): Promise<void> {
@@ -856,12 +859,13 @@ export class CallManager {
   }
 
   private async drainPendingCandidates(): Promise<void> {
-    if (!this.pc) return;
+    const pc = this.pc;
+    if (!pc) return;
     const pending = this.pendingCandidates;
     this.pendingCandidates = [];
     for (const c of pending) {
       try {
-        await this.pc.addIceCandidate(c);
+        await pc.addIceCandidate(c);
       } catch {
         /* ignore */
       }
@@ -879,7 +883,11 @@ export class CallManager {
   }
 
   private teardown(reason: string): void {
-    this.generation++;
+    const generation = ++this.generation;
+    this.recovery?.cancel();
+    this.recovery = null;
+    this.localOffer = undefined;
+    this.negotiationPending = false;
     this.incomingOffer?.resolve(false);
     this.incomingOffer = null;
     this.acceptingCall = null;
@@ -897,16 +905,19 @@ export class CallManager {
       this.isInitiator = false;
     }
     if (this.pc) {
+      const pc = this.pc;
+      this.pc = null;
+      pc.onconnectionstatechange = null;
+      pc.onicecandidate = null;
+      pc.ontrack = null;
       try {
-        this.pc.close();
+        pc.close();
       } catch {
         /* ignore */
       }
-      this.pc = null;
     }
-    // N.4: dispose pipeline'а до stop'а localStream — гасит raw mic-треки
-    // и AudioContext (для cirvo-режимов в localStream только обработанный
-    // track, сырой без dispose оставил бы mic-индикатор висеть).
+    this.share.stop(false);
+    this.videoStats.reset();
     if (this.micPipeline) {
       this.micPipeline.dispose();
       this.micPipeline = null;
@@ -922,24 +933,19 @@ export class CallManager {
       }
       this.localStream = null;
     }
-    if (this.screenTrack) {
-      this.screenTrack.onended = null;
-      releaseScreenShare(this.screenTrack, this.screenAudioTrack);
-    }
-    this.screenAudioTrack = null;
     this.cameraTrack = null;
-    this.screenTrack = null;
     this.remoteStream = null;
     this.pendingCandidates = [];
 
     if (this.snapshot.state === "idle") return;
     this.update({
       state: "ended",
+      recovering: false,
       endedReason: reason,
     });
     // через секунду возвращаемся в idle, чтобы UI успел показать причину
     setTimeout(() => {
-      if (this.snapshot.state === "ended") {
+      if (this.generation === generation && this.snapshot.state === "ended") {
         this.snapshot = { ...IDLE_SNAPSHOT, muted: this.snapshot.muted };
         this.emit();
       }

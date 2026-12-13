@@ -105,6 +105,31 @@ test("age-restricted voice channels warn before the preview and direct join", as
   await expect(page.locator("#voice-join")).toBeVisible();
 });
 
+test("three participants and three shares form two centered rows of landscape tiles", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const sharing of [false, true]) {
+    if (sharing) await page.evaluate(() => {
+      const qa = (window as any).__CIRVO_QA__;
+      const voice = qa.state().voiceSnapshot;
+      voice.screenSharing = true;
+      for (const p of voice.participants) p.screenSharing = true;
+      qa.render();
+    });
+    const tiles = page.locator(sharing ? ".voice-stream-grid > .voice-tile" : ".voice-tiles > .voice-tile");
+    await expect(tiles).toHaveCount(3);
+    const [a, b, c] = await tiles.evaluateAll(nodes => nodes.map(el => {
+      const {x, y, width, height} = el.getBoundingClientRect();
+      return { x: x + width / 2, y, ratio: width / height };
+    }));
+    expect(a.y).toBe(b.y);
+    expect(c.y).toBeGreaterThan(a.y);
+    expect(Math.abs(c.x - (a.x + b.x) / 2)).toBeLessThan(1);
+    for (const tile of [a,b,c]) expect(tile.ratio).toBeCloseTo(16/9, 1);
+    await expect(page.locator(".voice-tile-live")).toHaveCount(0);
+    await page.screenshot({path:testInfo.outputPath(sharing ? "three-shares.png" : "three-people.png")});
+  }
+});
+
 test("voice stage fills available space and keeps controls at its bottom at every window size", async ({ page }, testInfo) => {
   for (const [width, height] of [[800, 600], [1000, 700], [1280, 800], [1920, 900]]) {
     await page.setViewportSize({ width, height });
@@ -531,6 +556,16 @@ test("direct-call audio controls share one state between call bar and self strip
     return green > red + 50;
   })).toBe(true);
   await expect(page.locator(".call-video-tile.remote")).toBeHidden();
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().callSnapshot.screenSharing = true;
+    qa.render();
+    window.dispatchEvent(new Event("blur"));
+  });
+  await expect(page.locator(".call-video-tile.self .voice-preview-paused")).toBeVisible();
+  await expect.poll(() => page.locator("video[data-call-self]").evaluate((v: HTMLVideoElement) => !v.srcObject && v.paused)).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(() => page.locator("video[data-call-self]").evaluate((v: HTMLVideoElement) => v.videoWidth === 160 && !v.paused)).toBe(true);
   const slots = await page.evaluate(() => (window as any).__CIRVO_QA__.media.audioSlotIds() as string[]);
   expect(slots.filter(id => id.startsWith("call:"))).toHaveLength(1);
   await page.locator(".call-bar-info").click({ button: "right" });

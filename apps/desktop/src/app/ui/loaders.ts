@@ -25,6 +25,7 @@ import {
 } from "../notificationSettings";
 import { queueRender, requestRender as render } from "../runtime";
 import { uiContext } from "../state";
+import { toggleScreenShare } from "./screenQuality";
 import {
   setHandlers as setGlobalHandlers,
   setStatusChangeListener,
@@ -1237,8 +1238,8 @@ export function registerHotkeyActions(): void {
   const toggleScreenWithFeedback = async () => {
     try {
       if (uiContext.voiceMgr.isActive())
-        await uiContext.voiceMgr.toggleScreenShare(uiContext.SCREEN_SHARE_PRESETS[uiContext.state.screenShareQuality]);
-      else if (uiContext.callMgr.isActive()) await uiContext.callMgr.toggleScreenShare();
+        await toggleScreenShare(uiContext.voiceMgr);
+      else if (uiContext.callMgr.isActive()) await toggleScreenShare(uiContext.callMgr);
     } catch (err) {
       setTransientStatus(describeError(err));
     }

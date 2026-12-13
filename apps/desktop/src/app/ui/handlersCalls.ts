@@ -4,6 +4,7 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type { ScreenShareQualityKey } from "../types";
 import { syncCallTimer } from "./callView";
+import { applyScreenQuality, toggleScreenShare } from "./screenQuality";
 import { toggleCameraFromUI } from "./cameraPreview";
 import {
   applyPttModeToActiveSessions,
@@ -75,7 +76,7 @@ export function attachCallsRegion(): void {
         "click",
         async () => {
           try {
-            await uiContext.callMgr.toggleScreenShare();
+            await toggleScreenShare(uiContext.callMgr);
           } catch (err) {
             uiContext.state.status = describeError(err);
             render();
@@ -140,9 +141,7 @@ export function attachCallsRegion(): void {
       "click",
       async () => {
         try {
-          const preset =
-            uiContext.SCREEN_SHARE_PRESETS[uiContext.state.screenShareQuality];
-          await uiContext.voiceMgr.toggleScreenShare(preset);
+          await toggleScreenShare(uiContext.voiceMgr);
         } catch (err) {
           uiContext.state.status = describeError(err);
           render();
@@ -167,12 +166,7 @@ export function attachCallsRegion(): void {
             /* ignore */
           }
           // Если уже шарим — переприменяем encoding без переподключения.
-          const snap = uiContext.voiceMgr.getSnapshot();
-          if (snap.screenSharing) {
-            void uiContext.voiceMgr.applyScreenShareQuality(
-              uiContext.SCREEN_SHARE_PRESETS[v as ScreenShareQualityKey],
-            );
-          }
+          applyScreenQuality();
         }
       },
       "bind-452280",

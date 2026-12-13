@@ -1,6 +1,5 @@
 import { t } from "../i18n";
-import {gifStaticCache, mediaBlobCache} from "../mediaCache";
-import {extractFirstFrame} from "./session";
+import { sessionMediaCache } from "../mediaCache";
 import {chooseImageFile, chooseAvatarCrop} from "../imageCrop";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
@@ -83,12 +82,9 @@ export function attachProfileRegion(): void {
               Me & { updatedAt: string }
             >("/api/v1/users/me/avatar", { mediaId: uploaded.id });
             if (!currentSession()) return;
-            const avatarURL = `/api/v1/media/${uploaded.id}`;
-            const src = URL.createObjectURL(cropped);
-            const still = await extractFirstFrame(cropped,src);
-            if (!currentSession()) {URL.revokeObjectURL(src); if (still) URL.revokeObjectURL(still); return;}
-            mediaBlobCache.set(avatarURL,src);
-            if (still) gifStaticCache.set(avatarURL,still);
+            const images = sessionMediaCache(client);
+            await images.load(`/api/v1/media/${uploaded.id}`, "avatar", cropped).catch(() => undefined);
+            if (!currentSession() || !images.isActive) return;
             if (uiContext.state.me) {
               uiContext.state.me = {
                 ...uiContext.state.me,

@@ -1,5 +1,14 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CallManager } from "./callManager";
+import { acquireScreenShareStream, releaseScreenShare, updateScreenCaptureQuality } from "./screenSharePicker";
+
+vi.mock("./screenSharePicker", () => ({
+  acquireScreenShareStream: vi.fn(),
+  releaseScreenShare: vi.fn(),
+  isScreenShareCancelled: (e: Error) => e.name === "AbortError",
+  watchScreenAudio: vi.fn(),
+  updateScreenCaptureQuality: vi.fn(),
+}));
 
 vi.mock("./denoiser", () => ({
   wrapMicStream: async (stream: any) => ({
@@ -40,6 +49,16 @@ class Peer {
     return sender;
   }
   async addIceCandidate() {}
+  removeTrack(sender: any) { this.senders = this.senders.filter(item => item !== sender); }
+  transceivers: any[] = [];
+  addTransceiver(track: any, init: any) {
+    const sender = { track, getParameters: () => ({ encodings: [{}] }), setParameters: vi.fn(async () => {}) };
+    const transceiver = { sender, init, stop: () => this.removeTrack(sender), setCodecPreferences: vi.fn() };
+    this.senders.push(sender);
+    this.transceivers.push(transceiver);
+    return transceiver;
+  }
+  getTransceivers() { return this.transceivers; }
   async getStats() {
     return new Map();
   }
@@ -180,6 +199,64 @@ describe("call signaling order", () => {
     );
     expect(f.manager.getSnapshot().state).toBe("active");
     f.manager.dispose();
+  });
+  it("uses the chosen screen preset in a direct call, changes it live and releases on stop", async () => {
+    const f = fixture();
+    f.ice.resolve({ iceServers: [] });
+    await f.manager.placeCall("peer");
+    const pc = Peer.instances[0];
+    pc.connectionState = "connected";
+    pc.onconnectionstatechange?.();
+    const local = f.manager.getLocalStream()!;
+    Object.assign(local, { addTrack: vi.fn(), removeTrack: vi.fn() });
+    const track = { kind: "video", readyState: "live", stop: vi.fn(), getSettings: () => ({ width: 1920, height: 1080 }) };
+    const stream = { getTracks: () => [track], getVideoTracks: () => [track], getAudioTracks: () => [] } as unknown as MediaStream;
+    vi.mocked(acquireScreenShareStream).mockResolvedValueOnce({ stream, fromTauri: true, hasSystemAudio: false });
+    const high = { width: 1920, height: 1080, frameRate: 60, maxBitrate: 10000000 };
+    const low = { width: 1280, height: 720, frameRate: 30, maxBitrate: 3000000 };
+    const opts = { mode: "smooth", capture: "auto", codec: "h264" } as const;
+    expect(await f.manager.toggleScreenShare(high, opts)).toBe(true);
+    expect(acquireScreenShareStream).toHaveBeenCalledWith(high, opts);
+    const tx = pc.transceivers[0];
+    expect(tx.init.sendEncodings[0]).toMatchObject({ maxFramerate: 60, maxBitrate: high.maxBitrate });
+    await f.manager.applyScreenShareQuality(low, { ...opts, mode: "sharp" });
+    expect(updateScreenCaptureQuality).toHaveBeenCalledWith(track, low);
+    expect(tx.sender.setParameters).toHaveBeenLastCalledWith(expect.objectContaining({
+      degradationPreference: "maintain-resolution",
+      encodings: [expect.objectContaining({ maxFramerate: 30, scaleResolutionDownBy: 1.5 })],
+    }));
+    expect(await f.manager.toggleScreenShare(low)).toBe(false);
+    expect(releaseScreenShare).toHaveBeenCalledWith(track, null);
+    expect(track.stop).toHaveBeenCalledOnce();
+    expect(f.manager.getSnapshot().screenSharing).toBe(false);
+    f.manager.dispose();
+  });
+  it("ignores a cancelled picker and releases late screen and audio tracks after leaving", async () => {
+    const f = fixture();
+    f.ice.resolve({ iceServers: [] });
+    await f.manager.placeCall("peer");
+    const pc = Peer.instances[0];
+    pc.connectionState = "connected";
+    pc.onconnectionstatechange?.();
+    const preset = { width: 2560, height: 1440, frameRate: 60, maxBitrate: 18000000 };
+    vi.mocked(acquireScreenShareStream).mockRejectedValueOnce(new DOMException("cancel", "AbortError"));
+    expect(await f.manager.toggleScreenShare(preset)).toBe(false);
+    expect(f.manager.isActive()).toBe(true);
+    const picker = deferred<Awaited<ReturnType<typeof acquireScreenShareStream>>>();
+    vi.mocked(acquireScreenShareStream).mockReturnValueOnce(picker.promise);
+    const pending = f.manager.toggleScreenShare(preset);
+    f.manager.dispose();
+    const video = { kind: "video", readyState: "live", stop: vi.fn() };
+    const audio = { kind: "audio", readyState: "live", stop: vi.fn() };
+    const stream = {
+      getTracks: () => [video, audio], getVideoTracks: () => [video], getAudioTracks: () => [audio],
+    } as unknown as MediaStream;
+    picker.resolve({ stream, fromTauri: true, hasSystemAudio: true });
+    expect(await pending).toBe(false);
+    expect(releaseScreenShare).toHaveBeenCalledWith(video, audio);
+    expect(video.stop).toHaveBeenCalledOnce();
+    expect(audio.stop).toHaveBeenCalledOnce();
+    expect(pc.transceivers).toHaveLength(0);
   });
   it("microphone denial creates no call record", async () => {
     const f = fixture();

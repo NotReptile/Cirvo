@@ -2,22 +2,16 @@ import type { ChannelSoundSettings } from "./voiceChannelSounds";
 import { t } from "../app/i18n";
 import type { HttpClient } from "../network/httpClient";
 import type { RealtimeClient, RealtimeEvent } from "../realtime/realtimeClient";
-import { buildAudioConstraints, buildVideoConstraints, getScreenShareOptions } from "./voiceSettings";
-import {
-  applyContentHint,
-  tuneScreenReceiver,
-  applySenderTuning,
-  resolveCodec,
-  resolveMode,
-  type ScreenShareOptions,
-} from "./screenShareTuning";
+import { buildAudioConstraints, buildVideoConstraints } from "./voiceSettings";
+import { applySenderTuning, tuneScreenReceiver, type ScreenShareOptions, type ScreenShareQualityLike } from "./screenShareTuning";
+import { ScreenShareSession } from "./screenShareSession";
 import { VideoStatsCollector, type VideoStatsSnapshot } from "./videoStats";
-import { acquireScreenShareStream, isScreenShareCancelled, releaseScreenShare, updateScreenCaptureQuality, watchScreenAudio } from "./screenSharePicker";
 import { wrapMicStream, type MicPipeline } from "./denoiser";
 import { wrapCameraTrack, type CameraPipeline } from "./videoEffects";
 import { SfuSession } from "./sfuSession";
 import { MEDIA_CONFIG_UNAVAILABLE } from "./mediaConfig";
-import { publishVoiceTrack, stopVoiceTrack, type ScreenEncoding, type VoiceTrackSlots, type VoiceVideoSlot } from "./voiceTracks";
+import { PeerRecovery } from "./peerRecovery";
+import { publishVoiceTrack, stopVoiceTrack, type VoiceTrackSlots, type VoiceVideoSlot } from "./voiceTracks";
 import { VOICE_MESH_RESTRICTED, readVoiceModeration, withVoiceModeration, type VoiceModerationFlags, type VoiceModerationState } from "./voiceModeration";
 
 // Voice-канал. Multi-peer mesh поверх отдельного `voice.*` сигналинга
@@ -62,17 +56,7 @@ export interface RemoteAudioTracks {
 
 export type VoiceState = "idle" | "joining" | "active" | "media-reconnecting" | "leaving";
 
-// Пресет качества screenshare'а: разрешение, FPS и cap по битрейту.
-// Передаётся в toggleScreenShare() — без него браузер сам выбирает
-// (обычно 720p15, а WebRTC режет битрейт до ~1-2 Mbps → картинка
-// «сыпется»). После replace/addTrack применяем `setParameters` с
-// `maxBitrate`/`maxFramerate` к video sender'у каждого peer'а.
-export interface ScreenShareQuality {
-  width: number;
-  height: number;
-  frameRate: number;
-  maxBitrate: number;
-}
+export type ScreenShareQuality = ScreenShareQualityLike;
 
 export interface VoiceSnapshot extends ChannelSoundSettings {
   channelId: string | null;
@@ -107,7 +91,7 @@ interface RelayPayload {
   target_user_id?: string;
   target_session_id?: string;
   channel_id?: string;
-  sdp?: RTCSessionDescriptionInit;
+  sdp?: RTCSessionDescriptionInit & { negotiationId?: string };
   candidate?: RTCIceCandidateInit;
   reason?: string;
   state?: PeerStatePayload;
@@ -148,10 +132,9 @@ interface PeerEntry {
   remoteStream: MediaStream;
   remoteTracksByMid: Map<string, MediaStreamTrack>;
   pendingCandidates: RTCIceCandidateInit[];
-  // Perfect-negotiation flag — пока true, входящий offer мы игнорируем
-  // (collision detected). Когда наш собственный offer отослан,
-  // сбрасываем во ВРЕМЯ setRemoteDescription(answer).
-  makingOffer: boolean;
+  recovery: PeerRecovery;
+  negotiationQueue: Promise<void>;
+  negotiationId?: string;
   // Polite-side: только caller (тот, кто создаёт peer первым через
   // dialPeer()) считается impolite — он не уступает в коллизии.
   // Receiver (peer создан в handleOffer) — polite, в коллизии откатывает
@@ -186,16 +169,15 @@ export class VoiceChannelManager {
   // cameraTrack ниже — это pipeline.track (для effect=none он же raw).
   private cameraPipeline: CameraPipeline | null = null;
   private cameraTrack: MediaStreamTrack | null = null;
-  private screenTrack: MediaStreamTrack | null = null;
-  private screenEncoding: ScreenEncoding | undefined;
-  // K.5(c): системный аудио-track screen-share'а. Отдельный sender от mic'а.
-  private screenAudioTrack: MediaStreamTrack | null = null;
+  private readonly share = new ScreenShareSession();
+  private get screenTrack() { return this.share.track; }
+  private get screenAudioTrack() { return this.share.audioTrack; }
+  private get screenEncoding() { return this.share.encoding; }
   // PTT-гейт: false = звук временно перекрыт (клавиша push-to-talk не зажата).
   // Отделён от snapshot.muted — в PTT-режиме микрофон визуально «включён»
   // (Discord-стиль), а передача гейтится этим флагом.
   private pttGateOpen = true;
   private deafened = false;
-  private pickingScreen = false;
   private pickingCamera = false;
   private readonly videoStreams = new WeakMap<MediaStreamTrack, MediaStream>();
   private readonly pendingStates = new Map<string, { channelId: string; state: PeerStatePayload }>();
@@ -660,84 +642,35 @@ export class VoiceChannelManager {
     this.broadcastState();
   }
 
-  async toggleScreenShare(quality?: ScreenShareQuality, options?: ScreenShareOptions): Promise<boolean> {
-    if (this.snapshot.state !== "active") return false;
-    if (!this.screenTrack) {
-      if (this.pickingScreen) return false;
-      this.pickingScreen = true;
-      const owner = this.mediaEpoch;
-      let displayStream: MediaStream;
-      let audioNotice: string | undefined;
-      try {
-        // K.5/K.9: своя capture-pipeline через Tauri, если доступна
-        // (показывает Discord-like picker, убирает браузерную плашку
-        // «сайт делает демонстрацию»). Fallback на getDisplayMedia —
-        // браузерный picker. Подробнее в screenSharePicker.ts.
-        const result = await acquireScreenShareStream(quality, options ?? getScreenShareOptions());
-        displayStream = result.stream;
-        audioNotice = result.audioNotice;
-      } catch (err) {
-        if (isScreenShareCancelled(err)) return false;
-        throw new Error(t("share.startFailed"));
-      } finally {
-        this.pickingScreen = false;
-      }
-      const track = displayStream.getVideoTracks()[0];
-      const audioTrack = displayStream.getAudioTracks()[0] ?? null;
-      if (!track || track.readyState === "ended" || owner !== this.mediaEpoch || this.snapshot.state !== "active" || !this.localStream) {
-        releaseScreenShare(track ?? null, audioTrack);
-        for (const t of displayStream.getTracks()) t.stop();
-        return false;
-      }
-      for (const extra of displayStream.getTracks()) if (extra !== track && extra !== audioTrack) extra.stop();
-      const settings = options ?? getScreenShareOptions();
-      this.screenTrack = track;
-      this.screenAudioTrack = audioTrack;
-      this.screenEncoding = {
-        quality,
-        mode: quality ? resolveMode(settings.mode, quality) : "balanced",
-        codec: quality ? resolveCodec(settings.codec, quality) : "default",
-      };
-      applyContentHint(track, this.screenEncoding.mode);
-      track.onended = () => this.stopScreenShare(track);
-      this.localStream.addTrack(track);
-      this.mediaAddTrack(track);
-      if (audioTrack) {
-        this.localStream.addTrack(audioTrack);
-        this.mediaAddTrack(audioTrack);
-        watchScreenAudio(audioTrack, (notice) => {
-          if (this.screenAudioTrack !== audioTrack) return;
-          this.screenAudioTrack = null;
-          this.localStream?.removeTrack(audioTrack);
-          this.mediaRemoveTrack(audioTrack);
-          this.broadcastState();
-          this.notify?.(notice);
-        });
-      }
-      this.update({ screenSharing: true, error: null });
-      if (audioNotice) this.notify?.(audioNotice);
-      this.broadcastState();
-      return true;
+  async toggleScreenShare(quality: ScreenShareQuality, options?: ScreenShareOptions): Promise<boolean> {
+    const stream = this.localStream, epoch = this.mediaEpoch;
+    if (this.snapshot.state !== "active" || !stream) return false;
+    if (this.screenTrack) {
+      this.stopScreenShare();
+      return false;
     }
-    this.stopScreenShare(this.screenTrack);
-    return false;
+    const current = () => epoch === this.mediaEpoch && this.snapshot.state === "active" && this.localStream === stream;
+    const started = await this.share.start({
+      stream, current,
+      publishers: () => {
+        if (!this.sfu) return Array.from(this.peers.values(), peer => peer.pc);
+        const { pub } = this.sfu.getPeerConnections();
+        return pub ? [pub] : [];
+      },
+      publish: track => this.mediaAddTrack(track),
+      unpublish: track => this.mediaRemoveTrack(track),
+      ended: () => this.stopScreenShare(),
+      audioLost: () => this.broadcastState(),
+      notify: this.notify,
+    }, quality, options);
+    if (!started || !current() || !this.share.track) return false;
+    this.update({ screenSharing: true, error: null });
+    this.broadcastState();
+    return true;
   }
 
-  private stopScreenShare(track: MediaStreamTrack): void {
-    if (this.screenTrack !== track) return;
-    this.screenTrack = null;
-    this.screenEncoding = undefined;
-    track.onended = null;
-    const screenAudio = this.screenAudioTrack;
-    this.screenAudioTrack = null;
-    for (const stopped of [track, screenAudio]) {
-      if (!stopped) continue;
-      this.localStream?.removeTrack(stopped);
-      this.mediaRemoveTrack(stopped);
-    }
-    releaseScreenShare(track, screenAudio);
-    track.stop();
-    screenAudio?.stop();
+  private stopScreenShare(): void {
+    this.share.stop();
     this.update({ screenSharing: false });
     this.broadcastState();
   }
@@ -794,40 +727,73 @@ export class VoiceChannelManager {
     // (в современных браузерах он сам собирает корректный offer/answer на
     // основе текущего state). Последующие renegotiate'ы (camera/screen
     // toggle) уже обрабатывает onnegotiationneeded.
-    try {
-      peer.makingOffer = true;
-      await peer.pc.setLocalDescription();
-      if (peer.pc.localDescription && this.peers.get(other.sessionId) === peer) {
-        this.realtime.send("voice.offer", {
-          call_id: callId,
-          target_session_id: other.sessionId,
-          target_user_id: other.userId,
-          channel_id: this.snapshot.channelId ?? "",
-          sdp: peer.pc.localDescription
-        });
+    await this.offerPeer(other.sessionId, peer, false, other.userId);
+  }
+
+  private queuePeerNegotiation(sessionId: string, peer: PeerEntry, negotiate: () => Promise<void>): Promise<void> {
+    peer.negotiationQueue = peer.negotiationQueue.then(async () => {
+      if (this.peers.get(sessionId) === peer) await negotiate();
+    }).catch(() => { /* The peer may have closed while negotiating. */ });
+    return peer.negotiationQueue;
+  }
+
+  private offerPeer(sessionId: string, peer: PeerEntry, iceRestart = false, userId?: string): Promise<void> {
+    const { pc } = peer;
+    const current = () => this.peers.get(sessionId) === peer && (!iceRestart || peer.recovery.active);
+    return this.queuePeerNegotiation(sessionId, peer, async () => {
+      if (!current()) return;
+      if (iceRestart && pc.signalingState === "have-local-offer") {
+        await pc.setLocalDescription({ type: "rollback" });
+        peer.negotiationId = undefined;
       }
-    } catch {
-      /* ignore — peer мог уже быть закрыт race'ом */
-    } finally {
-      peer.makingOffer = false;
-    }
-    // После offer'а сообщаем своё текущее состояние (screen/camera).
-    // Receiver может уже знать через прошлый broadcast, но мы только
-    // что подружились — гарантируем первый снимок.
-    if (this.peers.get(other.sessionId) === peer) this.sendStateTo(other.sessionId);
+      if (!current() || pc.signalingState !== "stable") return;
+      if (iceRestart) {
+        const offer = await pc.createOffer({ iceRestart: true });
+        if (!current()) return;
+        await pc.setLocalDescription(offer);
+      } else {
+        await pc.setLocalDescription();
+      }
+      const description = pc.localDescription;
+      if (!description || this.peers.get(sessionId) !== peer) return;
+      const negotiationId = randomId();
+      peer.negotiationId = negotiationId;
+      const sent = this.realtime.send("voice.offer", {
+        call_id: peer.callId,
+        target_session_id: sessionId,
+        target_user_id: userId,
+        channel_id: this.snapshot.channelId ?? "",
+        sdp: { type: description.type, sdp: description.sdp, negotiationId }
+      });
+      if (sent === false && iceRestart && this.peers.get(sessionId) === peer) {
+        await pc.setLocalDescription({ type: "rollback" });
+        peer.negotiationId = undefined;
+        return;
+      }
+      this.sendStateTo(sessionId);
+    });
   }
 
   private createPeer(peerSessionId: string, callId: string, polite: boolean): PeerEntry {
     const pc = new RTCPeerConnection({ iceServers: this.iceServers ?? [] });
     const remoteStream = new MediaStream();
 
+    const recovery = new PeerRecovery(
+      () => { void this.offerPeer(peerSessionId, entry, true); },
+      () => {},
+      () => {
+        this.destroyPeer(peerSessionId);
+        this.emit();
+      },
+    );
     const entry: PeerEntry = {
       pc,
       callId,
       remoteStream,
       remoteTracksByMid: new Map(),
       pendingCandidates: [],
-      makingOffer: false,
+      recovery,
+      negotiationQueue: Promise.resolve(),
       polite
     };
 
@@ -857,35 +823,12 @@ export class VoiceChannelManager {
     };
     pc.onconnectionstatechange = () => {
       if (this.peers.get(peerSessionId) !== entry) return;
-      if (
-        pc.connectionState === "failed" ||
-        pc.connectionState === "disconnected" ||
-        pc.connectionState === "closed"
-      ) {
-        this.destroyPeer(peerSessionId);
-      }
+      recovery.connectionChanged(pc.connectionState);
     };
     // Perfect-negotiation: каждое изменение треков (addTrack/removeTrack
     // на нашей стороне) триггерит negotiationneeded — мы создаём offer
     // и шлём. handleOffer на той стороне умеет принимать пере-offer.
-    pc.onnegotiationneeded = async () => {
-      try {
-        entry.makingOffer = true;
-        await pc.setLocalDescription();
-        if (!pc.localDescription || this.peers.get(peerSessionId) !== entry) return;
-        this.realtime.send("voice.offer", {
-          call_id: callId,
-          target_session_id: peerSessionId,
-          channel_id: this.snapshot.channelId ?? "",
-          sdp: pc.localDescription
-        });
-        this.sendStateTo(peerSessionId);
-      } catch {
-        /* renegotiate ошибка — игнорим, peer может закрыться */
-      } finally {
-        entry.makingOffer = false;
-      }
-    };
+    pc.onnegotiationneeded = () => this.offerPeer(peerSessionId, entry);
 
     if (this.localStream) {
       for (const t of this.localStream.getTracks()) {
@@ -899,6 +842,11 @@ export class VoiceChannelManager {
     const peer = this.peers.get(sessionId);
     if (!peer) return;
     this.peers.delete(sessionId);
+    peer.recovery.cancel();
+    peer.pc.onconnectionstatechange = null;
+    peer.pc.onicecandidate = null;
+    peer.pc.onnegotiationneeded = null;
+    peer.pc.ontrack = null;
     try {
       peer.pc.close();
     } catch {
@@ -915,21 +863,14 @@ export class VoiceChannelManager {
   }
 
   private stopLocalVideo(): void {
-    if (this.screenTrack) {
-      this.screenTrack.onended = null;
-      releaseScreenShare(this.screenTrack, this.screenAudioTrack);
-    }
-    for (const track of [this.cameraTrack, this.screenTrack, this.screenAudioTrack]) {
-      if (!track) continue;
-      this.localStream?.removeTrack(track);
-      track.stop();
+    this.share.stop(false);
+    if (this.cameraTrack) {
+      this.localStream?.removeTrack(this.cameraTrack);
+      this.cameraTrack.stop();
     }
     this.cameraPipeline?.dispose();
     this.cameraPipeline = null;
     this.cameraTrack = null;
-    this.screenTrack = null;
-    this.screenAudioTrack = null;
-    this.screenEncoding = undefined;
   }
 
   private tearDownLocal(): void {
@@ -1036,6 +977,10 @@ export class VoiceChannelManager {
       }
       const self = bySession.get(expected.self.sessionId) ?? expected.self;
       const participants = [self, ...roster.map(p => this.withTrackState(channelId, p))];
+      const present = new Set(participants.map(participant => participant.sessionId));
+      for (const sessionId of this.peers.keys()) {
+        if (!present.has(sessionId)) this.destroyPeer(sessionId);
+      }
       if (JSON.stringify(this.snapshot.participants) !== JSON.stringify(participants)) this.update({ participants });
     } catch {
       // The next voice event or reconnect will retry convergence.
@@ -1053,9 +998,7 @@ export class VoiceChannelManager {
       audio: buildAudioConstraints(),
       video: false
     });
-    // N.4: cirvo-режимы оборачивают микрофон в RNNoise-worklet; для
-    // off/browser pipeline прозрачный. При ошибке — fallback на raw внутри.
-    this.micPipeline = await wrapMicStream(raw);
+    this.micPipeline = await wrapMicStream(raw, this.notify);
     this.localStream = this.micPipeline.stream;
     this.applyAudioEnabled();
   }
@@ -1121,26 +1064,15 @@ export class VoiceChannelManager {
         await this.handleIce(p);
         break;
       case "voice.hangup":
-        this.destroyPeer(p.from_session_id);
+        if (this.peers.get(p.from_session_id)?.callId === p.call_id) this.destroyPeer(p.from_session_id);
         break;
     }
   }
 
-  // Применить cap на video sender'ах ВРУЧНУЮ (без переоткрытия
-   // displayStream'а). Если screenshare сейчас не активен — no-op.
   async applyScreenShareQuality(quality: ScreenShareQuality, options?: ScreenShareOptions): Promise<void> {
-    if (!this.screenTrack) return;
-    const mode = resolveMode((options ?? getScreenShareOptions()).mode, quality);
-    applyContentHint(this.screenTrack, mode);
-    const encoding: ScreenEncoding = { mode, quality, codec: this.screenEncoding?.codec ?? "default" };
-    this.screenEncoding = encoding;
-    const track = this.screenTrack;
-    try {
-      await updateScreenCaptureQuality(track, quality);
-    } catch (error) {
-      console.warn("[screen-share] capture constraints unavailable", error);
-    }
-    if (this.screenEncoding !== encoding || this.screenTrack !== track) return;
+    const next = await this.share.change(quality, options);
+    if (!next || this.screenTrack !== next.track) return;
+    const { track, mode } = next;
     if (this.sfu) {
       await this.sfu.applyVideoEncoding(track, quality, mode);
       return;
@@ -1175,7 +1107,7 @@ export class VoiceChannelManager {
         addRemote(pc, sessionId);
       }
     }
-    return this.videoStats.collect(streams);
+    return this.videoStats.collect(streams, this.share.recentFps());
   }
 
   private handleState(p: RelayPayload): void {
@@ -1322,64 +1254,64 @@ export class VoiceChannelManager {
 
   private async handleOffer(p: RelayPayload): Promise<void> {
     if (!p.sdp || !p.from_session_id) return;
-    let peer = this.peers.get(p.from_session_id);
-    if (!peer) {
-      // Receiver — polite (уступает в коллизии).
-      peer = this.createPeer(p.from_session_id, p.call_id, /*polite*/ true);
-      this.peers.set(p.from_session_id, peer);
+    const { from_session_id: sessionId, sdp } = p;
+    let existing = this.peers.get(sessionId);
+    if (existing && existing.callId !== p.call_id) {
+      // Simultaneous joins may start two offers with different call IDs.
+      // Keep the offer from the lower session ID until either peer is established.
+      const selfSessionId = this.snapshot.selfSessionId;
+      if (existing.pc.remoteDescription || !selfSessionId || selfSessionId < sessionId) return;
+      this.destroyPeer(sessionId);
+      existing = undefined;
     }
-    // Perfect negotiation: если мы уже шлём свой offer ИЛИ не в stable —
-    // это коллизия. Polite сторона откатывает свой offer; impolite —
-    // игнорит входящий.
-    const offerCollision = peer.makingOffer || peer.pc.signalingState !== "stable";
-    const ignoreOffer = !peer.polite && offerCollision;
-    if (ignoreOffer) {
-      return;
-    }
-    try {
-      await peer.pc.setRemoteDescription(p.sdp);
+    const peer = existing ?? this.createPeer(sessionId, p.call_id, /*polite*/ true);
+    if (!existing) this.peers.set(sessionId, peer);
+    await this.queuePeerNegotiation(sessionId, peer, async () => {
+      // The polite peer lets Chromium roll back a colliding local offer.
+      if (!peer.polite && peer.pc.signalingState !== "stable") return;
+      await peer.pc.setRemoteDescription(sdp);
+      peer.negotiationId = undefined;
       await this.drainPending(peer);
       await peer.pc.setLocalDescription();
-      if (!peer.pc.localDescription || this.peers.get(p.from_session_id) !== peer) return;
+      const description = peer.pc.localDescription;
+      if (!description || this.peers.get(sessionId) !== peer) return;
       this.realtime.send("voice.answer", {
         channel_id: this.snapshot.channelId ?? "",
         call_id: p.call_id,
-        target_session_id: p.from_session_id,
-        sdp: peer.pc.localDescription
+        target_session_id: sessionId,
+        sdp: { type: description.type, sdp: description.sdp, negotiationId: sdp.negotiationId }
       });
-    } catch {
-      /* ignore — peer мог быть закрыт пока шла обработка */
-    }
-    // Симметрично dialPeer: после answer'а отправляем своё текущее
-    // состояние caller'у, чтобы он знал про screen/camera.
-    if (this.peers.get(p.from_session_id) === peer) this.sendStateTo(p.from_session_id);
+      this.sendStateTo(sessionId);
+    });
   }
 
   private async handleAnswer(p: RelayPayload): Promise<void> {
     if (!p.sdp || !p.from_session_id) return;
-    const peer = this.peers.get(p.from_session_id);
-    if (!peer) return;
-    try {
-      await peer.pc.setRemoteDescription(p.sdp);
+    const { from_session_id: sessionId, sdp } = p;
+    const peer = this.peers.get(sessionId);
+    if (!peer || peer.callId !== p.call_id) return;
+    await this.queuePeerNegotiation(sessionId, peer, async () => {
+      if (peer.pc.signalingState !== "have-local-offer") return;
+      if (sdp.negotiationId && sdp.negotiationId !== peer.negotiationId) return;
+      await peer.pc.setRemoteDescription(sdp);
+      peer.negotiationId = undefined;
       await this.drainPending(peer);
-    } catch {
-      /* ignore */
-    }
+    });
   }
 
   private async handleIce(p: RelayPayload): Promise<void> {
     if (!p.candidate || !p.from_session_id) return;
-    const peer = this.peers.get(p.from_session_id);
-    if (!peer) return;
-    if (!peer.pc.remoteDescription) {
-      peer.pendingCandidates.push(p.candidate);
-      return;
-    }
-    try {
-      await peer.pc.addIceCandidate(p.candidate);
-    } catch {
-      /* ignore */
-    }
+    const { from_session_id: sessionId, candidate } = p;
+    const peer = this.peers.get(sessionId);
+    if (!peer || peer.callId !== p.call_id) return;
+    // Apply trickled candidates after the SDP for their ICE generation.
+    await this.queuePeerNegotiation(sessionId, peer, async () => {
+      if (!peer.pc.remoteDescription) {
+        peer.pendingCandidates.push(candidate);
+        return;
+      }
+      await peer.pc.addIceCandidate(candidate);
+    });
   }
 
   private async drainPending(peer: PeerEntry): Promise<void> {

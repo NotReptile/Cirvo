@@ -7,6 +7,19 @@ This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) and must match the release tag.
 
+## [0.6.3]
+
+- **Voice rooms.** Landscape tiles center the last row. Screen shares and Cirvo picture-in-picture show the presenter's name without a live badge. The sidebar highlights speakers in your room and shows available microphone and headphone states. The microphone meter explains that others can still hear you. Taller music windows show more search results.
+- **Known limitations.** Switching to a full-screen game can interrupt capture on some PCs. Try a borderless window or the system picker. Enhanced noise suppression can change voice timbre. Try RNNoise if speech sounds muffled.
+- **Smart animations.** Avatars and frames animate on hover, in an open profile and while speaking. Background windows pause decorative motion and inline GIFs. Smart replaces the previous always-on default. Hover-only and static preferences are preserved.
+- **Screen sharing.** Direct calls and voice channels use the same capture settings and support live preset changes. Smooth mode prioritizes frame rate. Sharp mode preserves detail. Auto prioritizes detail at 1080p60 and above. Direct calls now include video diagnostics.
+- **Voice.** Active direct calls and individual mesh connections can recover from short interruptions. Moving between channels plays a single cue. Update both clients for connection recovery.
+- **Local preview.** Switching away pauses your own screen preview in calls, channels and chat while the stream continues. Video diagnostics show source and send frame rates over the last 30 seconds when available.
+- **Microphone.** Noise suppression, echo cancellation and automatic gain control can change during calls. Enhanced uses GTCRN, with RNNoise still available separately. The test meter uses the selected filters. Existing intensity settings are preserved.
+- **Images.** Concurrent image requests share downloads. Thumbnails and animation stills share a bounded cache.
+- **Appearance.** Themes, avatar frames, effects and message cards now share catalog controls. Going back restores scroll position and keyboard focus.
+- **Documentation.** Added the [English documentation index](docs/README.en.md) and [local development guide](docs/runbooks/local-development.en.md). No server update or database migration is required when upgrading from 0.6.2.
+
 ## [0.6.2]
 
 - **Presence.** Hover over a status option to pick a duration of 15 minutes, 1 hour, 8 hours, 1 day or 3 days. Click to set it indefinitely. A timed status returns to Online when it expires. Only your account sees the expiry time.
@@ -272,6 +285,19 @@ for Windows. Single-node deployment runs in Docker with Caddy and coturn.
 [SemVer](https://semver.org/lang/ru/). Версия приложения хранится в трёх файлах
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) и должна совпадать с тегом релиза.
+
+## [0.6.3]
+
+- **Голосовые каналы.** Горизонтальные плитки выравниваются по центру. На демонстрации и в отдельном окне Cirvo осталось имя ведущего без плашки «В эфире». В списке канала подсвечиваются говорящие в вашей комнате и видны доступные состояния микрофона и наушников. Уточнили назначение индикатора микрофона. При увеличении высоты плеера видно больше результатов поиска.
+- **Известные ограничения.** На некоторых ПК при переходе в полноэкранную игру захват может прерываться. Попробуйте окно без рамки или системный выбор экрана. Улучшенное шумоподавление может менять тембр голоса. Если речь звучит глухо, попробуйте RNNoise.
+- **Умные анимации.** Аватары и рамки оживают при наведении, в открытом профиле и во время речи. В фоне декоративные анимации и GIF в переписке приостанавливаются. Прежнее «Проигрывать всегда» сменилось на «Умный». Режимы «Только при наведении» и «Никогда» сохраняются.
+- **Демонстрация экрана.** В личных звонках и голосовых каналах действуют одинаковые настройки захвата. Пресет можно менять во время эфира. «Плавность» отдаёт приоритет частоте кадров, «Чёткость» сохраняет детали. «Авто» бережёт детали при 1080p60 и выше. В личных звонках доступна статистика видео.
+- **Голос.** При кратких обрывах клиент пытается восстановить личный звонок или отдельное соединение в mesh. Для восстановления обновите оба клиента. При переходе между каналами звучит один сигнал.
+- **Предпросмотр.** При уходе из окна показ своего экрана в канале, чате и личном звонке приостанавливается. Эфир продолжается. В статистике доступны замеры частоты источника и отправки за последние 30 секунд, если их сообщает WebView2.
+- **Микрофон.** Режим шумоподавления, эхоподавление и автоматическое усиление можно менять во время разговора. В улучшенном режиме работает GTCRN. RNNoise доступен отдельно. Индикатор проверки учитывает обработку. Сохранённая интенсивность остаётся прежней.
+- **Изображения.** Одновременные запросы одной картинки используют общую загрузку. Миниатюры и первые кадры анимаций хранятся в общем кэше с ограничением объёма.
+- **Оформление.** Каталоги тем, рамок, эффектов и карточек сообщений получили единые кнопки. При возврате восстанавливаются позиция прокрутки и фокус клавиатуры.
+- **Документация.** На английском доступны [оглавление](docs/README.en.md) и [инструкция по локальному запуску](docs/runbooks/local-development.en.md). При переходе с 0.6.2 обновлять сервер и базу данных не требуется.
 
 ## [0.6.2]
 
