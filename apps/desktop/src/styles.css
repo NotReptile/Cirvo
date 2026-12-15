@@ -4761,13 +4761,15 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   background: color-mix(in srgb, currentColor 13%, transparent);
 }
 .voice-inline-live, .voice-inline-camera { display: inline-flex; }
-/* The audio and video rows fit inside the same 38px participant row. */
-@container (max-width: 202px) {
+/* Keep space for the name and badge even on systems with wider fonts.
+   The two groups still fit inside one 38px participant row. */
+@container (max-width: 220px) {
   .voice-inline-signals { flex-direction: column; gap: 1px; }
 }
 @container (max-width: 174px) {
-  .voice-inline-list .voice-inline-participant { padding-inline: 4px 2px; gap: 3px; }
-  .voice-inline-video { padding-inline: 2px; }
+  .voice-inline-list .voice-inline-participant { padding-inline: 4px 2px; gap: 2px; }
+  .voice-inline-list .voice-inline-profile .avatar-pic { margin-inline-end: 4px; }
+  .voice-inline-video { gap: 2px; padding-inline: 1px; }
 }
 .voice-music-playing {
   flex: 0 0 auto;
