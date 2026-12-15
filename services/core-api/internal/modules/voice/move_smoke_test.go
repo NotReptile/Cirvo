@@ -115,6 +115,49 @@ func TestVoiceChannelTransitions(t *testing.T) {
 	requireStatus(request(m.handleJoin, target, targetSession, source, clientBody), http.StatusOK)
 	requireStatus(request(m.handleJoin, target, secondSession, source, nil), http.StatusOK)
 	original := readParticipant(targetSession, source)
+	audioBody := func(membershipID uuid.UUID, revision int64, muted, deafened bool) map[string]any {
+		return map[string]any{"membershipId": membershipID, "leaseOwner": client, "audioRevision": revision, "selfMuted": muted, "selfDeafened": deafened}
+	}
+	t.Run("audio switches are scoped to one current leased membership", func(t *testing.T) {
+		update := audioBody(original, 2, false, true)
+		invalid := audioBody(original, 1, true, true)
+		invalid["speaking"] = true
+		requireStatus(request(m.handleAudio, target, targetSession, source, invalid), http.StatusBadRequest)
+		delete(invalid, "speaking")
+		invalid["leaseOwner"] = uuid.New()
+		requireStatus(request(m.handleAudio, target, targetSession, source, invalid), http.StatusConflict)
+		requireStatus(request(m.handleAudio, target, secondSession, source, update), http.StatusConflict)
+		requireStatus(request(m.handleAudio, owner, ownerSession, source, update), http.StatusConflict)
+		requireStatus(request(m.handleAudio, target, targetSession, source, update), http.StatusNoContent)
+		// Network retries, repeated gestures and delayed older requests cannot
+		// revert the status or create duplicate journal records.
+		requireStatus(request(m.handleAudio, target, targetSession, source, update), http.StatusNoContent)
+		requireStatus(request(m.handleAudio, target, targetSession, source, audioBody(original, 1, false, false)), http.StatusNoContent)
+		requireStatus(request(m.handleAudio, target, targetSession, source, audioBody(original, 3, false, true)), http.StatusNoContent)
+		var count int
+		if err := db.QueryRow(ctx, `select count(*) from realtime_events where workspace_id=$1 and event_type='voice.audio_updated'`, ws).Scan(&count); err != nil || count != 1 {
+			t.Fatalf("unexpected status event count = %d, %v", count, err)
+		}
+		var safe bool
+		err := db.QueryRow(ctx, `select channel_id=$2 and user_id is null and payload=jsonb_build_object(
+			'membershipId',$3::uuid,'selfMuted',false,'selfDeafened',true,'audioRevision',2)
+			from realtime_events where workspace_id=$1 and event_type='voice.audio_updated'`, ws, source, original).Scan(&safe)
+		if err != nil || !safe {
+			t.Fatalf("status event not minimally scoped: %v", err)
+		}
+		// This observer is not connected to the room. A simultaneous legacy
+		// session of the very same user retains its own independent switches.
+		list := request(m.handleList, owner, ownerSession, source, nil)
+		var current listResponse
+		if err := json.Unmarshal(list.Body.Bytes(), &current); err != nil || len(current.Items) != 2 {
+			t.Fatalf("missing voice roster: %v", err)
+		}
+		for _, p := range current.Items {
+			if p.AudioStatus == nil || p.SelfDeafened != (p.MembershipID == original.String()) || p.SelfMuted {
+				t.Fatal("snapshot confused two sessions")
+			}
+		}
+	})
 	if live, err := voicemembership.Renew(ctx, db, target, targetSession, original, &client); err != nil || !live {
 		t.Fatalf("current mesh lease was not renewed: %t %v", live, err)
 	}
@@ -142,6 +185,12 @@ func TestVoiceChannelTransitions(t *testing.T) {
 	if moved == original {
 		t.Fatal("move retained the old media authorization")
 	}
+	requireStatus(request(m.handleAudio, target, targetSession, source, audioBody(original, 4, false, false)), http.StatusConflict)
+	requireStatus(request(m.handleList, target, secondSession, private, nil), http.StatusOK)
+	exec(`delete from channel_members where channel_id=$1 and user_id=$2`, private, target)
+	requireStatus(request(m.handleList, target, secondSession, private, nil), http.StatusNotFound)
+	requireStatus(request(m.handleAudio, target, targetSession, private, audioBody(moved, 1, true, false)), http.StatusNotFound)
+	exec(`insert into channel_members(channel_id,user_id) values($1,$2)`, private, target)
 	if live, err := voicemembership.Renew(ctx, db, target, targetSession, original, &client); err != nil || live {
 		t.Fatalf("old generation was revived after moving: %t %v", live, err)
 	}
@@ -171,6 +220,10 @@ func TestVoiceChannelTransitions(t *testing.T) {
 	if current.Item.VoiceJoinSound == nil || *current.Item.VoiceJoinSound != "bell" || current.Item.VoiceLeaveSound == nil || *current.Item.VoiceLeaveSound != "off" {
 		t.Fatal("moved member did not receive the destination channel sounds")
 	}
+	if current.Item.Self.AudioStatus == nil || !current.Item.Self.SelfDeafened || current.Item.Self.AudioRevision != 0 {
+		t.Fatal("move lost the switch or retained the previous membership sequence")
+	}
+	requireStatus(request(m.handleAudio, target, targetSession, private, audioBody(moved, 1, true, false)), http.StatusNoContent)
 	// Legacy SFU ghost and a legacy mesh participant can have a fresh auth session.
 	requireStatus(request(m.handleJoin, owner, ownerSession, source, nil), http.StatusOK)
 	ghost := readParticipant(ownerSession, source)
@@ -200,7 +253,12 @@ func TestVoiceChannelTransitions(t *testing.T) {
 
 	exec(`update workspace_roles set base_action_mask = array['channel.view'] where id = $1`, custom)
 	requireStatus(move(mover, moverSession, private, destination), http.StatusForbidden)
-	requireStatus(request(m.handleJoin, target, targetSession, source, nil), http.StatusOK)
+	legacy := request(m.handleJoin, target, targetSession, source, nil)
+	requireStatus(legacy, http.StatusOK)
+	var fresh joinResponse
+	if err := json.Unmarshal(legacy.Body.Bytes(), &fresh); err != nil || fresh.Self.AudioStatus == nil || fresh.Self.SelfMuted || fresh.Self.SelfDeafened {
+		t.Fatal("a client without the original lease inherited its switches")
+	}
 	if readParticipant(targetSession, source) == original {
 		t.Fatal("returning to the previous room revived the old media authorization")
 	}

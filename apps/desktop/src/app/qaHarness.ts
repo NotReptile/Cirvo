@@ -81,7 +81,7 @@ export function installQaHarness(ui: {
         ],
         selectedChannelId: "qa-chat",
         dmMode: false,
-        selectedChannelLastReadAt: null,
+        firstUnreadId: null,
         messagesCursor: null,
         messagesHasMore: false,
         stickToBottom: true,

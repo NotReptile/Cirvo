@@ -168,6 +168,42 @@ func TestManagedCatalogueAndPhysicalSwitch(t *testing.T) {
 	}
 }
 
+func TestConfigureChangesAnswerModelWithoutPreloading(t *testing.T) {
+	for _, resident := range []string{"", "a:latest"} {
+		t.Run("resident="+resident, func(t *testing.T) {
+			f := &ollamaFixture{
+				running: resident,
+				bots: serversettings.Bots{
+					AssistantEnabled: true, AssistantProvider: serversettings.AssistantOllama, AssistantModel: "a:latest",
+				},
+			}
+			r := testRuntime(t, f)
+			next := f.bots
+			next.AssistantModel = "b:latest"
+			_, err := r.Configure(context.Background(), next, func(_ context.Context, val serversettings.Bots) error {
+				f.mu.Lock()
+				defer f.mu.Unlock()
+				f.bots = val
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitStatus(t, r, Status{Enabled: true, State: "ready"})
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			if f.bots.AssistantModel != next.AssistantModel || f.running != "" {
+				t.Fatalf("saved %s, resident %s", f.bots.AssistantModel, f.running)
+			}
+			for _, request := range f.requests {
+				if resident == "" || request.Model != resident || request.KeepAlive != float64(0) {
+					t.Fatalf("unexpected model operation %#v", request)
+				}
+			}
+		})
+	}
+}
+
 func TestColdAndWarmAnswerPhases(t *testing.T) {
 	ctx := context.Background()
 	const contextLength = 32_768

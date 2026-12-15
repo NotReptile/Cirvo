@@ -8,6 +8,7 @@ import { assistantEnabled, assistantName } from "./assistantProfile";
 import { hasHistoryGap, loadHistoryGap, visibleRange } from "./history";
 import { loadOlderMessages } from "./loaders";
 import { updateMessageList } from "./messageList";
+import { atListBottom, syncConversationReads } from "./conversationRead";
 import { membersByUsername } from "./indexes";
 
 const draftMention = /(^|[^\p{L}\p{N}_@])@([a-z0-9_]{3,32})(?![a-z0-9_])/gu;
@@ -68,8 +69,11 @@ export function onMessageListScroll(e: Event): void {
   const list = e.currentTarget as HTMLDivElement;
   const range = visibleRange();
   const bottomDistance = list.scrollHeight - list.scrollTop - list.clientHeight;
-  uiContext.state.stickToBottom =
-    bottomDistance < 80 && range.end === uiContext.state.messages.length;
+  const following = atListBottom(list) && range.end === uiContext.state.messages.length;
+  if (uiContext.state.stickToBottom !== following) {
+    uiContext.state.stickToBottom = following;
+    syncConversationReads();
+  }
   updateStickyDate(list);
   if (list.scrollTop < 150 && range.start > 0) {
     if (hasHistoryGap(range.start - 1))

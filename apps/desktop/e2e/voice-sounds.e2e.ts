@@ -42,7 +42,8 @@ test("voice channel sounds can be previewed, saved and silenced independently", 
   await page.getByRole("option", { name: "Bell", exact: true }).click();
   const [bell] = await readSounds();
   expect(bell.duration).toBeGreaterThan(0.75);
-  expect(bell.peak).toBeGreaterThan(0.3);
+  // Channel previews use the same softer peak as a local join or leave.
+  expect(bell.peak).toBeCloseTo(.24, 2);
   await dialog.getByRole("combobox", { name: "When someone leaves" }).click();
   await page.getByRole("option", { name: "Silent" }).click();
   expect(await readSounds()).toEqual([]);

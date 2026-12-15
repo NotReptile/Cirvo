@@ -1,5 +1,8 @@
 import type { IceCheckResult } from "../../call/iceCheck";
 import { runIceCheck } from "../../call/iceCheck";
+import { musicAvatar, DEFAULT_MUSIC_NAME, renderMusicBanner } from "./musicIdentity";
+import { MUSIC_BANNERS, isReactiveMusicBanner } from "./musicBanner";
+import { managementHeader } from "./managementPanel";
 import type { ApiError } from "../../network/httpClient";
 import { confirmDialog, promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
@@ -7,276 +10,273 @@ import { describeError } from "../errors";
 import { icon, type IconName } from "../icons";
 import { intlLocale, t } from "../i18n";
 import { resolveUserPresence } from "../presence";
-import { requestRender as render } from "../runtime";
+import { requestRender } from "../runtime";
 import { uiContext } from "../state";
 import type {
   AdminBotsSettings,
-  AdminCreateState,
+  AdminLimits,
   AdminTab,
   AdminUser,
   RetentionStats,
   ServerMetrics,
   ServerSettings,
 } from "../types";
-import { bytesToMb, mbToBytes } from "../units";
 import { formatTime } from "../util/format";
 import { escapeHtml } from "../util/html";
 import { setTransientStatus } from "./helpers";
-import { refreshAssistant } from "./assistantProfile";
-import { attachModelControls, renderModelControls } from "./assistantSettings";
+import { renderModelControls } from "./assistantSettings";
+import { formatBytesLarge, renderServerMetrics } from "./adminDashboard";
+import { botFields, limitFields, newAdminCreate, pendingAdminChanges } from "./adminDraft";
+import { attachAdminEditor, currentAdmin, resetAdminDraft, saveAdminChanges } from "./adminEditor";
+import { changeBar, confirmChanges } from "./settingsChanges";
 
-// ============================================================
-// D.2 — Admin panel
-// ============================================================
+const render = () => requestRender(new Set(["modal"]));
+
+export function guardAdminExit(next: () => void): void {
+  const a = uiContext.state.admin;
+  if (a.settingsSaving || uiContext._adminCreate.busy) return;
+  const finish = () => {
+    uiContext._adminCreate = newAdminCreate();
+    resetAdminDraft();
+    next();
+  };
+  leaveAdminCreate(() => {
+    if (!pendingAdminChanges(a).dirty) { finish(); return; }
+    if (!document.querySelector(".settings-exit-dialog[open]")) {
+      confirmChanges({current: currentAdmin(a), discard: resetAdminDraft, save: saveAdminChanges, next: finish});
+    }
+  });
+}
+
+function leaveAdminCreate(next: () => void): void {
+  const create = uiContext._adminCreate;
+  const d = create.draft;
+  const entered = create.open && !!(d.email || d.username || d.password || d.displayName || d.workspace !== null || !d.mustChange);
+  if (!create.result?.temporaryPassword && !entered) { next(); return; }
+  const current = currentAdmin(uiContext.state.admin);
+  void confirmDialog({
+    title: t(create.result ? "admin.hidePassword" : "admin.discardUser"),
+    body: create.result ? t("admin.hidePasswordHint") : undefined,
+    confirmLabel: t(create.result ? "common.close" : "admin.discardAction"),
+    focusCancel: true,
+    danger: true,
+  }).then(ok => { if (ok && current() && create === uiContext._adminCreate) next(); });
+}
 
 export function renderAdminModal(): string {
   const a = uiContext.state.admin;
   const tabs: { key: AdminTab; label: string; glyph: IconName }[] = [
-    { key: "settings", label: t("modal.wssettings"), glyph:"settings" },
-    { key: "users", label: t("admin.users"), glyph:"users" },
-    { key: "metrics", label: t("admin.metrics"), glyph:"metrics" },
+    { key: "settings", label: t("modal.wssettings"), glyph: "sliders" },
+    { key: "users", label: t("admin.users"), glyph: "users" },
+    { key: "metrics", label: t("admin.metrics"), glyph: "metrics" },
   ];
-  if (a.settings?.canManageBots) tabs.push({ key: "bots", label: t("admin.bots"), glyph:"assistant" });
-  const tabsHtml = tabs
-    .map(
-      (t) =>
-        `<button class="admin-tab ${a.tab === t.key ? "active" : ""}" aria-pressed="${a.tab === t.key}" data-admin-tab="${t.key}">${icon(t.glyph,{size:17})}${t.label}</button>`,
-    )
-    .join("");
-  let body = "";
-  if (a.tab === "settings") body = renderAdminSettings();
-  else if (a.tab === "users") body = renderAdminUsers();
-  else if (a.tab === "metrics") body = renderAdminMetrics();
-  else if (a.tab === "bots") body = renderAdminBots();
-
+  if (a.settings?.canManageBots) tabs.push({ key: "bots", label: t("admin.bots"), glyph: "assistant" });
+  const selected = tabs.find(tab => tab.key === a.tab) ?? tabs[0]!;
+  const dirty = pendingAdminChanges(a);
+  const tabsHtml = tabs.map(tab => {
+    const active = selected === tab;
+    const pending = tab.key === "settings" ? dirty.settings : tab.key === "bots" && dirty.bots;
+    return `<button type="button" class="admin-tab${active ? " active" : ""}" id="admin-tab-${tab.key}"
+      role="tab" aria-label="${escapeHtml(tab.label)}" aria-selected="${active}" aria-controls="admin-panel" tabindex="${active ? 0 : -1}"
+      data-admin-tab="${tab.key}"${pending ? " data-pending" : ""}${a.settingsSaving ? " disabled" : ""}>
+      ${icon(tab.glyph, {size: 17})}<span>${tab.label}</span></button>`;
+  }).join("");
+  const form = selected.key === "settings" || selected.key === "bots";
+  const tag = form ? "form" : "section";
+  const body = selected.key === "settings" ? renderAdminSettings()
+    : selected.key === "bots" ? renderAdminBots()
+    : selected.key === "users" ? renderAdminUsers() : renderAdminMetrics();
+  const heading = managementHeader({
+    titleId: "admin-title", glyph: icon("shield", {size: 21}), name: t("modal.admin"), busy: a.settingsSaving,
+    navigation: `<div class="admin-tabs management-tabs" role="tablist" aria-orientation="horizontal"
+      aria-label="${t("modal.admin")}">${tabsHtml}</div>`,
+  });
+  const failure = a.error || (selected.key === "bots" && !a.bots ? a.botsError : "");
   return `
     <div class="modal-backdrop" data-modal-close>
-      <div class="modal modal-wide admin-modal" role="dialog" aria-labelledby="admin-title">
-        <div class="modal-header">
-          <h3 id="admin-title">${icon("shield")} ${t("modal.admin")}</h3>
-          <div class="modal-header-actions">
-            <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">${icon("x")}</button>
-          </div>
-        </div>
-        <div class="admin-tabs">${tabsHtml}</div>
-        ${a.error ? `<div class="admin-error">${escapeHtml(a.error)}</div>` : ""}
-        <div class="modal-body admin-body">${body}</div>
+      <div class="modal modal-wide admin-modal" role="dialog" aria-modal="true" aria-labelledby="admin-title">
+        <canvas class="management-wallpaper" aria-hidden="true" hidden></canvas>
+        ${heading}
+        <section class="admin-content" id="admin-panel" role="tabpanel" aria-labelledby="admin-tab-${selected.key}">
+          <${tag} class="admin-pane admin-form" id="admin-${selected.key}-form" aria-busy="${a.settingsSaving}"${form ? ' autocomplete="off"' : ""}>
+            <div class="modal-body admin-body" id="admin-${selected.key}-body"${a.settingsSaving ? " inert" : ""}>
+              ${failure ? `<div class="admin-error admin-retry" role="alert">
+                <span>${escapeHtml(failure)}</span><button type="button" class="ghost" data-admin-retry>${icon("retry", {size: 15})}${t("admin.refresh")}</button></div>` : ""}
+              ${body}
+            </div>
+            <div class="admin-error" data-admin-save-error role="alert"${a.settingsError ? "" : " hidden"}>${escapeHtml(a.settingsError || "")}</div>
+            ${changeBar("admin-save", dirty.dirty, a.settingsSaving, form)}
+          </${tag}>
+        </section>
       </div>
+    </div>`;
+}
+
+function adminSwitch(key: string, label: string, checked: boolean, disabled = false): string {
+  return `<label class="admin-field admin-field-bool admin-switch settings-check">
+    <span>${escapeHtml(label)}</span>
+    <input type="checkbox" name="${key}"${checked ? " checked" : ""}${disabled ? " disabled" : ""}>
+  </label>`;
+}
+
+const loading = () => `<div class="search-empty" role="status">${t("music.loading")}</div>`;
+
+function botHeading(kind: "assistant" | "music", enabled: boolean, banner?: string): string {
+  const assistant = kind === "assistant";
+  const id = assistant ? "admin-assistant" : "admin-library";
+  const avatar = assistant ? '<span class="assistant-avatar" aria-hidden="true"></span>' : musicAvatar(42);
+  return `<header class="admin-card-title admin-bot-heading">
+    ${assistant ? "" : `<span data-banner-preview>${renderMusicBanner(banner)}</span>`}
+    ${avatar}
+    <div>
+      <h4 id="${id}-title"><label for="${id}-enabled">${t(assistant ? "admin.chatAssistant" : "admin.musicBot")}</label></h4>
+      <label id="${id}-scope" class="admin-field-hint" for="${id}-enabled">${t(assistant ? "admin.bots.chatScope" : "admin.bots.voiceScope")}</label>
     </div>
-  `;
+    <div class="admin-switch settings-check">
+      <input type="checkbox" name="${kind}Enabled" id="${id}-enabled"${enabled ? " checked" : ""}
+        aria-labelledby="${id}-title" aria-describedby="${id}-scope"
+        data-tooltip="${escapeHtml(t(assistant ? "admin.replyToAssistantInTextChannels" : "admin.enableInVoiceChannels"))}">
+    </div>
+  </header>`;
+}
+
+function musicBannerOptions(selected: string): string {
+  return `<fieldset class="admin-banner-options">
+    <legend class="admin-field-label">${t("admin.botBanner")}</legend>
+    <div>${MUSIC_BANNERS.map(value => {
+      const live = isReactiveMusicBanner(value);
+      const label = t("admin.banner." + value);
+      return `<label${live ? ` data-tooltip="${t("admin.banner.dynamic")}"` : ""}>
+        <input type="radio" name="musicBotBanner" value="${value}" ${value === selected ? "checked" : ""}
+          aria-label="${label}" ${live ? `aria-description="${t("admin.banner.dynamic")}"` : ""}>
+        <span class="admin-banner-tile">${renderMusicBanner(value)}</span>
+        <span>${live ? icon("music", {size: 12}) : ""}${label}</span>
+      </label>`;
+    }).join("")}</div>
+  </fieldset>`;
 }
 
 function renderAdminBots(): string {
-  const { bots, botFolders, botsBusy, botsError, onlineCatalogUrl } = uiContext.state.admin;
-  if (!bots) {
-    return botsError
-      ? `<div class="admin-error">${escapeHtml(botsError)}</div>`
-      : `<div class="search-empty">${t("music.loading")}</div>`;
-  }
-  const folders = botFolders.includes(bots.musicLibraryFolder)
-    ? botFolders
-    : [bots.musicLibraryFolder, ...botFolders];
-  const musicSource = !bots.musicCatalogUrl ? "library" : bots.musicCatalogUrl === onlineCatalogUrl ? "commons" : "custom";
+  const a = uiContext.state.admin;
+  const {bots, botFolders, onlineCatalogUrl} = a;
+  if (!bots) return a.botsError ? "" : loading();
+  const fields = a.botsDraft ?? botFields(bots, onlineCatalogUrl);
+  const folders = botFolders.includes(fields.musicLibraryFolder)
+    ? botFolders : [fields.musicLibraryFolder, ...botFolders];
+  const custom = fields.musicSource === "custom";
   return `
-    <form id="admin-bots-form" class="admin-form">
-      <fieldset class="admin-bot-section">
-        <legend>${t("admin.chatAssistant")}</legend>
-        <label class="admin-field admin-field-bool">
-          <input type="checkbox" name="assistantEnabled"${bots.assistantEnabled ? " checked" : ""} />
-          <span>${t("admin.replyToAssistantInTextChannels")}</span>
-        </label>
-        ${renderModelControls(bots, uiContext.state.admin.botModelCatalog)}
-      </fieldset>
-      <fieldset class="admin-bot-section">
-        <legend>${t("admin.musicBot")}</legend>
-        <label class="admin-field admin-field-bool">
-          <input type="checkbox" name="musicEnabled"${bots.musicEnabled ? " checked" : ""} />
-          <span>${t("admin.enableInVoiceChannels")}</span>
-        </label>
+    <section class="admin-card admin-bot admin-assistant" aria-labelledby="admin-assistant-title">
+      ${botHeading("assistant", fields.assistantEnabled)}
+      ${renderModelControls(fields, a.botModelCatalog)}
+    </section>
+    <section class="admin-card admin-bot admin-library" aria-labelledby="admin-library-title">
+      ${botHeading("music", fields.musicEnabled, fields.musicBotBanner)}
+      <div class="admin-bot-fields">
+        ${bots.musicBotName === undefined ? "" : `<label class="admin-field">
+          <span class="admin-field-label">${t("music.botName")}</span>
+          <input name="musicBotName" maxlength="32" autocomplete="off" placeholder="${DEFAULT_MUSIC_NAME}" value="${escapeHtml(fields.musicBotName)}">
+        </label>`}
         <label class="admin-field">
           <span class="admin-field-label">${t("admin.musicLibraryFolder")}</span>
-          <select name="musicLibraryFolder">
-            ${folders.map((folder) => `<option value="${escapeHtml(folder)}"${folder === bots.musicLibraryFolder ? " selected" : ""}>${escapeHtml(folder || (botFolders.length ? t("admin.libraryRoot") : t("admin.libraryNotConnected")))}</option>`).join("")}
-          </select>
-          <span class="admin-field-hint">${t("admin.libraryFolderHint")}</span>
-        </label>
-        <label class="admin-field">
-          <span class="admin-field-label">${t("admin.searchSources")}</span>
-          <select name="musicSource">
-            <option value="library"${musicSource === "library" ? " selected" : ""}>${t("admin.libraryOnly")}</option>
-            ${onlineCatalogUrl ? `<option value="commons"${musicSource === "commons" ? " selected" : ""}>${t("admin.libraryAndWikimediaCommons")}</option>` : ""}
-            <option value="custom"${musicSource === "custom" ? " selected" : ""}>${t("admin.libraryAndCustomCatalog")}</option>
+          <select name="musicLibraryFolder" aria-label="${t("admin.musicLibraryFolder")}"${botFolders.length ? "" : " disabled"}>
+            ${folders.map(folder => `<option value="${escapeHtml(folder)}"${folder === fields.musicLibraryFolder ? " selected" : ""}>${escapeHtml(folder || (botFolders.length ? t("admin.libraryRoot") : t("admin.libraryNotConnected")))}</option>`).join("")}
           </select>
         </label>
-        <label class="admin-field" data-custom-catalog ${musicSource === "custom" ? "" : "hidden"}>
-          <span class="admin-field-label">${t("admin.oggOpusCatalogUrl")}</span>
-          <input name="musicCatalogUrl" type="url" maxlength="1024" placeholder="https://music.example.com/catalog.json" value="${musicSource === "custom" ? escapeHtml(bots.musicCatalogUrl) : ""}" />
-        </label>
-      </fieldset>
-      <div class="admin-error" data-bots-error role="alert"${botsError ? "" : " hidden"}>${escapeHtml(botsError || "")}</div>
-      <div class="admin-actions"><button type="submit" class="primary"${botsBusy ? " disabled" : ""}>${botsBusy ? t("admin.saving") : t("common.save")}</button></div>
-    </form>
-  `;
+        <div class="admin-catalog">
+          <label class="admin-field">
+            <span class="admin-field-label">${t("admin.searchSources")}</span>
+            <select name="musicSource" aria-label="${t("admin.searchSources")}">
+              <option value="library"${fields.musicSource === "library" ? " selected" : ""}>${t("admin.libraryOnly")}</option>
+              ${onlineCatalogUrl ? `<option value="commons"${fields.musicSource === "commons" ? " selected" : ""}>${t("admin.libraryAndWikimediaCommons")}</option>` : ""}
+              <option value="custom"${custom ? " selected" : ""}>${t("admin.libraryAndCustomCatalog")}</option>
+            </select>
+          </label>
+          <label class="admin-field" data-custom-catalog${custom ? "" : " hidden"}>
+            <span class="admin-field-label">${t("admin.oggOpusCatalogUrl")}</span>
+            <input name="musicCatalogUrl" type="url" required maxlength="1024" placeholder="https://music.example.com/catalog.json"
+              value="${escapeHtml(fields.musicCatalogUrl)}"${custom ? "" : " disabled"}>
+          </label>
+        </div>
+        ${bots.musicAutoSave === undefined && bots.musicShowUploader === undefined && bots.musicCacheAvailable !== false && bots.musicBotBanner === undefined ? "" : `
+        <div class="admin-bot-options">
+          ${bots.musicAutoSave === undefined ? "" : adminSwitch("musicAutoSave", t("music.autoSave"), fields.musicAutoSave, bots.musicCacheAvailable === false)}
+          ${bots.musicCacheAvailable === false ? `<small class="admin-field-hint">${t("music.noCache")}</small>` : ""}
+          ${bots.musicShowUploader === undefined ? "" : adminSwitch("musicShowUploader", t("music.showUploader"), fields.musicShowUploader)}
+          ${bots.musicBotBanner === undefined ? "" : musicBannerOptions(fields.musicBotBanner)}
+        </div>`}
+      </div>
+    </section>`;
 }
 
 async function loadAdminBots(): Promise<void> {
-  const state = uiContext.state.admin;
-  const account = uiContext.state.me?.id;
-  const server = uiContext.httpClient.baseUrl;
-  state.bots = null;
-  state.botModelCatalog = [];
-  state.onlineCatalogUrl = "";
-  state.botsError = null;
+  const a = uiContext.state.admin;
+  const current = currentAdmin(a);
+  a.botsError = null;
   try {
     const [bots, folders] = await Promise.all([
       uiContext.httpClient.get<AdminBotsSettings>("/api/v1/server/bots"),
       uiContext.httpClient.get<{ items: string[]; onlineCatalogUrl?: string }>("/api/v1/server/bots/library-folders"),
     ]);
-    if (server !== uiContext.httpClient.baseUrl || account !== uiContext.state.me?.id) return;
-    state.bots = bots;
-    state.botFolders = folders.items;
-    state.onlineCatalogUrl = folders.onlineCatalogUrl || "";
+    if (!current() || a.botsDraft) return;
+    a.bots = bots;
+    a.botFolders = folders.items ?? [];
+    a.onlineCatalogUrl = folders.onlineCatalogUrl || "";
   } catch (err) {
-    if (server !== uiContext.httpClient.baseUrl || account !== uiContext.state.me?.id) return;
-    state.botsError = describeError(err);
+    if (!current()) return;
+    a.botsError = describeError(err);
   }
-  render();
-}
-
-function attachAdminBotHandlers(): void {
-  const form = uiContext.rootEl.querySelector<HTMLFormElement>("#admin-bots-form");
-  if (!form) return;
-  attachModelControls(form);
-  const source = form.elements.namedItem("musicSource") as HTMLSelectElement;
-  const custom = form.querySelector<HTMLElement>("[data-custom-catalog]");
-  bindEvent(source, "change", () => { if (custom) custom.hidden = source.value !== "custom"; }, "music-source");
-  bindEvent(form, "submit", async (event) => {
-    event.preventDefault();
-    const state = uiContext.state.admin;
-    if (state.botsBusy) return;
-    const data = new FormData(form);
-    const managed = data.get("assistantProvider") === "ollama";
-    const saved = state.bots;
-    const settings: AdminBotsSettings = {
-      assistantEnabled: data.get("assistantEnabled") === "on",
-      assistantProvider: managed ? "ollama" : "chat_completions",
-      assistantModels: saved?.assistantModels ?? [],
-      assistantEndpoint: managed ? saved?.assistantEndpoint || "" : String(data.get("assistantEndpoint") ?? ""),
-      assistantModel: managed
-        ? String(data.get("managedModel") || (saved?.assistantProvider === "ollama" ? saved.assistantModel : ""))
-        : String(data.get("assistantModel") || ""),
-      musicEnabled: data.get("musicEnabled") === "on",
-      musicCatalogUrl: source.value === "commons" ? state.onlineCatalogUrl : source.value === "custom" ? String(data.get("musicCatalogUrl") ?? "").trim() : "",
-      musicLibraryFolder: String(data.get("musicLibraryFolder") ?? ""),
-    };
-    const submit = form.querySelector<HTMLButtonElement>("button[type=submit]")!;
-    const alert = form.querySelector<HTMLElement>("[data-bots-error]")!;
-    const account = uiContext.state.me?.id;
-    const server = uiContext.httpClient.baseUrl;
-    const isCurrent = () => server === uiContext.httpClient.baseUrl && account === uiContext.state.me?.id;
-    state.botsBusy = true;
-    state.botsError = null;
-    submit.disabled = true;
-    submit.textContent = t("admin.saving");
-    alert.hidden = true;
-    let updated = false;
-    try {
-      const result = await uiContext.httpClient.put<AdminBotsSettings>("/api/v1/server/bots", settings);
-      if (!isCurrent()) return;
-      state.bots = result;
-      updated = true;
-    } catch (err) {
-      if (!isCurrent()) return;
-      state.botsError = describeError(err);
-      alert.textContent = state.botsError;
-      alert.hidden = false;
-    } finally {
-      if (isCurrent()) state.botsBusy = false;
-      submit.disabled = false;
-      submit.textContent = t("common.save");
-    }
-    if (updated) {
-      void refreshAssistant();
-      await loadAdminBots();
-      if (isCurrent()) setTransientStatus(t("admin.botSettingsSaved"));
-    }
-  }, "admin-bots-submit");
+  if (a.tab === "bots") render();
 }
 
 export function renderAdminSettings(): string {
   const a = uiContext.state.admin;
-  if (!a.settings) return `<div class="search-empty">${t("music.loading")}</div>`;
-  const s = { ...a.settings, ...a.settingsDraft };
-  const updatedAt = a.settings.updatedAt
-    ? formatTime(a.settings.updatedAt)
-    : "—";
-  const numberField = (
-    key: keyof ServerSettings,
-    label: string,
-    hint?: string,
-  ) => `
+  if (!a.settings) return a.error ? "" : loading();
+  const values = a.settingsDraft ?? limitFields(a.settings);
+  const number = (name: Exclude<keyof AdminLimits,"registrationOpen">, key: string, decimal = false) => `
     <label class="admin-field">
-      <span class="admin-field-label">${escapeHtml(label)}</span>
-      <input type="number" min="0" name="${String(key)}" value="${String(s[key] ?? 0)}" />
-      ${hint ? `<span class="admin-field-hint">${escapeHtml(hint)}</span>` : ""}
-    </label>
-  `;
-  // Размеры хранятся в байтах, а вводятся в мегабайтах (см. units.ts).
-  const megabytesField = (
-    key: "maxAttachmentBytes" | "storageQuotaBytes",
-    name: string,
-    label: string,
-    hint: string,
-  ) => `
-    <label class="admin-field">
-      <span class="admin-field-label">${escapeHtml(label)}</span>
-      <input type="number" min="0" step="any" name="${name}" value="${bytesToMb(Number(s[key] ?? 0))}" />
-      <span class="admin-field-hint">${escapeHtml(hint)}</span>
-    </label>
-  `;
-  const saving = a.settingsSaving ? t("admin.saving") : t("common.save");
+      <span class="admin-field-label">${t("admin." + key)}</span>
+      <input type="number" min="0" required step="${decimal ? "any" : "1"}" name="${name}" value="${escapeHtml(values[name])}">
+    </label>`;
   return `
-    <form id="admin-settings-form" class="admin-form">
-      <div class="admin-grid">
-        ${numberField("maxUsers", t("admin.userLimit"), t("admin.unlimitedHint"))}
-        ${numberField("maxWorkspaces", t("admin.workspaceLimit"), t("admin.unlimitedHint"))}
-        ${numberField("maxChannelsPerWorkspace", t("admin.channelsPerWorkspace"), t("admin.unlimitedHint"))}
-        ${numberField("maxMessageBytes", t("admin.messageSizeBytes"), t("admin.unlimitedHint"))}
-        ${megabytesField("maxAttachmentBytes", "maxAttachmentMb", t("admin.attachmentSizeMb"), t("admin.unlimitedHint"))}
-        ${megabytesField("storageQuotaBytes", "storageQuotaMb", t("admin.storageQuotaMb"), t("admin.unlimitedHint"))}
-        ${numberField("messageRetentionDays", t("admin.messageRetentionDays"), t("admin.keepForeverHint"))}
-        <label class="admin-field admin-field-bool">
-          <input type="checkbox" name="registrationOpen" ${s.registrationOpen ? "checked" : ""} />
-          <span>${t("admin.openRegistration")}</span>
-        </label>
+    <div class="admin-limit-layout">
+      <div class="admin-limit-access">
+        ${icon("user-plus", {size: 18})}
+        ${adminSwitch("registrationOpen", t("admin.openRegistration"), values.registrationOpen)}
       </div>
-      <div class="admin-actions">
-        <span class="admin-meta">${t("admin.updated", { date: escapeHtml(updatedAt) })}</span>
-        <button type="submit" class="primary" ${a.settingsSaving ? "disabled" : ""}>${saving}</button>
-      </div>
-      ${a.settingsError ? `<div class="admin-error">${escapeHtml(a.settingsError)}</div>` : ""}
-    </form>
-  `;
-}
-
-export function newAdminCreate(
-  patch: Partial<AdminCreateState> = {},
-): AdminCreateState {
-  return {
-    open: false,
-    busy: false,
-    error: null,
-    result: null,
-    draft: {
-      email: "",
-      username: "",
-      displayName: "",
-      password: "",
-      workspace: null,
-      mustChange: true,
-    },
-    ...patch,
-  };
+      <section class="admin-limit-group" aria-labelledby="admin-access-title">
+        <div class="admin-page-title">
+          <h3 id="admin-access-title">${icon("sliders", {size: 18})}${t("admin.serverLimits")}</h3>
+          <span id="admin-access-note" class="admin-meta">${t("admin.unlimitedHint")}</span>
+        </div>
+        <div class="admin-grid admin-three" role="group" aria-labelledby="admin-access-title" aria-describedby="admin-access-note">
+          ${number("maxUsers", "userLimit")}
+          ${number("maxWorkspaces", "workspaceLimit")}
+          ${number("maxChannelsPerWorkspace","channelsPerWorkspace")}
+        </div>
+        <div class="admin-grid" role="group" aria-label="${t("admin.fileLimits")}" aria-describedby="admin-access-note">
+          ${number("maxMessageBytes", "messageSizeBytes")}
+          ${number("maxAttachmentMb", "attachmentSizeMb", true)}
+        </div>
+      </section>
+      <section class="admin-limit-group" aria-labelledby="admin-storage-policy">
+        <h3 id="admin-storage-policy">${icon("server", {size: 18})}${t("admin.storagePolicy")}</h3>
+        <div class="admin-grid">
+          <label class="admin-field">
+            <span class="admin-field-label" id="admin-storage-label">${t("admin.storageQuotaMb")}</span>
+            <input type="number" min="0" required step="any" name="storageQuotaMb" aria-labelledby="admin-storage-label"
+              aria-describedby="admin-storage-note" value="${escapeHtml(values.storageQuotaMb)}">
+            <span class="admin-field-hint" id="admin-storage-note">${t("admin.unlimitedHint")}. ${t("admin.quotaHint")}</span>
+          </label>
+          <label class="admin-field">
+            <span class="admin-field-label" id="admin-retention-label">${t("admin.messageRetentionDays")}</span>
+            <input type="number" min="0" required step="1" name="messageRetentionDays" aria-labelledby="admin-retention-label"
+              aria-describedby="admin-retention-note" value="${escapeHtml(values.messageRetentionDays)}">
+            <span class="admin-field-hint" id="admin-retention-note">${t("admin.keepForeverHint")}</span>
+          </label>
+        </div>
+      </section>
+      ${a.settings.updatedAt ? `<div class="admin-meta admin-settings-stamp">${icon("clock",{size: 14})}${t("admin.updated", {date: escapeHtml(formatTime(a.settings.updatedAt))})}</div>` : ""}
+    </div>`;
 }
 
 export function renderAdminCreateUser(): string {
@@ -284,14 +284,15 @@ export function renderAdminCreateUser(): string {
   if (c.result) {
     const r = c.result;
     return `
-      <div class="admin-create-result">
-        <div><strong>${t("admin.createdUser", { username: escapeHtml(r.username) })}</strong></div>
+      <div class="admin-create-result admin-card" data-tone="mint">
+        <div class="admin-card-title" role="status"><span class="admin-glyph" aria-hidden="true">${icon("check")}</span>
+          <h4>${t("admin.createdUser", { username: escapeHtml(r.username) })}</h4></div>
         ${r.temporaryPassword
             ? `
           <div class="admin-field-hint">${t("admin.temporaryPasswordNotice")}</div>
           <div class="admin-temp-password">
             <code id="admin-temp-password">${escapeHtml(r.temporaryPassword)}</code>
-            <button type="button" class="ghost" id="admin-temp-password-copy">${t("admin.copy")}</button>
+            <button type="button" class="ghost" id="admin-temp-password-copy">${icon("copy", {size: 15})}${t("admin.copy")}</button>
           </div>
         `
             : `
@@ -314,7 +315,8 @@ export function renderAdminCreateUser(): string {
     )
     .join("");
   return `
-    <form id="admin-create-user-form" class="admin-form admin-create-user" autocomplete="off">
+    <form id="admin-create-user-form" class="admin-form admin-card admin-create-user" data-tone="blue" aria-labelledby="admin-create-title" autocomplete="off"${c.busy ? " inert" : ""}>
+      <div class="admin-card-title"><span class="admin-glyph" aria-hidden="true">${icon("user-plus")}</span><h4 id="admin-create-title">${t("admin.createUser")}</h4></div>
       <div class="admin-grid">
         <label class="admin-field">
           <span class="admin-field-label">${t("pf.email")}</span>
@@ -331,7 +333,7 @@ export function renderAdminCreateUser(): string {
         </label>
         <label class="admin-field">
           <span class="admin-field-label">${t("pf.password")}</span>
-          <input name="password" type="text" autocomplete="off" value="${escapeHtml(d.password)}" />
+          <input name="password" type="password" autocomplete="new-password" value="${escapeHtml(d.password)}" />
           <span class="admin-field-hint">${t("admin.generatePasswordHint")}</span>
         </label>
         <label class="admin-field">
@@ -341,12 +343,9 @@ export function renderAdminCreateUser(): string {
             ${workspaceOptions}
           </select>
         </label>
-        <label class="admin-field admin-field-bool">
-          <input type="checkbox" name="mustChange"${d.mustChange ? " checked" : ""} />
-          <span>${t("admin.requirePasswordChange")}</span>
-        </label>
+        ${adminSwitch("mustChange", t("admin.requirePasswordChange"), !d.password || d.mustChange, !d.password)}
       </div>
-      ${c.error ? `<div class="admin-error">${escapeHtml(c.error)}</div>` : ""}
+      ${c.error ? `<div class="admin-error" role="alert">${escapeHtml(c.error)}</div>` : ""}
       <div class="admin-actions">
         <button type="button" class="ghost" id="admin-create-cancel">${t("common.cancel")}</button>
         <button type="submit" class="primary"${c.busy ? " disabled" : ""}>${c.busy ? t("admin.creating") : t("admin.create")}</button>
@@ -365,6 +364,7 @@ export function attachAdminCreateUserHandlers(): void {
         () => {
           uiContext._adminCreate = newAdminCreate({ open: true });
           render();
+          uiContext.rootEl.querySelector<HTMLInputElement>("#admin-create-user-form input[name=email]")?.focus();
         },
         "bind-532966",
       )
@@ -376,8 +376,12 @@ export function attachAdminCreateUserHandlers(): void {
         ),
         "click",
         () => {
-          uiContext._adminCreate = newAdminCreate();
-          render();
+          if (uiContext._adminCreate.busy) return;
+          leaveAdminCreate(() => {
+            uiContext._adminCreate = newAdminCreate();
+            render();
+            uiContext.rootEl.querySelector<HTMLElement>("#admin-create-toggle")?.focus();
+          });
         },
         "bind-533138",
       )
@@ -389,6 +393,7 @@ export function attachAdminCreateUserHandlers(): void {
         () => {
           uiContext._adminCreate = newAdminCreate();
           render();
+          uiContext.rootEl.querySelector<HTMLElement>("#admin-create-toggle")?.focus();
         },
         "bind-533296",
       )
@@ -422,13 +427,18 @@ export function attachAdminCreateUserHandlers(): void {
   const syncDraft = (): void => {
     if (!form) return;
     const data = new FormData(form);
+    const password = String(data.get("password") ?? "");
+    // The server always issues temporary passwords when the field is empty.
+    const mustChange = form.querySelector<HTMLInputElement>("[name=mustChange]")!;
+    mustChange.disabled = !password;
+    if (!password) mustChange.checked = true;
     uiContext._adminCreate.draft = {
       email: String(data.get("email") ?? ""),
       username: String(data.get("username") ?? ""),
       displayName: String(data.get("displayName") ?? ""),
-      password: String(data.get("password") ?? ""),
+      password,
       workspace: String(data.get("workspace") ?? ""),
-      mustChange: data.get("mustChange") === "on",
+      mustChange: mustChange.checked,
     };
   };
   form ? bindEvent(form, "input", syncDraft, "bind-534416") : undefined;
@@ -460,6 +470,8 @@ export function attachAdminCreateUserHandlers(): void {
           }
           uiContext._adminCreate.busy = true;
           uiContext._adminCreate.error = null;
+          const current = currentAdmin(uiContext.state.admin);
+          const create = uiContext._adminCreate;
           render();
           try {
             const created = await uiContext.httpClient.post<{
@@ -467,6 +479,7 @@ export function attachAdminCreateUserHandlers(): void {
               mustChangePassword: boolean;
               temporaryPassword?: string;
             }>("/api/v1/server/users", body);
+            if (!current() || uiContext._adminCreate !== create) return;
             uiContext._adminCreate = newAdminCreate({
               result: {
                 username: created.username,
@@ -475,8 +488,10 @@ export function attachAdminCreateUserHandlers(): void {
               },
             });
             render();
+            uiContext.rootEl.querySelector<HTMLElement>("#admin-temp-password-copy, #admin-create-done")?.focus();
             void loadAdminUsers();
           } catch (err) {
+            if (!current() || uiContext._adminCreate !== create) return;
             uiContext._adminCreate.busy = false;
             if ((err as ApiError | null)?.status === 0) {
               // Ответ не дошёл, но сервер мог создать пользователя (и его временный
@@ -504,47 +519,52 @@ export function renderAdminUsers(): string {
       const status = u.bannedAt
         ? `<span class="badge banned">${t("admin.banned")}</span>`
         : `<span class="badge${presence.online ? " active" : ""}" data-admin-presence="${escapeHtml(u.id)}">${t("presence.mode." + presence.mode)}</span>`;
-      const role = u.isRoot ? `<span class="badge root">${t("admin.instanceAdmin")}</span>` : "";
-      const banBtn =
-        u.isRoot || isMe
-          ? ""
-          : u.bannedAt
-            ? `<button class="ghost admin-user-action" data-action="unban" data-user="${u.id}">${t("admin.unban")}</button>`
-            : `<button class="ghost admin-user-action" data-action="ban" data-user="${u.id}">${t("admin.ban")}</button>`;
-      const delBtn =
-        u.isRoot || isMe
-          ? ""
-          : `<button class="ghost danger admin-user-action" data-action="delete" data-user="${u.id}">${t("common.delete")}</button>`;
+      const role = u.isRoot ? `<span class="badge root">${icon("shield", {size: 13})}${t("admin.instanceAdmin")}</span>` : "";
+      const actionLabel = t(u.bannedAt ? "admin.unban" : "admin.ban");
+      const handle = `@${escapeHtml(u.username)}`;
+      const actions = u.isRoot || isMe ? "" : `<div class="admin-user-actions">
+          <button type="button" class="ghost admin-user-action" data-action="${u.bannedAt ? "unban" : "ban"}"
+            data-user="${escapeHtml(u.id)}" aria-label="${actionLabel} ${handle}">
+            ${icon(u.bannedAt ? "check" : "ban", {size: 15})}${actionLabel}
+          </button>
+          <button type="button" class="ghost danger admin-user-action" data-action="delete" data-user="${escapeHtml(u.id)}"
+            aria-label="${t("common.delete")} ${handle}" data-tooltip="${t("common.delete")}">${icon("trash", {size: 16})}</button>
+        </div>`;
       const display = u.displayName
-        ? `${escapeHtml(u.displayName)} (@${escapeHtml(u.username)})`
-        : `@${escapeHtml(u.username)}`;
+        ? `<strong>${escapeHtml(u.displayName)}</strong> <span>${handle}</span>` : `<strong>${handle}</strong>`;
       return `
       <tr>
-        <td><div class="admin-user-cell"><div>${display}</div><div class="admin-user-email">${escapeHtml(u.email)}</div></div></td>
-        <td>${role} ${status}</td>
+        <td><div class="admin-user-cell">
+          <div class="admin-user-avatar" aria-hidden="true">${escapeHtml(Array.from(u.displayName || u.username)[0]?.toLocaleUpperCase(intlLocale()) || "")}</div>
+          <div><div class="admin-user-name">${display}</div><div class="admin-user-email">${escapeHtml(u.email).replace(/[@._+-]/g, "<wbr>$&")}</div></div>
+        </div></td>
+        <td><div class="admin-user-state">${role} ${status}</div></td>
         <td class="admin-user-meta">
           <div>${t("admin.created", { date: escapeHtml(formatDate(u.createdAt)) })}</div>
           ${u.lastSeenAt ? `<div>${t("admin.lastSeen", { date: escapeHtml(formatTime(u.lastSeenAt)) })}</div>` : ""}
           ${u.bannedReason ? `<div class="admin-ban-reason">«${escapeHtml(u.bannedReason)}»</div>` : ""}
         </td>
-        <td><div class="admin-user-actions">${banBtn}${delBtn}</div></td>
+        <td>${actions}</td>
       </tr>
     `;
     })
     .join("");
   return `
     <div class="admin-users-toolbar">
-      <input id="admin-users-search" type="search" placeholder="${t("admin.searchByEmailOrUsername")}" value="${escapeHtml(a.usersQuery)}" />
-      <span class="admin-meta">${t("admin.total", { count: a.usersTotal })}</span>
-      ${!uiContext._adminCreate.open && !uiContext._adminCreate.result ? `<button type="button" class="primary" id="admin-create-toggle">${t("admin.createUser")}</button>` : ""}
+      <div class="admin-page-title">
+        <h3>${t("admin.users")}</h3>
+        <span class="admin-user-total" role="status" aria-busy="${a.usersLoading}" aria-label="${t("admin.total", {count: a.usersTotal})}">${a.usersTotal}</span>
+      </div>
+      <label class="admin-search">${icon("search", {size: 16})}<input id="admin-users-search" type="search" aria-label="${t("admin.searchByEmailOrUsername")}" placeholder="${t("admin.searchByEmailOrUsername")}" value="${escapeHtml(a.usersQuery)}" /></label>
+      ${!uiContext._adminCreate.open && !uiContext._adminCreate.result ? `<button type="button" class="primary" id="admin-create-toggle">${icon("user-plus", {size: 16})}${t("admin.createUser")}</button>` : ""}
     </div>
     ${renderAdminCreateUser()}
-    ${a.usersLoading
+    ${a.error ? "" : a.usersLoading && !a.users.length
         ? `<div class="search-empty">${t("music.loading")}</div>`
         : a.users.length === 0
           ? `<div class="search-empty">${t("admin.noUsersFound")}</div>`
-          : `<table class="admin-users-table">
-          <thead><tr><th>${t("members.table.user")}</th><th>${t("admin.status")}</th><th>${t("admin.details")}</th><th></th></tr></thead>
+          : `<table class="admin-users-table" aria-label="${t("admin.users")}" aria-busy="${a.usersLoading}">
+          <thead><tr><th scope="col">${t("members.table.user")}</th><th scope="col">${t("admin.status")}</th><th scope="col">${t("admin.details")}</th><th></th></tr></thead>
           <tbody>${rows}</tbody>
         </table>`}
   `;
@@ -552,64 +572,51 @@ export function renderAdminUsers(): string {
 
 export function renderAdminMetrics(): string {
   const a = uiContext.state.admin;
-  if (a.metricsLoading || !a.metrics)
-    return `<div class="search-empty">${t("music.loading")}</div>`;
-  const m = a.metrics;
-  const card = (label: string, value: string, sub?: string) => `
-    <div class="admin-metric-card">
-      <div class="admin-metric-label">${escapeHtml(label)}</div>
-      <div class="admin-metric-value">${escapeHtml(value)}</div>
-      ${sub ? `<div class="admin-metric-sub">${escapeHtml(sub)}</div>` : ""}
-    </div>
-  `;
-  const storageSub =
-    m.storageQuotaBytes > 0
-      ? t("admin.quota", { limit: formatBytesLarge(m.storageQuotaBytes), percent: Math.round((m.storageQuotaUsedRatio ?? 0) * 100) })
-      : t("admin.noQuota");
+  if (!a.metrics) return a.error ? "" : loading();
   return `
-    <div class="admin-metric-grid">
-      ${card(t("admin.users"), String(m.userCount), t("admin.bannedCount", { count: m.bannedUserCount }))}
-      ${card(t("admin.workspaces"), String(m.workspaceCount))}
-      ${card(t("hk.cat.channels"), String(m.channelCount))}
-      ${card(t("hk.cat.messages"), String(m.messageCount))}
-      ${card(t("admin.activeSessions24h"), String(m.activeSessions24h))}
-      ${card(t("admin.files"), String(m.mediaObjectCount), t("admin.size", { size: formatBytesLarge(m.storageBytes) }))}
-      ${card(t("admin.storage"), formatBytesLarge(m.storageBytes), storageSub)}
-      ${card(t("admin.databaseSize"), formatBytesLarge(m.databaseSizeBytes))}
-      ${card(t("admin.musicLibrary"), m.musicLibraryBytes == null ? "—" : formatBytesLarge(m.musicLibraryBytes))}
+    <div class="admin-page-title">
+      <h3>${t("admin.metrics")}</h3>
+      ${a.metricsFetchedAt ? `<time class="admin-meta" datetime="${a.metricsFetchedAt}">${t("admin.updated", {date: escapeHtml(formatTime(a.metricsFetchedAt))})}</time>` : ""}
+      ${a.error ? "" : `<button type="button" id="admin-metrics-refresh" class="ghost"
+        aria-disabled="${a.metricsLoading}" aria-busy="${a.metricsLoading}">
+        ${icon("retry", {size: 16})}${a.metricsLoading ? t("music.loading") : t("admin.refresh")}</button>`}
     </div>
-    <div class="admin-actions">
-      <button id="admin-metrics-refresh" class="ghost">${t("admin.refresh")}</button>
-      <button id="admin-retention-run" class="ghost" ${a.retentionRunning ? "disabled" : ""}>
-        ${a.retentionRunning ? t("admin.cleaningUp") : t("admin.runCleanup")}
-      </button>
-      <button id="admin-ice-check" class="ghost" ${a.iceCheckRunning ? "disabled" : ""}>
-        ${a.iceCheckRunning ? t("admin.checking") : t("admin.checkStunTurn")}
-      </button>
-    </div>
-    ${a.retentionLast
-        ? `
-      <div class="admin-meta admin-retention-result">
-        ${t("admin.deletedMessagesAndFiles", { messages: a.retentionLast.messagesDeleted, files: a.retentionLast.mediaDeleted, size: formatBytesLarge(a.retentionLast.bytesFreed) })}
+    ${renderServerMetrics(a.metrics)}
+    <section class="admin-card admin-tools" aria-labelledby="admin-tools-title">
+      <div class="admin-tools-main">
+        <div class="admin-card-title">
+          <span class="admin-glyph" aria-hidden="true">${icon("sliders")}</span>
+          <h4 id="admin-tools-title">${t("admin.maintenance")}</h4>
+        </div>
+        <div class="admin-actions">
+          <button type="button" id="admin-ice-check" class="ghost"${a.iceCheckRunning ? " disabled" : ""}>
+            ${icon("globe", {size: 16})}${a.iceCheckRunning ? t("admin.checking") : t("admin.checkStunTurn")}
+          </button>
+          <button type="button" id="admin-retention-run" class="ghost danger"${a.retentionRunning ? " disabled" : ""}>
+            ${icon("trash", {size: 16})}${a.retentionRunning ? t("admin.cleaningUp") : t("admin.runCleanup")}
+          </button>
+        </div>
       </div>
-    `
-        : ""}
-    ${renderIceCheckResult(a.iceCheckResult)}
+      ${a.retentionLast && !a.retentionRunning ? `<div class="admin-meta admin-retention-result" role="status">
+        ${icon("check", {size: 16})}
+        ${t("admin.deletedMessagesAndFiles", { messages: a.retentionLast.messagesDeleted, files: a.retentionLast.mediaDeleted, size: formatBytesLarge(a.retentionLast.bytesFreed) })}
+      </div>` : ""}
+      ${renderIceCheckResult(a.iceCheckResult)}
+    </section>
   `;
 }
 
-// Wave 0: панель результата ICE/TURN-диагностики под метриками.
 export function renderIceCheckResult(r: IceCheckResult | null): string {
   if (!r) return "";
   const row = (ok: boolean, label: string, detail?: string) => `
     <div class="ice-check-row ${ok ? "ok" : "fail"}">
-      <span class="ice-check-dot"></span>
+      ${icon(ok ? "check" : "x", {size: 16})}
       <span>${escapeHtml(label)}</span>
       ${detail ? `<span class="ice-check-detail">${escapeHtml(detail)}</span>` : ""}
     </div>
   `;
   if (r.error && r.serverUrls.length === 0) {
-    return `<div class="ice-check-panel">${row(false, r.error)}</div>`;
+    return `<div class="ice-check-panel" role="status">${row(false, r.error)}</div>`;
   }
   const turnRow = !r.turnConfigured
     ? row(
@@ -629,7 +636,7 @@ export function renderIceCheckResult(r: IceCheckResult | null): string {
           t("admin.relayFailureHint"),
         );
   return `
-    <div class="ice-check-panel">
+    <div class="ice-check-panel" role="status">
       ${row(r.stunOk, r.stunOk ? t("admin.stunIsWorkingExternalAddressReceived") : t("admin.stunIsNotResponding"))}
       ${turnRow}
       ${r.error ? row(false, r.error) : ""}
@@ -646,172 +653,147 @@ export function formatDate(iso: string): string {
   return d.toLocaleDateString(intlLocale());
 }
 
-export function formatBytesLarge(n: number): string {
-  if (n <= 0) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let i = 0;
-  let v = n;
-  while (v >= 1024 && i < units.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  return `${v >= 10 || i === 0 ? Math.round(v) : v.toFixed(1)} ${units[i]}`;
-}
 
 export async function loadAdminTab(tab: AdminTab): Promise<void> {
-  uiContext.state.admin.error = null;
-  if (tab === "settings") await loadAdminSettings();
+  const a = uiContext.state.admin;
+  a.error = null;
+  if (tab === "settings" && !a.settings) await loadAdminSettings();
   else if (tab === "users") await loadAdminUsers();
   else if (tab === "metrics") await loadAdminMetrics();
-  else if (tab === "bots") await loadAdminBots();
+  else if (tab === "bots" && !a.bots && a.settings?.canManageBots) await loadAdminBots();
 }
 
 export async function loadAdminSettings(): Promise<void> {
+  const a = uiContext.state.admin;
+  const current = currentAdmin(a);
   try {
-    const s = await uiContext.httpClient.get<ServerSettings>(
-      "/api/v1/server/settings",
-    );
-    uiContext.state.admin.settings = s;
-    uiContext.state.admin.settingsDraft = null;
-    uiContext.state.admin.settingsError = null;
-    render();
+    const settings = await uiContext.httpClient.get<ServerSettings>("/api/v1/server/settings");
+    if (!current() || a.settingsDraft) return;
+    a.settings = settings;
   } catch (err) {
-    uiContext.state.admin.error = describeError(err);
-    render();
+    if (!current() || a.tab !== "settings") return;
+    a.error = describeError(err);
   }
+  render();
 }
 
+let usersRequest = 0;
 export async function loadAdminUsers(): Promise<void> {
-  uiContext.state.admin.usersLoading = true;
+  const a = uiContext.state.admin;
+  const current = currentAdmin(a);
+  const request = ++usersRequest;
+  const q = a.usersQuery.trim();
+  a.usersLoading = true;
+  a.error = null;
   render();
   try {
-    const q = uiContext.state.admin.usersQuery.trim();
-    const url = q
-      ? `/api/v1/server/users?q=${encodeURIComponent(q)}&limit=100`
-      : `/api/v1/server/users?limit=100`;
-    const resp = await uiContext.httpClient.get<{
-      items: AdminUser[];
-      total: number;
-    }>(url);
-    uiContext.state.admin.users = resp.items;
-    uiContext.state.admin.usersTotal = resp.total;
+    const url = q ? `/api/v1/server/users?q=${encodeURIComponent(q)}&limit=100` : "/api/v1/server/users?limit=100";
+    const resp = await uiContext.httpClient.get<{items: AdminUser[]; total: number}>(url);
+    if (!current() || usersRequest !== request || a.usersQuery.trim() !== q) return;
+    a.users = resp.items ?? [];
+    a.usersTotal = resp.total ?? a.users.length;
   } catch (err) {
-    uiContext.state.admin.error = describeError(err);
+    if (current() && usersRequest === request && a.tab === "users" && a.usersQuery.trim() === q) a.error = describeError(err);
   } finally {
-    uiContext.state.admin.usersLoading = false;
-    render();
+    if (current() && usersRequest === request) {
+      a.usersLoading = false;
+      if (a.tab === "users") render();
+    }
   }
 }
 
 export async function loadAdminMetrics(): Promise<void> {
-  uiContext.state.admin.metricsLoading = true;
+  const a = uiContext.state.admin;
+  if (a.metricsLoading) return;
+  const current = currentAdmin(a);
+  a.metricsLoading = true;
+  a.error = null;
   render();
   try {
-    uiContext.state.admin.metrics =
-      await uiContext.httpClient.get<ServerMetrics>("/api/v1/server/metrics");
+    const result = await uiContext.httpClient.get<ServerMetrics>("/api/v1/server/metrics");
+    if (current()) {
+      a.metrics = result;
+      a.metricsFetchedAt = new Date().toISOString();
+    }
   } catch (err) {
-    uiContext.state.admin.error = describeError(err);
+    if (current() && a.tab === "metrics") a.error = describeError(err);
   } finally {
-    uiContext.state.admin.metricsLoading = false;
-    render();
+    if (current()) {
+      a.metricsLoading = false;
+      if (a.tab === "metrics") render();
+    }
   }
 }
 
-export function attachAdminHandlers(): void {
-  attachAdminBotHandlers();
-  delegate<HTMLButtonElement, "click">(
-    uiContext.rootEl,
-    ".admin-tab",
-    "click",
-    (_event, btn) => {
-      const next = btn.dataset.adminTab as AdminTab;
-      if (!next || uiContext.state.admin.tab === next) return;
-      uiContext.state.admin.tab = next;
-      uiContext.state.admin.error = null;
-      render();
-      void loadAdminTab(next);
-    },
-    "delegate-545533",
-  );
+function showAdminTab(next: AdminTab): void {
+  const a = uiContext.state.admin;
+  if (a.settingsSaving || uiContext._adminCreate.busy || a.tab === next) return;
+  if (next === "bots" && !a.settings?.canManageBots) return;
+  leaveAdminCreate(() => {
+    a.tab = next;
+    a.error = null;
+    render();
+    uiContext.rootEl.querySelector<HTMLElement>(".admin-tab.active")?.focus({preventScroll:true});
+    void loadAdminTab(next);
+  });
+}
 
-  const settingsForm = uiContext.rootEl.querySelector<HTMLFormElement>(
-    "#admin-settings-form",
-  );
-  if (settingsForm) {
-    bindEvent(
-      settingsForm,
-      "submit",
-      async (e) => {
-        e.preventDefault();
-        if (!uiContext.state.admin.settings) return;
-        const data = new FormData(settingsForm);
-        const numKeys: (keyof ServerSettings)[] = [
-          "maxUsers",
-          "maxWorkspaces",
-          "maxChannelsPerWorkspace",
-          "maxMessageBytes",
-          "messageRetentionDays",
-        ];
-        const payload: Record<string, unknown> = {};
-        for (const k of numKeys) {
-          const raw = data.get(String(k));
-          if (raw == null) continue;
-          const v = Number(raw);
-          if (Number.isFinite(v) && v >= 0) payload[k] = v;
-        }
-        // Размеры вводятся в МБ, на сервер уходят байты.
-        for (const [field, key] of [
-          ["maxAttachmentMb", "maxAttachmentBytes"],
-          ["storageQuotaMb", "storageQuotaBytes"],
-        ] as const) {
-          const raw = String(data.get(field) ?? "");
-          const bytes = mbToBytes(raw);
-          // Поле показывает округлённое значение: нетронутое не отправляем, иначе
-          // «Сохранить» молча меняло бы лимит (1 000 000 байт стали бы 996 147,
-          // а значение меньше 5 КБ превратилось бы в 0, то есть в безлимит).
-          const untouched =
-            raw.trim().replace(",", ".") ===
-            bytesToMb(Number(uiContext.state.admin.settings?.[key] ?? 0));
-          if (bytes !== null && !untouched) payload[key] = bytes;
-        }
-        payload.registrationOpen = data.get("registrationOpen") === "on";
-        uiContext.state.admin.settingsSaving = true;
-        uiContext.state.admin.settingsError = null;
-        render();
-        try {
-          uiContext.state.admin.settings =
-            await uiContext.httpClient.put<ServerSettings>(
-              "/api/v1/server/settings",
-              payload,
-            );
-          uiContext.state.admin.settingsDraft = null;
-        } catch (err) {
-          uiContext.state.admin.settingsError = describeError(err);
-        } finally {
-          uiContext.state.admin.settingsSaving = false;
-          render();
-        }
-      },
-      "bind-544601",
-    );
+function polishAdminNavigation(): void {
+  if (uiContext.state.modal !== "admin") return;
+  const tabs = uiContext.rootEl.querySelector<HTMLElement>(".admin-tabs");
+  if (!tabs) return;
+  const compact = window.matchMedia("(max-width: 490px)").matches;
+  for (const tab of tabs.querySelectorAll<HTMLButtonElement>(".admin-tab")) {
+    if (compact) tab.dataset.tooltip = tab.getAttribute("aria-label") ?? "";
+    else delete tab.dataset.tooltip;
   }
+}
 
+let searchTimer: ReturnType<typeof setTimeout> | undefined;
+export function attachAdminHandlers(): void {
+  if (uiContext.state.modal !== "admin") return;
+  const a = uiContext.state.admin;
+  const current = currentAdmin(a);
+  const dialog = uiContext.rootEl.querySelector<HTMLElement>(".admin-modal");
+  if (!dialog) return;
+  attachAdminEditor();
+  delegate<HTMLButtonElement, "click">(dialog, ".admin-tab", "click", (_, btn) => {
+    const next = btn.dataset.adminTab as AdminTab;
+    if (next) showAdminTab(next);
+  }, "admin-tabs");
+  const tablist = dialog.querySelector<HTMLElement>(".admin-tabs");
+  polishAdminNavigation();
+  bindEvent(window, "resize", polishAdminNavigation, "admin-nav-resize");
+  bindEvent(tablist, "keydown", event => {
+    const buttons = Array.from(dialog.querySelectorAll<HTMLButtonElement>(".admin-tab"));
+    const index = buttons.indexOf(event.target as HTMLButtonElement);
+    if (index < 0 || event.altKey || event.ctrlKey || event.metaKey) return;
+    let next = index;
+    switch (event.key) {
+      case "Home": next = 0; break;
+      case "End": next = buttons.length - 1; break;
+      case "ArrowUp": case "ArrowLeft": next = (index + buttons.length - 1) % buttons.length; break;
+      case "ArrowDown": case "ArrowRight": next = (index + 1) % buttons.length; break;
+      default: return;
+    }
+    event.preventDefault();
+    buttons[next]?.click();
+  }, "admin-tabs-keys");
+  bindEvent(dialog.querySelector("[data-admin-retry]"), "click", () => void loadAdminTab(a.tab), "admin-retry");
   attachAdminCreateUserHandlers();
 
   const searchInput = uiContext.rootEl.querySelector<HTMLInputElement>(
     "#admin-users-search",
   );
   if (searchInput) {
-    let timer: ReturnType<typeof setTimeout> | null = null;
     bindEvent(
       searchInput,
       "input",
       () => {
-        if (timer) clearTimeout(timer);
-        const value = searchInput.value;
-        timer = setTimeout(() => {
-          uiContext.state.admin.usersQuery = value;
-          void loadAdminUsers();
+        clearTimeout(searchTimer);
+        a.usersQuery = searchInput.value;
+        searchTimer = setTimeout(() => {
+          if (current() && a.tab === "users") void loadAdminUsers();
         }, 250);
       },
       "bind-546608",
@@ -857,7 +839,7 @@ export function attachAdminHandlers(): void {
             confirmLabel: t("admin.run"),
             danger: true,
           });
-          if (!ok) return;
+          if (!ok || !current() || a.tab !== "metrics") return;
           void runRetentionSweep();
         },
         "bind-547294",
@@ -877,36 +859,41 @@ export function attachAdminHandlers(): void {
 }
 
 export async function runAdminIceCheck(): Promise<void> {
-  if (uiContext.state.admin.iceCheckRunning) return;
-  uiContext.state.admin.iceCheckRunning = true;
-  uiContext.state.admin.iceCheckResult = null;
+  const a = uiContext.state.admin;
+  if (a.iceCheckRunning) return;
+  const current = currentAdmin(a);
+  a.iceCheckRunning = true;
+  a.iceCheckResult = null;
   render();
   try {
-    uiContext.state.admin.iceCheckResult = await runIceCheck(
-      uiContext.httpClient,
-    );
+    a.iceCheckResult = await runIceCheck(uiContext.httpClient);
+  } catch (error) {
+    if (current() && a.tab === "metrics") a.error = describeError(error);
   } finally {
-    uiContext.state.admin.iceCheckRunning = false;
-    render();
+    a.iceCheckRunning = false;
+    if (current() && a.tab === "metrics") render();
   }
 }
 
 export async function runRetentionSweep(): Promise<void> {
-  uiContext.state.admin.retentionRunning = true;
-  uiContext.state.admin.error = null;
+  const a = uiContext.state.admin;
+  if (a.retentionRunning) return;
+  const current = currentAdmin(a);
+  a.retentionRunning = true;
+  a.error = null;
   render();
   try {
-    uiContext.state.admin.retentionLast =
+    a.retentionLast =
       await uiContext.httpClient.post<RetentionStats>(
         "/api/v1/server/retention/run",
         {},
       );
-    await loadAdminMetrics();
+    if (current() && a.tab === "metrics") await loadAdminMetrics();
   } catch (err) {
-    uiContext.state.admin.error = describeError(err);
+    if (current() && a.tab === "metrics") a.error = describeError(err);
   } finally {
-    uiContext.state.admin.retentionRunning = false;
-    render();
+    a.retentionRunning = false;
+    if (current() && a.tab === "metrics") render();
   }
 }
 
@@ -914,40 +901,49 @@ export async function runAdminUserAction(
   userId: string,
   action: string,
 ): Promise<void> {
+  const a = uiContext.state.admin;
+  const current = currentAdmin(a);
+  const user = a.users.find(entry => entry.id === userId);
+  if (!user || user.isRoot || user.id === uiContext.state.me?.id || a.tab !== "users") return;
+  const handle = "@" + user.username;
+  const target = "/api/v1/server/users/" + encodeURIComponent(userId);
   try {
     if (action === "ban") {
       const reasonRaw = await promptDialog({
-        title: t("admin.banUser"),
+        title: t("admin.banUser") + " · " + handle,
+        confirmLabel: t("admin.ban"),
         label: t("admin.reasonOptional"),
         placeholder: t("admin.shownInTheAuditLog"),
         multiline: true,
       });
-      if (reasonRaw === null) return;
+      if (reasonRaw === null || !current() || a.tab !== "users") return;
       const reason = reasonRaw.trim();
       await uiContext.httpClient.post(
-        `/api/v1/server/users/${userId}/ban`,
+        target + "/ban",
         reason ? { reason } : {},
       );
     } else if (action === "unban") {
       await uiContext.httpClient.post(
-        `/api/v1/server/users/${userId}/unban`,
+        target + "/unban",
         {},
       );
     } else if (action === "delete") {
       const ok = await confirmDialog({
-        title: t("admin.deleteUser"),
+        title: t("admin.deleteUser") + " · " + handle,
         body: t("admin.deleteUserConfirm"),
+        confirmText: user.username,
         confirmLabel: t("common.delete"),
         danger: true,
       });
-      if (!ok) return;
-      await uiContext.httpClient.del(`/api/v1/server/users/${userId}`);
+      if (!ok || !current() || a.tab !== "users") return;
+      await uiContext.httpClient.del(target);
     } else {
       return;
     }
-    await loadAdminUsers();
+    if (current() && a.tab === "users") await loadAdminUsers();
   } catch (err) {
-    uiContext.state.admin.error = describeError(err);
+    if (!current() || a.tab !== "users") return;
+    a.error = describeError(err);
     render();
   }
 }

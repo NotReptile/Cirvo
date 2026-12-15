@@ -1,4 +1,5 @@
 import { t } from "./i18n";
+import { profileOptions } from "./profileCollections";
 import type { CallManager } from "../call/callManager";
 import type {
 ScreenShareQuality,
@@ -16,15 +17,13 @@ import type {
 AdminCreateState,
 AppState,
 ChannelSettingsTab,
-ProfileStyleDraft,
-ProfileWidget,
 ScreenShareQualityKey,
 ServerCheckState,
 SessionView,
 UserProfileData,
 WorkspaceSettingsTab,
 } from "./types";
-import { newAdminCreate } from "./ui/admin";
+import { newAdminCreate, newAdminState } from "./ui/adminDraft";
 import {
 loadCollapsedCategories,
 loadScreenShareQuality,
@@ -136,7 +135,7 @@ export function createInitialState(): AppState {
     stickToBottom: true,
     restoreScrollBottom: null,
     unread: {},
-    selectedChannelLastReadAt: null,
+    firstUnreadId: null,
     forumPosts: [],
     forumPostsLoading: false,
     createForumPost: {
@@ -148,30 +147,7 @@ export function createInitialState(): AppState {
     },
     search: { query: "", loading: false, hits: [], error: null },
     notifications: [],
-    admin: {
-      tab: "settings",
-      settings: null,
-      settingsDraft: null,
-      bots: null,
-      botFolders: [],
-      onlineCatalogUrl: "",
-      botModelCatalog: [],
-      botsBusy: false,
-      botsError: null,
-      settingsSaving: false,
-      settingsError: null,
-      users: [],
-      usersQuery: "",
-      usersLoading: false,
-      usersTotal: 0,
-      metrics: null,
-      metricsLoading: false,
-      error: null,
-      retentionRunning: false,
-      retentionLast: null,
-      iceCheckRunning: false,
-      iceCheckResult: null,
-    },
+    admin: newAdminState(),
     channelSettings: {
       channelId: null,
       tab: "overview",
@@ -233,6 +209,8 @@ export function createInitialState(): AppState {
     friends: [],
     friendsLoading: false,
     friendsTab: "all",
+    friendAddOpen: false,
+    friendAddPending: false,
     friendAddError: null,
     friendAddOk: null,
     blockedIds: new Set<string>(),
@@ -260,12 +238,9 @@ export function createInitialState(): AppState {
     },
     profileEdit: {
       field: null,
-      draftDisplayName: "",
       currentPassword: "",
       newPassword: "",
       confirmPassword: "",
-      draftBio: "",
-      draftBannerColor: "",
       saving: false,
       error: null,
       okMessage: null,
@@ -298,11 +273,9 @@ let syncGeneration = 0;
 // F.8: auto-update. handle живёт вне state — это не сессионные данные.
 let updateHandle: UpdateHandle | null = null;
 
-let updatePhase: "idle" | "available" | "downloading" | "ready" = "idle";
+let updatePhase: "idle" | "checking" | "current" | "unavailable" | "available" | "downloading" | "ready" = "idle";
 
 let updatePct: number | null = null;
-
-let updateCheckStarted = false;
 
 // C.7: поиск. Запросы шлются с debounce'ом в attachShellHandlers, здесь —
 // сам fetch. searchToken защищает от гонки: если за время запроса юзер
@@ -422,6 +395,7 @@ const AUDIT_ACTION_INFO: Record<string, { labelKey: string; icon: string }> = {
   "channel.created": { labelKey: "audit.event.channel.created", icon: "📁" },
   "channel.updated": { labelKey: "audit.event.channel.updated", icon: "✎" },
   "channel.deleted": { labelKey: "audit.event.channel.deleted", icon: "🗑" },
+  "thread.deleted": { labelKey: "audit.event.thread.deleted", icon: "🗑" },
   "channel.member.added": { labelKey: "audit.event.channel.member.added", icon: "➕" },
   "channel.member.removed": { labelKey: "audit.event.channel.member.removed", icon: "➖" },
   "channel.permissions.updated": { labelKey: "audit.event.channel.permissions.updated", icon: "🔒" },
@@ -434,6 +408,7 @@ const AUDIT_ACTION_INFO: Record<string, { labelKey: string; icon: string }> = {
   "user.unbanned": { labelKey: "audit.event.user.unbanned", icon: "🔓" },
   "user.deleted": { labelKey: "audit.event.user.deleted", icon: "🗑" },
   "server.settings.updated": { labelKey: "audit.event.server.settings.updated", icon: "⚙" },
+  "server.music.removed": { labelKey: "audit.event.server.music.removed", icon: "♫" },
   "server.retention.sweep": { labelKey: "audit.event.server.retention.sweep", icon: "🧹" },
 };
 
@@ -447,6 +422,8 @@ const SPEAKING_THRESHOLD = 12;
 const WS_TABS: { id: WorkspaceSettingsTab; labelKey: string }[] = [
   { id: "overview", labelKey: "panel.overview" },
   { id: "roles", labelKey: "modal.roles" },
+  { id: "members", labelKey: "modal.members" },
+  { id: "invites", labelKey: "modal.invites" },
   { id: "delete", labelKey: "common.delete" },
 ];
 
@@ -505,28 +482,9 @@ let _settingsDevicesLoading = false;
 
 let _micTestStream: MediaStream | null = null;
 
-let _micTestAudioCtx: AudioContext | null = null;
-
-let _micTestAnalyser: AnalyserNode | null = null;
-
-let _micTestRaf: number | null = null;
-
 let _camTestStream: MediaStream | null = null;
 
 let _settingsVoiceSubscribed = false;
-
-// Wave 7 (I.13): редактор виджетов профиля. Draft — module-level (как
-// profileStyleDraft): инпуты пишут без render(), кнопки порядка/удаления —
-// с render(). Сохранение — полная замена через PUT /users/me/widgets.
-let widgetsDraft: ProfileWidget[] | null = null;
-
-let widgetsLoading = false;
-
-let widgetsSaving = false;
-
-let profileStyleDraft: ProfileStyleDraft | null = null;
-
-let profileStyleSaving = false;
 
 // I.11: live-filter настроек. Прямой DOM-mutate без render() — иначе
 // каждый ввод сорвал бы фокус и каретку из инпута. На клик по результату
@@ -721,12 +679,6 @@ export const uiContext = {
   set updatePct(value: typeof updatePct) {
     updatePct = value;
   },
-  get updateCheckStarted() {
-    return updateCheckStarted;
-  },
-  set updateCheckStarted(value: typeof updateCheckStarted) {
-    updateCheckStarted = value;
-  },
   get searchToken() {
     return searchToken;
   },
@@ -831,21 +783,10 @@ export const uiContext = {
     userColorCache = value;
   },
   get AVATAR_DECORATIONS() {
-    return [
-      { id: "gold", label: t("deco.gold") },
-      { id: "neon", label: t("deco.neon") },
-      { id: "rainbow", label: t("deco.rainbow") },
-      { id: "frost", label: t("deco.frost") },
-      { id: "ember", label: t("deco.ember") },
-    ];
+    return profileOptions("frame");
   },
   get PROFILE_EFFECTS() {
-    return [
-      { id: "sparkles", label: t("fx.sparkles") },
-      { id: "pulse", label: t("fx.pulse") },
-      { id: "rain", label: t("fx.rain") },
-      { id: "aurora", label: t("fx.aurora") },
-    ];
+    return profileOptions("effect");
   },
   get peerProfileCache() {
     return peerProfileCache;
@@ -922,24 +863,6 @@ export const uiContext = {
   set _micTestStream(value: typeof _micTestStream) {
     _micTestStream = value;
   },
-  get _micTestAudioCtx() {
-    return _micTestAudioCtx;
-  },
-  set _micTestAudioCtx(value: typeof _micTestAudioCtx) {
-    _micTestAudioCtx = value;
-  },
-  get _micTestAnalyser() {
-    return _micTestAnalyser;
-  },
-  set _micTestAnalyser(value: typeof _micTestAnalyser) {
-    _micTestAnalyser = value;
-  },
-  get _micTestRaf() {
-    return _micTestRaf;
-  },
-  set _micTestRaf(value: typeof _micTestRaf) {
-    _micTestRaf = value;
-  },
   get _camTestStream() {
     return _camTestStream;
   },
@@ -951,36 +874,6 @@ export const uiContext = {
   },
   set _settingsVoiceSubscribed(value: typeof _settingsVoiceSubscribed) {
     _settingsVoiceSubscribed = value;
-  },
-  get widgetsDraft() {
-    return widgetsDraft;
-  },
-  set widgetsDraft(value: typeof widgetsDraft) {
-    widgetsDraft = value;
-  },
-  get widgetsLoading() {
-    return widgetsLoading;
-  },
-  set widgetsLoading(value: typeof widgetsLoading) {
-    widgetsLoading = value;
-  },
-  get widgetsSaving() {
-    return widgetsSaving;
-  },
-  set widgetsSaving(value: typeof widgetsSaving) {
-    widgetsSaving = value;
-  },
-  get profileStyleDraft() {
-    return profileStyleDraft;
-  },
-  set profileStyleDraft(value: typeof profileStyleDraft) {
-    profileStyleDraft = value;
-  },
-  get profileStyleSaving() {
-    return profileStyleSaving;
-  },
-  set profileStyleSaving(value: typeof profileStyleSaving) {
-    profileStyleSaving = value;
   },
   get _pendingSearchScroll() {
     return _pendingSearchScroll;

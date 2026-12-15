@@ -1,4 +1,5 @@
 import { roleDisplayName } from "../roleName";
+import { isProfileEffect } from "../profileCollections";
 import { icon } from "../icons";
 import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
@@ -8,16 +9,17 @@ import type { ProfileWidget, UserProfileData } from "../types";
 import { escapeHtml } from "../util/html";
 import { badgeHtml, nameGradientStyle, parseGradient } from "./callView";
 import { renderBody } from "./messageView";
-import { presenceDotClass, presenceLabel, privateStatusDuration, renderAvatar } from "./shell";
+import { presenceDotClass, presenceLabel, privateStatusDuration, renderAvatar, renderStatusMenu } from "./shell";
 import { applyAppearanceSnapshot, profileAppearanceRevision } from "./profileAppearance";
 import { assistantId, assistantName, assistantProfileOpen, renderAssistantProfile, refreshAssistant } from "./assistantProfile";
 import { assignableRolesFor } from "./workspaceRoles";
+import { bindMusicProfile, getMusicProfile, renderMusicProfile } from "./musicProfile";
 
 type ProfileVisuals = Omit<UserProfileData, "id" | "customStatus">;
 
 export function renderProfileCardVisuals(
   profile: ProfileVisuals,
-  slots: { close?: string; avatar?: string; avatarActions?: string; nameAction?: string; details?: string; actions?: string } = {},
+  slots: { close?: string; avatar?: string; avatarActions?: string; nameAction?: string; details?: string; actions?: string; self?: boolean } = {},
 ): string {
   const {
     avatarMediaId,
@@ -36,28 +38,29 @@ export function renderProfileCardVisuals(
   const color = profile.bannerColor && CSS.supports("color", profile.bannerColor)
     ? profile.bannerColor
     : "";
-  const banner = color || (theme ? `linear-gradient(135deg, ${theme[0]}, ${theme[1]})` : "");
-  const bannerStyle = banner ? ` style="background: ${escapeHtml(banner)};"` : "";
+  const tone = theme ? `--profile-a:${theme[0]};--profile-b:${theme[1]};` : "";
+  const banner = color ? `background-color:${escapeHtml(color)};` :
+    theme ? "background-image:linear-gradient(135deg,var(--profile-a),var(--profile-b));" : "";
+  const bannerStyle = banner ? ` style="${tone}${banner}"` : "";
   const bannerAttrs = bannerMediaId ? ` data-banner-media="${escapeHtml(bannerMediaId)}"` : "";
-  const cardStyle = theme
-    ? ` style="background: linear-gradient(180deg, ${theme[0]}22, ${theme[1]}22);"`
-    : "";
-  const effect = uiContext.PROFILE_EFFECTS.find((item) => item.id === profileEffect);
+  const cardStyle = tone ? ` data-profile-tone style="${tone}"` : "";
+  const effect = profileEffect && isProfileEffect(profileEffect) ? profileEffect : "";
+  const identity = `<div class="user-profile-name"><span${nameGradientStyle(nameGradient)}>${escapeHtml(name)}</span>${badgeHtml(badgeEmoji, badgeLabel)}${slots.nameAction ?? ""}</div>
+      ${username ? `<div class="user-profile-username">@${escapeHtml(username)}</div>` : ""}`;
   return `
-    <div class="user-profile-banner"${bannerStyle}${bannerAttrs}>
-      ${effect ? `<div class="profile-effect profile-effect-${effect.id}" aria-hidden="true"></div>` : ""}
+    <div class="user-profile-banner"${bannerStyle}${bannerAttrs}${tone ? " data-profile-tone" : ""}>
+      ${effect ? `<div class="profile-effect profile-effect-${effect}" aria-hidden="true"></div>` : ""}
     </div>
     ${slots.close ?? ""}
     <div class="user-profile-avatar-row">
-      <div class="user-profile-avatar-wrap">
+      <div class="user-profile-avatar-wrap"${cardStyle}>
         ${slots.avatar ?? renderAvatar({ avatarMediaId, fallbackText: name, sizePx: 76, className: "user-profile-avatar", decoration: avatarDecoration })}
         ${presenceMode ? `<span class="user-profile-dot ${presenceDotClass(presenceMode)}"></span>` : ""}
       </div>
-      ${slots.avatarActions ?? ""}
+      ${slots.self ? `<div class="profile-identity">${identity}</div>` : slots.avatarActions ?? ""}
     </div>
     <div class="user-profile-card"${cardStyle}>
-      <div class="user-profile-name"><span${nameGradientStyle(nameGradient)}>${escapeHtml(name)}</span>${badgeHtml(badgeEmoji, badgeLabel)}${slots.nameAction ?? ""}</div>
-      ${username ? `<div class="user-profile-username">@${escapeHtml(username)}</div>` : ""}
+      ${slots.self ? "" : identity}
       ${slots.details ?? ""}
       ${bio ? `<div class="user-profile-bio">${renderBody(bio)}</div>` : ""}
       ${slots.actions ?? ""}
@@ -70,12 +73,15 @@ export function renderProfileCardVisuals(
 export function renderUserProfilePopup(): string {
   const userId = uiContext.state.userProfileTarget;
   if (!userId) return "";
+  if (musicProfile?.userId === userId) {
+    return renderProfilePopover(musicProfile.name, renderMusicProfile(musicProfile, profileCloseButton()));
+  }
   if (userId === assistantId) {
     return renderProfilePopover(assistantName(), renderProfileCardVisuals({displayName: assistantName(), username: "assistant"}, {
       close: profileCloseButton(),
-      avatar: `<span class="avatar-pic user-profile-avatar assistant-avatar">${icon("assistant", {size: 34})}</span>`,
+      avatar: `<span class="avatar-pic user-profile-avatar assistant-avatar" aria-hidden="true"></span>`,
       details: renderAssistantProfile(),
-    }), true);
+    }), "assistant");
   }
   const member = uiContext.state.members.find((m) => m.userId === userId);
   const dm = uiContext.state.dms.find((d) => d.peer.userId === userId);
@@ -89,7 +95,7 @@ export function renderUserProfilePopup(): string {
   const presence = resolveUserPresence(userId, extras ?? member ?? dm?.peer);
   const presenceMode = presence.mode;
   const customStatus = presence.customStatus;
-  const duration = isSelf ? privateStatusDuration(uiContext.state.me) : "";
+  const editingStatus = isSelf && uiContext.state.statusMenu !== null;
   const role = member?.role;
   const workspaceId = uiContext.state.selectedWorkspaceId;
   const workspaceRoles = uiContext.state.wsRoles.filter((item) => item.workspaceId === workspaceId);
@@ -120,22 +126,32 @@ export function renderUserProfilePopup(): string {
   </div>`;
   const inCall = uiContext.state.callSnapshot !== null;
   // Wave 7: стиль профиля. member-данные — fallback для self/без-GET кейсов.
-  const profileTheme = extras?.profileTheme ?? member?.profileTheme;
+  const profileTheme = extras?.profileTheme ?? member?.profileTheme ?? dm?.peer.profileTheme;
   const nameGradient = extras?.nameGradient ?? member?.nameGradient ?? dm?.peer.nameGradient;
   const badgeEmoji = extras?.badgeEmoji ?? member?.badgeEmoji ?? dm?.peer.badgeEmoji;
   const badgeLabel = extras?.badgeLabel ?? member?.badgeLabel ?? dm?.peer.badgeLabel;
   const avatarDecoration = extras?.avatarDecoration ?? member?.avatarDecoration ?? dm?.peer.avatarDecoration;
   const profileEffect = extras?.profileEffect ?? member?.profileEffect;
-  const details = `
-          ${isSelf ? `<button id="open-status" class="user-profile-status-select"${duration ? ' aria-describedby="profile-status-duration"' : ""} aria-haspopup="dialog" aria-controls="status-menu-panel" aria-expanded="${Boolean(uiContext.state.statusMenu)}" aria-label="${escapeHtml(t("presence.menu.open", { mode: presenceLabel(presenceMode) }))}"><span class="presence-dot ${presenceDotClass(presenceMode)}"></span><span class="user-profile-status-label">${presenceLabel(presenceMode)}</span>${duration ? `<small id="profile-status-duration" class="status-menu-auto">${escapeHtml(duration)}</small>` : ""}<span class="user-profile-status-chevron" aria-hidden="true"></span></button>` :`<div class="user-profile-presence"><span class="presence-dot ${presenceDotClass(presenceMode)}"></span>${presenceLabel(presenceMode)}</div>`}
-          ${customStatus ? `<div class="user-profile-status">${escapeHtml(customStatus)}</div>` : ""}
-          ${role || rolePills ? `<div class="user-profile-role">${rolePills || `<span class="role-badge role-${escapeHtml(role!)}">${escapeHtml(["owner", "admin", "moderator", "member"].includes(role!) ? t("profile.role." + role) : role!)}</span>`}${roleEditor}</div>` : ""}
-  `;
+  const roles = role || rolePills ? `<div class="user-profile-role">${rolePills || `<span class="role-badge role-${escapeHtml(role!)}">${escapeHtml(["owner", "admin", "moderator", "member"].includes(role!) ? t("profile.role." + role) : role!)}</span>`}${roleEditor}</div>` : "";
+  const duration = isSelf ? privateStatusDuration(uiContext.state.me) : "";
+  const caption = customStatus ? `<span class="user-profile-status">${escapeHtml(customStatus)}</span>` : "";
+  const details = isSelf ? `${roles}
+    <button type="button" id="open-status" class="user-profile-status-select"
+      aria-label="${escapeHtml(t("presence.menu.open", { mode: presenceLabel(presenceMode) }))}"${duration ? ' aria-describedby="profile-status-duration"' : ""}>
+      <span class="presence-dot ${presenceDotClass(presenceMode)}" aria-hidden="true"></span>
+      <span class="user-profile-status-label">
+        <span class="profile-mode">${presenceLabel(presenceMode)}
+          ${duration ? `<small id="profile-status-duration">${escapeHtml(duration)}</small>` : ""}
+        </span>
+        ${caption}
+      </span>
+      ${icon("chevron-down", { size: 17 })}
+    </button>` : `<div class="user-profile-presence"><span class="presence-dot ${presenceDotClass(presenceMode)}"></span>${presenceLabel(presenceMode)}</div>${caption}${roles}`;
   const actions = `
           ${renderProfileWidgets()}
           ${
             isSelf
-              ? `<button class="primary" data-self-profile-edit>${icon("pencil")} ${t("profile.edit")}</button>
+              ? `<button type="button" data-self-profile-edit>${icon("pencil")} ${t("profile.edit")}</button>
                 `
               : `<form class="user-profile-quick-message" data-profile-message="${escapeHtml(userId)}">
                   <input name="message" aria-label="${t("profile.dmLabel")}" autocomplete="off" maxlength="4000" placeholder="${escapeHtml(t("profile.dmTo", {user: username ? "@" + username : name}))}">
@@ -146,28 +162,32 @@ export function renderUserProfilePopup(): string {
   `;
   return renderProfilePopover(name, renderProfileCardVisuals({
     displayName: name, username, avatarMediaId: identity?.avatarMediaId,
-    bannerMediaId: extras?.bannerMediaId, bannerColor: extras?.bannerColor,
-    bio: extras?.bio, profileTheme, nameGradient, badgeEmoji, badgeLabel,
-    avatarDecoration, profileEffect, presenceMode,
+    bannerMediaId: extras?.bannerMediaId ?? member?.bannerMediaId ?? dm?.peer.bannerMediaId,
+    bannerColor: extras?.bannerColor ?? member?.bannerColor ?? dm?.peer.bannerColor,
+    bio: editingStatus ? undefined : extras?.bio, profileTheme, nameGradient, badgeEmoji, badgeLabel,
+    avatarDecoration, profileEffect, presenceMode: editingStatus ? uiContext.state.statusMenu?.pendingMode ?? presenceMode : presenceMode,
   }, {
+    self: isSelf,
     close: profileCloseButton(),
     avatarActions: isSelf ? "" : `<div class="user-profile-secondary-actions">
       ${!inCall ? `<button type="button" class="user-profile-call" data-user-id="${escapeHtml(userId)}" aria-label="${t("menu.call")}" data-tooltip="${t("menu.call")}">${icon("phone", {size: 16})}</button>` : ""}
       ${renderProfileFriendActions(userId)}
     </div>`,
     nameAction: noteEditor,
-    details,
-    actions,
-  }));
+    details: editingStatus ? renderStatusMenu() : details,
+    actions: editingStatus ? "" : actions,
+  }), isSelf ? "self" : "member");
 }
 
 function profileCloseButton(): string {
   return `<button type="button" class="user-profile-close" data-modal-close aria-label="${t("common.close")}">${icon("x", {size: 18})}</button>`;
 }
 
-function renderProfilePopover(name: string, content: string, nonmodal = false): string {
-  const popup = `<div class="modal user-profile-popup${nonmodal ? " assistant-profile" : ""}" role="dialog"
-    aria-label="${escapeHtml(t("profile.named", {name}))}"${nonmodal ? " data-nonmodal-profile" : ""}>${content}</div>`;
+function renderProfilePopover(name: string, content: string, kind: "self" | "member" | "assistant" = "member"): string {
+  const nonmodal = kind === "assistant";
+  const label = kind === "self" && uiContext.state.statusMenu ? t("presence.menu.title") : t("profile.named", {name});
+  const popup = `<div class="modal user-profile-popup${kind === "member" ? "" : " " + kind + "-profile"}" role="dialog"
+    aria-label="${escapeHtml(label)}"${nonmodal ? " data-nonmodal-profile" : ""}>${content}</div>`;
   return nonmodal ? popup : `<div class="modal-backdrop user-profile-backdrop" data-modal-close>${popup}</div>`;
 }
 
@@ -226,6 +246,7 @@ export function renderProfileFriendActions(userId: string): string {
 }
 
 let profileRequest = 0;
+let musicProfile: ReturnType<typeof getMusicProfile>;
 let profileOpener: HTMLElement | null = null;
 let profileOpenerSelector: string | null = null;
 let profileWasOpen = false;
@@ -236,15 +257,19 @@ function currentProfileOpener(): HTMLElement | null {
   return profileOpenerSelector ? uiContext.rootEl.querySelector<HTMLElement>(profileOpenerSelector) : null;
 }
 
+let focusedPopup: HTMLElement | null = null;
 export function polishProfilePopover(): void {
   const popup = uiContext.rootEl.querySelector<HTMLElement>(".user-profile-popup");
+  if (!popup?.classList.contains("self-profile")) uiContext.state.statusMenu = null;
   if (!popup) {
+    focusedPopup = null;
     if (profileWasOpen && restoreOpenerFocus && uiContext.state.modal === null) currentProfileOpener()?.focus({ preventScroll: true });
     profileWasOpen = false;
     restoreOpenerFocus = true;
     return;
   }
   profileWasOpen = true;
+  if (musicProfile) bindMusicProfile(popup, musicProfile);
   const opener = currentProfileOpener();
   const nonmodal = popup.hasAttribute("data-nonmodal-profile");
   const anchor = opener ? opener.getBoundingClientRect() : uiContext.state.userProfileAnchor;
@@ -273,8 +298,8 @@ export function polishProfilePopover(): void {
   }
   popup.style.left = `${Math.max(margin, Math.min(x, window.innerWidth - rect.width - margin))}px`;
   popup.style.top = `${Math.max(margin, Math.min(y, window.innerHeight - rect.height - margin))}px`;
-  if (!popup.dataset.focusInitialized) {
-    popup.dataset.focusInitialized = "true";
+  if (focusedPopup !== popup) {
+    focusedPopup = popup;
     popup.querySelector<HTMLElement>("button[data-modal-close]")?.focus({ preventScroll: nonmodal });
   }
 }
@@ -310,6 +335,7 @@ export function dismissAssistantProfile(restoreFocus: boolean): void {
 }
 
 export function openUserProfile(userId: string, anchor?: HTMLElement): void {
+  uiContext.state.statusMenu = null;
   if (userId === assistantId && assistantProfileOpen() && anchor === currentProfileOpener()) {
     dismissAssistantProfile(true);
     return;
@@ -345,6 +371,12 @@ export function openUserProfile(userId: string, anchor?: HTMLElement): void {
   uiContext.state.userProfileData = null;
   uiContext.state.userProfileWidgets = null;
   uiContext.state.modal = "userProfile";
+  musicProfile = getMusicProfile(userId, anchor);
+  if (musicProfile) {
+    uiContext.state.memberMenu = null;
+    render();
+    return;
+  }
   if (userId === assistantId) {
     const menuOpen = uiContext.state.memberMenu !== null;
     uiContext.state.memberMenu = null;
@@ -395,6 +427,8 @@ export function openUserProfile(userId: string, anchor?: HTMLElement): void {
       avatarDecoration: cached.avatarDecoration,
       profileEffect: cached.profileEffect,
       messageCard: cached.messageCard,
+      callCard: cached.callCard,
+      callCardMediaId: cached.callCardMediaId,
     } as UserProfileData;
   }
   render();

@@ -6,6 +6,8 @@ import type { Channel } from "../types";
 import { onMessageListScroll } from "./composer";
 import { selectChannel } from "./loaders";
 import { jumpToMessage, updateMessageList } from "./messageList";
+import { confirmThreadDeletion } from "./threadDelete";
+import { wasThreadDeleted } from "./threadState";
 
 export function attachMessageNavigationRegion(): void {
   // «Ответить» в action-bar сообщения
@@ -43,6 +45,14 @@ export function attachMessageNavigationRegion(): void {
       )
     : undefined;
 
+  delegate<HTMLButtonElement, "click">(
+    uiContext.rootEl,
+    "[data-thread-delete]",
+    "click",
+    (_event, button) => void confirmThreadDeletion(button.dataset.threadDelete ?? ""),
+    "delete-message-thread",
+  );
+
   // Wave 10: «Тред» из сообщения. Endpoint идемпотентен: если тред уже
   // есть (гонка с другим клиентом) — бэк вернёт существующий, открываем его.
   delegate<HTMLButtonElement, "click">(
@@ -58,6 +68,8 @@ export function attachMessageNavigationRegion(): void {
           `/api/v1/channels/${channelId}/messages/${messageId}/thread`,
           {},
         );
+        if (wasThreadDeleted(thread.id) || uiContext.state.selectedChannelId !== channelId ||
+            thread.workspaceId !== uiContext.state.selectedWorkspaceId) return;
         if (!uiContext.state.channels.some((c) => c.id === thread.id)) {
           uiContext.state.channels = [...uiContext.state.channels, thread];
         }
@@ -88,15 +100,8 @@ export function attachMessageNavigationRegion(): void {
         uiContext.rootEl.querySelector<HTMLButtonElement>("#jump-to-unread"),
         "click",
         () => {
-          const cutoff = Date.parse(
-            uiContext.state.selectedChannelLastReadAt ?? "",
-          );
-          const unread = uiContext.state.messages.find(
-            (m) =>
-              Date.parse(m.createdAt) > cutoff &&
-              m.authorId !== uiContext.state.me?.id,
-          );
-          if (unread) void jumpToMessage(unread.id);
+          const unread = uiContext.state.firstUnreadId;
+          if (unread) void jumpToMessage(unread);
           else {
             uiContext.state.windowStart = null;
             uiContext.state.stickToBottom = true;

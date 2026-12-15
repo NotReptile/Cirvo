@@ -4,8 +4,11 @@ import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
+import { announceAction } from "./helpers";
 import type { ChannelCategory } from "../types";
-import { openCategoryPermissions, saveCategoryPermissions } from "./modals";
+import { categoryDirty, openCategoryPermissions, resetCategoryDraft, saveCategoryPermissions } from "./modals";
+import { selectedPolicyRole } from "./channelSettings";
+import { resetEditedControls, updateChangeBar } from "./settingsChanges";
 
 function showCategoryMenu(categoryId: string, anchorX: number, anchorY: number): void {
   const x = Math.max(0, Math.min(anchorX, window.innerWidth - 220));
@@ -117,7 +120,7 @@ export function attachCategoriesRegion(): void {
       if (action === "copy-id") {
         try {
           await navigator.clipboard.writeText(id);
-          uiContext.state.status = t("chat.ui.categoryIdCopied");
+          announceAction(t("chat.ui.categoryIdCopied"));
         } catch {
           uiContext.state.status = t("chat.ui.copyFailed");
         }
@@ -127,19 +130,28 @@ export function attachCategoriesRegion(): void {
     },
     "delegate-445609",
   );
-  // Wave 5: селекты в модалке прав категории.
-  delegate<HTMLSelectElement, "change">(
+  const cp = uiContext.state.categoryPerms;
+  const select = uiContext.rootEl.querySelector<HTMLSelectElement>("#category-policy-role");
+  if (select) bindEvent(select, "change", () => {
+    selectedPolicyRole.set(cp, select.value);
+    render();
+  }, "category-role");
+  bindEvent(uiContext.rootEl.querySelector('[data-reset-changes="cat-perm-save"]'), "click", () => {
+    resetEditedControls(uiContext.rootEl.querySelector(".category-policy"));
+    resetCategoryDraft();
+    render();
+  }, "category-reset");
+  delegate<HTMLInputElement, "change">(
     uiContext.rootEl,
     ".cat-perm-select",
     "change",
     (_event, sel) => {
       const key = sel.dataset.key;
       const action = sel.dataset.action;
-      if (!key || !action) return;
-      if (!uiContext.state.categoryPerms.draft[key])
-        uiContext.state.categoryPerms.draft[key] = {};
-      uiContext.state.categoryPerms.draft[key][action] = sel.value as
+      if (!key || !action || !cp.draft[key] || cp.saving || !sel.checked) return;
+      cp.draft[key][action] = sel.value as
         "inherit" | "grant" | "deny";
+      updateChangeBar("cat-perm-save", categoryDirty(cp), cp.saving);
     },
     "delegate-446333",
   );

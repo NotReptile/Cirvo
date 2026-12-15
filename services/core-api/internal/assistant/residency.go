@@ -32,6 +32,18 @@ func (r *Runtime) Configure(ctx context.Context, next serversettings.Bots, save 
 	if next.AssistantModels == nil {
 		next.AssistantModels = old.AssistantModels
 	}
+	if next.MusicBotName == nil {
+		next.MusicBotName = old.MusicBotName
+	}
+	if next.MusicBotBanner == nil {
+		next.MusicBotBanner = old.MusicBotBanner
+	}
+	if next.MusicAutoSave == nil {
+		next.MusicAutoSave = old.MusicAutoSave
+	}
+	if next.MusicShowUploader == nil {
+		next.MusicShowUploader = old.MusicShowUploader
+	}
 	if err := next.NormalizeAssistant(); err != nil {
 		return updated, ValidationError{err}
 	}

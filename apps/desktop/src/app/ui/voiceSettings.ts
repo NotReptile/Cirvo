@@ -11,22 +11,43 @@ import {
   updateVoiceSettings,
 } from "../../call/voiceSettings";
 import { bindEvent, delegate } from "../dom";
-import { watchForeground } from "../motion";
 import { wrapMicStream, type MicPipeline } from "../../call/denoiser";
 import { describeError } from "../errors";
+import { formatChord, getBinding } from "../hotkeys";
 import { t } from "../i18n";
+import { icon } from "../icons";
+import { watchForeground } from "../motion";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import { escapeHtml } from "../util/html";
-import { applyPttModeToActiveSessions, updatePttIndicator } from "./loaders";
+import { applyPttModeToActiveSessions, setMicTestIsolation, updatePttIndicator } from "./loaders";
 import {
   attachScreenShareSettingsHandlers,
   renderScreenShareSettingsBlock,
+  renderStreamDiagnostics,
 } from "./settingsScreenShare";
 
+const pages = ["audio", "camera", "share", "stats"] as const;
+type VoicePage = typeof pages[number];
+let voicePage: VoicePage = "audio";
+let stopMeter: (() => void) | undefined;
+
+function renderVoiceNavigation(): string {
+  const labels = { audio: t("vs.tab.audio"), camera: t("vs.cam.title"), share: t("vs.tab.share"), stats: t("vs.tab.stats") };
+  const glyphs = { audio: "headphones", camera: "camera", share: "screen", stats: "metrics" } as const;
+  return `<div class="settings-switcher" role="tablist" aria-label="${t("settings.tab.voice")}">
+    ${pages.map(page => `<button type="button" id="vs-tab-${page}" role="tab"
+      aria-controls="vs-panel" aria-selected="${page === voicePage}" tabindex="${page === voicePage ? 0 : -1}"
+      data-vs-tab="${page}">${icon(glyphs[page], { size: 17 })}${labels[page]}</button>`).join("")}
+  </div>`;
+}
+
 let micGeneration = 0;
-let stopWatchingMeter: (() => void) | undefined;
-let meterPipeline: MicPipeline | null = null;
+let monitorPipeline: MicPipeline | null = null;
+let monitorContext: AudioContext | null = null;
+let monitorGain: GainNode | null = null;
+let monitorInput: MediaStream | null = null;
+let micError = false;
 let camGeneration = 0;
 let deviceGeneration = 0;
 let micPending = false;
@@ -69,7 +90,10 @@ export function renderSettingsVoiceTab(): string {
   const sinkSupported =
     typeof (HTMLMediaElement.prototype as { setSinkId?: unknown }).setSinkId ===
     "function";
-  const micTesting = uiContext._micTestStream !== null;
+  const micTesting = micPending || uiContext._micTestStream !== null;
+  const inConversation = !!(uiContext.state.voiceSnapshot?.channelId || uiContext.state.callSnapshot?.callId);
+  const micHint = micError ? "vs.mictest.failed" : micPending ? "vs.mictest.pending"
+    : !inConversation ? null : micTesting ? "vs.mictest.active" : "vs.mictest.hint";
   const camTesting = uiContext._camTestStream !== null;
   const needPerm =
     !devices ||
@@ -89,13 +113,17 @@ export function renderSettingsVoiceTab(): string {
     s.videoInputId,
   );
 
-  return `
-    <div class="settings-section">
-      <h3>${t("vs.voice.title")}</h3>
-      <div class="settings-row">
-        <button id="vs-refresh-devices">${t("vs.devices.refresh")}</button>
-        <button id="vs-device-permission" ${permissionPending ? "disabled" : ""}>${t("vs.devices.permission")}</button>
-      </div>
+  const anchor = uiContext._pendingSearchScroll;
+  if (anchor) voicePage = anchor === t("vs.cam.title") ? "camera" : anchor === t("vs.ss.title") ? "share"
+    : anchor === t("vs.ss.stats") ? "stats" : "audio";
+  const panel = (body: string) => `${renderVoiceNavigation()}<div role="tabpanel" class="voice-preferences" id="vs-panel" aria-labelledby="vs-tab-${voicePage}" data-voice-page="${voicePage}">${body}</div>`;
+  if (voicePage === "share") return panel(renderScreenShareSettingsBlock());
+  if (voicePage === "stats") return panel(renderStreamDiagnostics());
+  const refresh = `<button type="button" class="ghost" id="vs-refresh-devices" aria-label="${t("vs.devices.refresh")}" data-tooltip="${t("vs.devices.refresh")}">${icon("retry", {size:16})}</button>`;
+  const audio = `
+    <div class="settings-section vs-devices">
+      <div class="settings-section-heading"><h3>${t("vs.voice.title")}</h3>${refresh}</div>
+      <div class="device-pair">
       <div class="settings-row">
         <label for="vs-audio-in">${t("vs.mic")}</label>
         <select id="vs-audio-in" class="settings-select">
@@ -129,24 +157,22 @@ export function renderSettingsVoiceTab(): string {
           <span id="vs-out-vol-val" class="settings-slider-val">${Math.round(s.outputVolume * 100)}%</span>
         </div>
       </div>
-      <div class="settings-row">
-        <button id="vs-test-mic" class="${micTesting ? "danger" : "primary"}" ${micPending ? "disabled" : ""}>
-          ${micTesting ? t("vs.mictest.stop") : t("vs.mictest.start")}
-        </button>
-        <div class="vs-meter ${micTesting ? "active" : ""}">
-          <div id="vs-meter-fill" class="vs-meter-fill"></div>
-        </div>
       </div>
-      <small class="settings-hint">${t("vs.mictest.hint")}</small>
-      ${
-        needPerm && !micTesting
-          ? `<small class="settings-hint">${t("vs.needperm")}</small>`
-          : ""
-      }
-    </div>
+      <div class="settings-row vs-test-row">
+        <button id="vs-test-mic" class="${micTesting ? "danger" : "primary"}" aria-pressed="${micTesting}"${micHint ? ' aria-describedby="vs-test-hint"' : ""}>
+          ${icon(micTesting ? "pause" : "mic", {size:16})} ${micTesting ? t("vs.mictest.stop") : t("vs.mictest.start")}
+        </button>
+        ${uiContext._micTestStream ? '<div id="vs-test-meter" aria-hidden="true"><i></i></div>' : ""}
+        ${needPerm && !micTesting ? `<button id="vs-device-permission" class="ghost" ${permissionPending ? "disabled" : ""}>${t("vs.devices.permission")}</button>` : ""}
+      </div>
+      ${micHint ? `<small id="vs-test-hint" class="settings-hint" role="status">${t(micHint)}</small>` : ""}
+    </div>`;
 
-    <div class="settings-section">
-      <h3>${t("vs.cam.title")}</h3>
+  if (voicePage === "camera") return panel(`
+    <div class="settings-section vs-camera">
+      <div class="settings-section-heading"><h3>${t("vs.cam.title")}</h3>${refresh}</div>
+      <div class="camera-layout">
+      <div class="camera-options">
       <div class="settings-row">
         <label for="vs-video-in">${t("vs.cam.device")}</label>
         <select id="vs-video-in" class="settings-select">
@@ -191,15 +217,25 @@ export function renderSettingsVoiceTab(): string {
         </div>
       </div>
       <div class="settings-row">
-        <button id="vs-test-cam" class="${camTesting ? "danger" : "primary"}" ${camPending ? "disabled" : ""}>
-          ${camTesting ? t("vs.camtest.stop") : t("vs.camtest.start")}
+        <button id="vs-test-cam" class="${camTesting ? "danger" : "primary"}" aria-pressed="${camTesting}" aria-controls="vs-cam-preview" ${camPending ? "disabled" : ""}>
+          ${icon("camera",{size:16})} ${camTesting ? t("vs.camtest.stop") : t("vs.camtest.start")}
         </button>
       </div>
-      <video id="vs-cam-preview" class="vs-cam-preview" autoplay muted playsinline ${camTesting ? "" : "hidden"}></video>
+      </div>
+      <div class="camera-monitor" aria-busy="${camPending}">
+        ${camTesting ? "" : icon(camPending ? "camera" : "camera-off", {size:32})}
+        <video id="vs-cam-preview" class="vs-cam-preview" autoplay muted playsinline ${camTesting ? "" : "hidden"}></video>
+      </div>
+      </div>
+    </div>`);
+  const ptt = getBinding("push-to-talk");
+  const hasKey = ptt.enabled && ptt.chord;
+  const link = `<a href="#" data-settings-tab="hotkeys">${hasKey ? escapeHtml(formatChord(ptt.chord)) : t("vs.ptt.hotkeys_link")}</a>`;
+  return panel(`${audio}
+    <div class="settings-section">
+      <h3>${t("vs.denoise.title")}</h3>
+      ${renderDenoiserBlock(s)}
     </div>
-
-    ${renderScreenShareSettingsBlock()}
-
     <div class="settings-section">
       <h3>${t("vs.ptt.title")}</h3>
       <label class="settings-check">
@@ -207,7 +243,7 @@ export function renderSettingsVoiceTab(): string {
         <span>${t("vs.ptt.enable")}</span>
       </label>
       <small class="settings-hint">
-        ${t("vs.ptt.hint", { link: `<a href="#" data-settings-tab="hotkeys">${t("vs.ptt.hotkeys_link")}</a>` })}
+        ${hasKey ? t("vs.ptt.hint", { link }) : link}
       </small>
       <div class="settings-row settings-row-slider" ${s.pushToTalk ? "" : 'style="opacity:0.5"'}>
         <label for="vs-ptt-delay">${t("vs.ptt.delay")}</label>
@@ -217,11 +253,6 @@ export function renderSettingsVoiceTab(): string {
         </div>
         <small class="settings-hint">${t("vs.ptt.delay.hint")}</small>
       </div>
-    </div>
-
-    <div class="settings-section">
-      <h3>${t("vs.denoise.title")}</h3>
-      ${renderDenoiserBlock(s)}
     </div>
 
     <div class="settings-section">
@@ -235,7 +266,7 @@ export function renderSettingsVoiceTab(): string {
         <span>${t("vs.agc")}</span>
       </label>
     </div>
-  `;
+  `);
 }
 
 // Менять режим и интенсивность можно во время звонка.
@@ -270,7 +301,7 @@ export function renderDenoiserBlock(s: VoiceSettings): string {
     .join("");
   return `
     <div class="vs-denoiser-list">${radios}</div>
-    <div class="settings-row settings-row-slider">
+    <div class="settings-row settings-row-slider" ${intensityActive ? "" : "hidden"}>
       <label for="vs-denoiser-intensity">${t("vs.dn.intensity")}</label>
       <div class="settings-slider-wrap">
         <input id="vs-denoiser-intensity" type="range" min="0" max="100" step="1"
@@ -279,6 +310,7 @@ export function renderDenoiserBlock(s: VoiceSettings): string {
       </div>
     </div>
     ${intensityActive ? `<small class="settings-hint">${t("vs.dn.intensity.active")}</small>` : ""}
+    ${s.denoiserMode === "cirvo-aggressive" ? `<small class="settings-hint">${t("vs.dn.aggr.hint")}</small>` : ""}
   `;
 }
 
@@ -302,70 +334,67 @@ export function renderDeviceOptions(
 export async function startMicTest(): Promise<void> {
   if (uiContext._micTestStream || micPending || !voiceTabActive()) return;
   const generation = ++micGeneration;
+  const current = () => generation === micGeneration && voiceTabActive();
   micPending = true;
-  render();
+  micError = false;
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: buildAudioConstraints(),
-    });
-    if (generation !== micGeneration || !voiceTabActive()) {
+    // Close all routes to other participants before asking for the device.
+    setMicTestIsolation(true);
+    render();
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: buildAudioConstraints() });
+    if (!current()) {
       stopStream(stream);
       return;
     }
+    monitorInput = stream;
     const pipeline = await wrapMicStream(stream, message => {
-      if (generation === micGeneration) uiContext.state.status = message;
+      if (current()) uiContext.state.status = message;
     });
-    if (generation !== micGeneration || !voiceTabActive()) {
+    if (!current()) {
       pipeline.dispose();
       return;
     }
-    meterPipeline = pipeline;
+    monitorInput = null;
+    monitorPipeline = pipeline;
+    const ctx = new window.AudioContext({ latencyHint: "interactive" });
+    monitorContext = ctx;
+    const sink = getVoiceSettings().audioOutputId;
+    if (sink) {
+      // Never silently switch a private check to the default speakers.
+      const output = ctx as AudioContext & { setSinkId?(id: string): Promise<void> };
+      if (!output.setSinkId) throw new Error(t("vs.nosink"));
+      await output.setSinkId(sink);
+      if (!current()) return;
+    }
+    if (ctx.state === "suspended") await ctx.resume();
+    if (!current()) return;
+    if (ctx.state !== "running" || !pipeline.stream.getAudioTracks().some(track => track.readyState === "live")) {
+      throw new Error(t("vs.mictest.failed"));
+    }
+    const gain = ctx.createGain();
+    monitorGain = gain;
+    gain.gain.value = getVoiceSettings().outputVolume;
+    const source = ctx.createMediaStreamSource(pipeline.stream);
+    source.connect(gain).connect(ctx.destination);
+    if (typeof ctx.createAnalyser === "function") stopMeter = monitorLevel(ctx, source);
     uiContext._micTestStream = pipeline.stream;
-  } catch (err) {
-    if (generation === micGeneration && voiceTabActive()) {
-      uiContext.state.status = describeError(err);
+    micPending = false;
+    const lost = () => {
+      if (!current()) return;
+      stopMicTest();
+      micError = true;
       render();
-    }
-    return;
-  } finally {
-    if (generation === micGeneration) {
-      micPending = false;
-      if (voiceTabActive()) render();
-    }
-  }
-  try {
-    const AudioCtor =
-      window.AudioContext ||
-      (window as unknown as { webkitAudioContext: typeof AudioContext })
-        .webkitAudioContext;
-    uiContext._micTestAudioCtx = new AudioCtor();
-    const source = uiContext._micTestAudioCtx.createMediaStreamSource(
-      uiContext._micTestStream,
-    );
-    uiContext._micTestAnalyser = uiContext._micTestAudioCtx.createAnalyser();
-    uiContext._micTestAnalyser.fftSize = 256;
-    source.connect(uiContext._micTestAnalyser);
-    const buf = new Uint8Array(uiContext._micTestAnalyser.frequencyBinCount);
-    const loop = () => {
-      if (!uiContext._micTestAnalyser) return;
-      uiContext._micTestAnalyser.getByteFrequencyData(buf);
-      let sum = 0;
-      for (let i = 0; i < buf.length; i++) sum += buf[i];
-      const avg = sum / buf.length / 255; // 0..1
-      const fill =
-        uiContext.rootEl.querySelector<HTMLDivElement>("#vs-meter-fill");
-      if (fill) fill.style.width = `${Math.min(100, avg * 200)}%`;
-      uiContext._micTestRaf = requestAnimationFrame(loop);
     };
-    stopWatchingMeter = watchForeground(active => {
-      if (uiContext._micTestRaf !== null) cancelAnimationFrame(uiContext._micTestRaf);
-      uiContext._micTestRaf = active ? requestAnimationFrame(loop) : null;
-    });
-    // Освежим имена устройств — теперь labels доступны.
+    for (const track of new Set([...stream.getAudioTracks(), ...pipeline.stream.getAudioTracks()])) {
+      track.addEventListener("ended", lost, { once: true });
+    }
+    ctx.onstatechange = () => { if (ctx.state === "closed") lost(); };
     refreshSettingsDevices();
     render();
   } catch (err) {
+    if (generation !== micGeneration) return;
     stopMicTest();
+    micError = true;
     uiContext.state.status = describeError(err);
     render();
   }
@@ -385,6 +414,11 @@ export async function startCamTest(): Promise<void> {
       return;
     }
     uiContext._camTestStream = stream;
+    stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+      if (uiContext._camTestStream !== stream) return;
+      stopCamTest();
+      render();
+    }, { once: true });
   } catch (err) {
     if (generation === camGeneration && voiceTabActive()) {
       uiContext.state.status = describeError(err);
@@ -407,6 +441,29 @@ export async function startCamTest(): Promise<void> {
   });
 }
 
+// Tap the already processed test stream, without opening a second microphone.
+function monitorLevel(ctx: AudioContext, source: MediaStreamAudioSourceNode): () => void {
+  const analyser = ctx.createAnalyser();
+  analyser.fftSize = 512;
+  source.connect(analyser);
+  const samples = new Float32Array(analyser.fftSize);
+  let interval: number | undefined;
+  const dispose = watchForeground(active => {
+    window.clearInterval(interval);
+    if (!active) return;
+    interval = window.setInterval(() => {
+      const bar = uiContext.rootEl.querySelector<HTMLElement>("#vs-test-meter i");
+      if (!bar) return;
+      analyser.getFloatTimeDomainData(samples);
+      let total = 0;
+      for (const sample of samples) total += sample * sample;
+      const db = 10 * Math.log10(total / samples.length);
+      bar.style.transform = `scaleX(${Math.min(1, Math.max(0, (db + 55) / 55))})`;
+    }, 60);
+  });
+  return () => { dispose(); window.clearInterval(interval); source.disconnect(analyser); };
+}
+
 export function attachSettingsVoiceHandlers(): void {
   if (
     uiContext.state.modal !== "settings" ||
@@ -414,6 +471,25 @@ export function attachSettingsVoiceHandlers(): void {
   )
     return;
 
+  if (voicePage !== "audio" && (micPending || uiContext._micTestStream)) stopMicTest();
+  if (voicePage !== "camera" && (camPending || uiContext._camTestStream)) stopCamTest();
+  const switchPage = (page: VoicePage) => {
+    if (voicePage === page) return;
+    voicePage = page;
+    render();
+    uiContext.rootEl.querySelector<HTMLElement>(`#vs-tab-${page}`)?.focus({ preventScroll:true });
+    uiContext.rootEl.querySelector(".settings-content-body")?.scrollTo(0, 0);
+  };
+  delegate<HTMLButtonElement, "click">(uiContext.rootEl, "[data-vs-tab]", "click", (_, el) => {
+    switchPage(el.dataset.vsTab as VoicePage);
+  }, "vs-tab-click");
+  delegate<HTMLButtonElement, "keydown">(uiContext.rootEl, "[data-vs-tab]", "keydown", ev => {
+    const delta = ev.key === "ArrowRight" ? 1 : ev.key === "ArrowLeft" ? -1 : 0;
+    if (!delta && ev.key !== "Home" && ev.key !== "End") return;
+    ev.preventDefault();
+    switchPage(ev.key === "Home" ? "audio" : ev.key === "End" ? "stats"
+      : pages[(pages.indexOf(voicePage) + delta + pages.length) % pages.length]);
+  }, "vs-tab-key");
   attachScreenShareSettingsHandlers();
   bindEvent(uiContext.rootEl.querySelector("#vs-refresh-devices"), "click", refreshSettingsDevices, "vs-refresh");
   bindEvent(uiContext.rootEl.querySelector("#vs-device-permission"), "click", () => { void revealVoiceDeviceNames(); }, "vs-permission");
@@ -437,9 +513,11 @@ export function attachSettingsVoiceHandlers(): void {
         uiContext.rootEl.querySelector<HTMLSelectElement>("#vs-audio-out"),
         "change",
         (e) => {
+          stopMicTest();
           updateVoiceSettings({
             audioOutputId: (e.currentTarget as HTMLSelectElement).value || null,
           });
+          render();
         },
         "bind-382476",
       )
@@ -541,8 +619,7 @@ export function attachSettingsVoiceHandlers(): void {
         "bind-384382",
       )
     : undefined;
-  // I.9: PTT-режим. Включение — auto-mute активные сессии (если PTT не зажат
-  // сейчас). Выключение — оставляем mute как есть, юзер сам разрулит.
+  // Режим рации управляет только передачей голоса, ручной mute сохраняется.
   uiContext.rootEl.querySelector<HTMLInputElement>("#vs-ptt-enable")
     ? bindEvent(
         uiContext.rootEl.querySelector<HTMLInputElement>("#vs-ptt-enable"),
@@ -613,7 +690,7 @@ export function attachSettingsVoiceHandlers(): void {
         uiContext.rootEl.querySelector<HTMLButtonElement>("#vs-test-mic"),
         "click",
         () => {
-          if (uiContext._micTestStream) {
+          if (micPending || uiContext._micTestStream) {
             stopMicTest();
             render();
           } else {
@@ -659,7 +736,10 @@ import { attachVoiceVideoStreams } from "./voiceView";
 export function ensureSettingsDevicesLoaded(): void {
   if (!deviceEventsAttached && navigator.mediaDevices) {
     deviceEventsAttached = true;
-    navigator.mediaDevices.addEventListener("devicechange", refreshSettingsDevices);
+    navigator.mediaDevices.addEventListener("devicechange", () => {
+      stopMicTest();
+      refreshSettingsDevices();
+    });
     if (navigator.permissions) {
       for (const name of ["microphone", "camera"]) {
         void navigator.permissions.query({ name: name as PermissionName }).then((status) => {
@@ -705,7 +785,8 @@ export function refreshSettingsDevices(): void {
 export function ensureVoiceSettingsSubscribed(): void {
   if (uiContext._settingsVoiceSubscribed) return;
   uiContext._settingsVoiceSubscribed = true;
-  subscribeVoiceSettings(() => {
+  subscribeVoiceSettings((settings) => {
+    if (monitorGain) monitorGain.gain.value = settings.outputVolume;
     // setSinkId/volume применятся при следующем attachVoiceVideoStreams.
     // Если активного звонка нет — нечего обновлять.
     attachVoiceVideoStreams();
@@ -713,33 +794,44 @@ export function ensureVoiceSettingsSubscribed(): void {
 }
 
 export function stopMicTest(): void {
-  stopWatchingMeter?.();
-  stopWatchingMeter = undefined;
-  ++micGeneration;
+  micError = false;
+  if (!micPending && !uiContext._micTestStream) return;
+  const stopped = ++micGeneration;
+  stopMeter?.();
+  stopMeter = undefined;
   micPending = false;
-  if (uiContext._micTestRaf !== null) {
-    cancelAnimationFrame(uiContext._micTestRaf);
-    uiContext._micTestRaf = null;
+  const audible = monitorGain !== null;
+  if (monitorGain) {
+    monitorGain.gain.value = 0;
+    monitorGain.disconnect();
+    monitorGain = null;
   }
-  uiContext._micTestAnalyser?.disconnect();
-  uiContext._micTestAnalyser = null;
-  if (uiContext._micTestAudioCtx) {
-    void uiContext._micTestAudioCtx.close().catch(() => {});
-    uiContext._micTestAudioCtx = null;
+  if (monitorContext) {
+    monitorContext.onstatechange = null;
+    void monitorContext.close().catch(() => {});
+    monitorContext = null;
   }
-  if (meterPipeline) {
-    meterPipeline.dispose();
-    meterPipeline = null;
-    uiContext._micTestStream = null;
-  } else if (uiContext._micTestStream) {
-    for (const t of uiContext._micTestStream.getTracks()) t.stop();
-    uiContext._micTestStream = null;
-  }
+  if (monitorInput) stopStream(monitorInput);
+  monitorInput = null;
+  monitorPipeline?.dispose();
+  monitorPipeline = null;
+  uiContext._micTestStream = null;
+  const restore = () => {
+    if (stopped !== micGeneration) return;
+    setMicTestIsolation(false);
+    // A tab change may already have rendered the temporary mute icons.
+    queueMicrotask(render);
+  };
+  // Allow buffered headphone and loopback samples to drain before publishing.
+  if (audible) setTimeout(restore, 250);
+  else restore();
 }
 
 export function stopCamTest(): void {
   ++camGeneration;
   camPending = false;
+  const preview = uiContext.rootEl.querySelector<HTMLVideoElement>("#vs-cam-preview");
+  if (preview) preview.srcObject = null;
   if (uiContext._camTestStream) {
     for (const t of uiContext._camTestStream.getTracks()) t.stop();
     uiContext._camTestStream = null;
@@ -754,6 +846,7 @@ export function stopVoiceTestsIfNotActive(): void {
     uiContext.state.settings.tab !== "voice"
   ) {
     ++permissionGeneration;
+    voicePage = "audio";
     permissionPending = false;
     stopMicTest();
     stopCamTest();

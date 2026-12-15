@@ -7,7 +7,10 @@ import { attachCreateForumPostHandlers } from "./channelCreate";
 import { setTransientStatus } from "./helpers";
 import {
   applyPttModeToActiveSessions,
+  closePinsPopup,
   jumpToSearchHit,
+  loadChannelPins,
+  openMessageSearch,
   runSearch,
   selectChannel,
   togglePinsPopup,
@@ -104,58 +107,54 @@ export function attachNavigationRegion(): void {
     (_event, row) => {
       const id = row.dataset.pinJump;
       if (!id) return;
-      uiContext.state.pinsPopupOpen = false;
-      render();
+      closePinsPopup();
       void jumpToMessage(id);
     },
     "delegate-437413",
   );
 
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#open-search")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>("#open-search"),
-        "click",
-        () => {
-          uiContext.state.modal = "search";
-          uiContext.state.search = {
-            query: uiContext.state.search.query,
-            loading: false,
-            hits: uiContext.state.search.hits,
-            error: null,
-          };
-          render();
-          // фокус и каретка в конец после render()
-          const input =
-            uiContext.rootEl.querySelector<HTMLInputElement>("#search-input");
-          if (input) {
-            input.focus();
-            input.setSelectionRange(input.value.length, input.value.length);
-          }
-        },
-        "bind-437875",
-      )
-    : undefined;
-
-  // Debounce поиска на input. 200мс достаточно чтобы юзер допечатал
-  // слово и сервер не молотил каждое нажатие. Прямой DOM-update inside
-  // modal-body — иначе render() сбрасывал бы фокус и каретку.
-  const searchInput =
-    uiContext.rootEl.querySelector<HTMLInputElement>("#search-input");
-  if (searchInput) {
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    bindEvent(
-      searchInput,
-      "input",
-      () => {
-        if (timer) clearTimeout(timer);
-        const value = searchInput.value;
-        timer = setTimeout(() => {
-          void runSearch(value);
-        }, 200);
-      },
-      "bind-438723",
-    );
+  const root = uiContext.rootEl;
+  delegate(root, "#pins-close", "click", () => closePinsPopup(), "pins-close");
+  delegate(root, "#pins-retry", "click", () => {
+    const channelId = uiContext.state.selectedChannelId;
+    if (channelId) void loadChannelPins(channelId);
+    root.querySelector<HTMLElement>("#pins-close")?.focus();
+  }, "pins-retry");
+  bindEvent(document, "pointerdown", event => {
+    if (uiContext.state.pinsPopupOpen && event.target instanceof Element &&
+        !event.target.closest("#channel-pins, #open-pins")) closePinsPopup(false);
+  }, "pins-outside");
+  bindEvent(root.querySelector("#open-search"), "click", openMessageSearch, "search-open");
+  const search = root.querySelector<HTMLInputElement>("#search-input");
+  if (search) {
+    bindEvent(search, "input", () => void runSearch(search.value, true), "search-input");
+    bindEvent(root.querySelector("#search-clear"), "click", () => {
+      search.value = "";
+      void runSearch("");
+      search.focus();
+    }, "search-clear");
+    delegate(root.querySelector<HTMLElement>("#search-content")!, "#search-retry", "click", () => {
+      void runSearch(search.value);
+      search.focus();
+    }, "search-retry");
   }
+  delegate(root, "#search-input, .search-hit, #pins-close, .pin-row[data-pin-jump]", "keydown", (event, item) => {
+    if (event.isComposing || event.target !== item || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    if (item.id === "search-input" && event.key === "Enter") {
+      event.preventDefault();
+      root.querySelector<HTMLButtonElement>(".search-hit")?.click();
+      return;
+    }
+    if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    const selector = item.closest("#channel-pins")
+      ? "#pins-close, .pin-row[data-pin-jump]" : "#search-input, .search-hit";
+    const rows = Array.from(root.querySelectorAll<HTMLElement>(selector));
+    const next = rows[rows.indexOf(item) + (event.key === "ArrowDown" ? 1 : -1)];
+    if (next) {
+      event.preventDefault();
+      next.focus();
+    }
+  }, "activity-arrow-keys");
 
   delegate<HTMLElement, "click">(
     uiContext.rootEl,

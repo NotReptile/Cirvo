@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampVolume, createParticipantVolumeStore, type VolumeStorage } from "./participantVolumes";
+import { clampVolume, createParticipantVolumeStore, musicGain, type VolumeStorage } from "./participantVolumes";
 
 function memoryStorage(initial: Record<string, string> = {}): VolumeStorage & { data: Record<string, string> } {
   const data = { ...initial };
@@ -15,6 +15,24 @@ function memoryStorage(initial: Record<string, string> = {}): VolumeStorage & { 
 const KEY = "rucord.participantVolumes.v1";
 
 describe("participant volumes", () => {
+  it("uses a separate quiet music scale, preserves old manual levels and local mute", () => {
+    const storage = memoryStorage({ [KEY]: JSON.stringify({ bot: {voice: .02, muted:true}, loud: {voice:.05}, zero: {voice:0} }) });
+    const store = createParticipantVolumeStore(storage);
+    expect(store.get("bot", "music")).toBe(.37);
+    expect(store.get("loud", "music")).toBe(.47);
+    expect(store.get("zero", "music")).toBe(0);
+    expect(musicGain(store.get("bot", "music"))).toBeLessThanOrEqual(.02);
+    expect(musicGain(store.get("new", "music"))).toBeCloseTo(.021, 3);
+    expect(musicGain(0)).toEqual(0);
+    expect(musicGain(2)).toEqual(1);
+    store.set("bot", "music", .52);
+    expect(store.get("bot", "voice")).toBe(.02);
+    expect(store.isMuted("bot")).toBe(true);
+    expect(createParticipantVolumeStore(storage).get("bot", "music")).toBe(.52);
+    store.reset("bot");
+    expect(store.get("bot", "music")).toBe(.38);
+  });
+
   it("defaults to 100% and keeps voice and screen independent", () => {
     const store = createParticipantVolumeStore(null);
     expect(store.get("u1", "voice")).toBe(1);

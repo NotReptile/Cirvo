@@ -1,0 +1,199 @@
+/* Event sounds share the theme, focus rings and slider behaviour of settings. */
+.settings-content .nt-preferences {
+  container: sound-preferences / inline-size;
+  --nt-ink: color-mix(in srgb, var(--accent-ink) 52%, var(--text-strong));
+  --nt-button: color-mix(in srgb, var(--accent) 10%, var(--bg-elev));
+  --nt-edge: color-mix(in srgb, var(--text) 20%, var(--bg-elev));
+}
+.nt-preferences [hidden] { display: none !important; }
+.nt-preferences .nt-line,
+.nt-event, .nt-file-row, .nt-slider, .nt-quiet-items, .nt-permission {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.nt-preferences .settings-check { margin: 0; min-width: 0; font-size: 14px; cursor: pointer; }
+.nt-preferences .settings-check input { flex: none; }
+.nt-preferences .nt-heading h3 { margin: 0; }
+.nt-preferences .nt-heading { margin-bottom: 15px; }
+.nt-preferences .nt-preview,
+.nt-preferences .alert-file,
+.nt-preferences [data-enable-channel],
+.nt-preferences [data-sound-group] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 34px;
+  border-radius: var(--control-radius);
+  background: transparent;
+  color: var(--text-channel);
+  font-size: 13px;
+  font-weight: 550;
+  padding: 6px 10px;
+  border: 0;
+  cursor: pointer;
+}
+.nt-preferences .nt-preview {
+  flex: none;
+  width: 34px;
+  padding: 0;
+  border-radius: 50%;
+  color: var(--nt-ink);
+  background: var(--nt-button);
+  border: 1px solid var(--nt-edge);
+}
+.nt-preferences .nt-preview[data-playing] { box-shadow: inset 0 0 0 1px var(--ui-focus); }
+.nt-preferences .alert-file {
+  position: relative;
+  color: var(--text-strong);
+  background: var(--nt-button);
+  border: 1px solid var(--nt-edge);
+  font-weight: 600;
+}
+.nt-preferences .alert-file svg { color: var(--nt-ink); }
+.nt-preferences .alert-file:has(:focus-visible) { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
+.nt-preferences .alert-file input { inset: 0; width: 100%; height: 100%; }
+.nt-preferences :is(.nt-preview,.alert-file,[data-enable-channel],[data-sound-group]):hover {
+  color: var(--text-strong);
+  background: var(--ui-hover);
+}
+.nt-preferences :is(.nt-preview,.alert-file):hover {
+  border-color: var(--nt-ink);
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-elev));
+}
+.nt-styles {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.nt-style {
+  --tone: var(--nt-ink);
+  position: relative;
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  justify-items: center;
+  align-items: center;
+  border-radius: var(--ui-radius);
+  border: 1px solid var(--ui-rule);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tone) 12%, transparent), transparent 86%), var(--surface-input);
+  padding: 16px 8px 12px;
+  overflow-wrap: anywhere;
+  color: var(--text-strong);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.nt-style[data-style=soft] { --tone: color-mix(in srgb, #749aca 71%, var(--text)); }
+.nt-style[data-style=wooden] { --tone: color-mix(in srgb, #c8854f 75%, var(--text)); }
+.nt-style[data-style=digital] { --tone: color-mix(in srgb, #32af98 78%, var(--text)); }
+.nt-style:hover { border-color: var(--tone); }
+.nt-style:has(:checked) {
+  border-color: var(--nt-ink);
+  box-shadow: inset 0 0 0 1px var(--nt-ink);
+  background: linear-gradient(160deg, color-mix(in srgb, var(--tone) 12%, transparent), transparent), var(--nt-button);
+}
+.nt-style:has(:focus-visible) { outline: 2px solid var(--ui-focus); outline-offset: 3px; }
+.nt-style input[type=radio] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.nt-style svg:first-of-type {
+  width: min(74%, 96px);
+  height: 34px;
+  overflow: visible;
+  stroke: var(--tone);
+  stroke-linecap: round;
+  stroke-width: 3;
+}
+.nt-style svg:last-of-type { position: absolute; top: 8px; inset-inline-end: 8px; opacity: 0; color: var(--nt-ink); }
+.nt-style:has(:checked) svg:last-of-type { opacity: 1; }
+.nt-master { margin-block: 18px; }
+.nt-preferences .nt-slider { flex-wrap: nowrap; gap: 12px; width: min(100%, 38%); min-width: 160px; }
+.nt-preferences .nt-master .nt-slider { width: 64%; }
+.nt-slider input[type=range] { flex: 1; width: 0; min-width: 0; margin: 0; }
+.nt-slider span { flex: none; min-width: 5ch; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--text-channel); text-align: end; }
+.nt-clip, .nt-local, .nt-group + .nt-group {
+  border-top: 1px solid var(--ui-rule);
+  padding-top: 12px;
+  margin-top: 12px;
+}
+.nt-clip .nt-line { min-height: 28px; }
+.nt-clip-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 10px; }
+.nt-preferences [data-sound-set], .nt-preferences .nt-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 25px;
+  padding: 3px 8px;
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.4;
+  color: var(--nt-ink);
+  background: var(--nt-button);
+  border-radius: var(--control-radius);
+}
+.nt-preferences .nt-reset { border: 1px solid var(--nt-edge); cursor: pointer; }
+.nt-preferences .nt-reset:hover { border-color: var(--nt-ink); color: var(--text-strong); }
+.nt-clip label, .nt-master label, .nt-local label { font-size: 14px; font-weight: 550; color: var(--text); }
+.nt-file-row { gap: 8px; margin-top: 7px; }
+.nt-file-row > :is(select,.listbox-wrapper) { flex: 1; min-width: 0; width: auto; }
+.nt-file-row .listbox-trigger, .nt-local .listbox-trigger { width: 100%; }
+.nt-clip [role=status]:empty, .nt-quiet-items:empty { display: none; }
+.nt-clip [role=status] { display: block; color: var(--danger); margin-top: 6px; }
+.nt-preferences [data-sound-group] {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 8px;
+  gap: 10px;
+  color: var(--text);
+  font-size: 14px;
+  text-align: start;
+}
+.nt-preferences [data-sound-group] svg { flex: none; }
+.nt-preferences [data-sound-group] svg:first-child { color: var(--accent-ink); }
+.nt-preferences [data-sound-group] small {
+  margin-inline-start: auto;
+  font-size: 12px;
+  color: var(--text-channel);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.nt-preferences [data-sound-group][aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.nt-events { margin-top: 8px; padding: 4px 12px; background: var(--surface-input); border-radius: var(--ui-radius); }
+.nt-event { flex-wrap: nowrap; padding-block: 6px; }
+.nt-event + .nt-event { border-top: 1px solid var(--ui-rule); }
+.nt-event .settings-check { flex: 1; }
+.nt-event .nt-preview { width: 30px; min-height: 30px; }
+.nt-local > label { display: block; margin-block: 3px 10px; }
+.nt-local > :is(.listbox-wrapper,select) { width: 100%; }
+.nt-quiet-items { margin-top: 9px; gap: 6px; justify-content: start; }
+.nt-preferences [data-enable-channel] { min-height: 28px; max-width: 100%; background: var(--ui-selected); border-radius: 18px; color: var(--text); }
+.nt-preferences [data-enable-channel] span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nt-preferences [data-enable-channel] svg { flex: none; }
+.nt-permission { margin-inline-start: 30px; justify-content: start; }
+.nt-desktop .settings-check:last-child { margin-top: 10px; }
+@container sound-preferences (max-width: 515px) {
+  .nt-styles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .nt-style { grid-template-columns: minmax(36px, .7fr) 1fr; gap: 6px; padding: 8px; }
+  .nt-style svg:first-of-type { width: 96%; }
+  .nt-style svg:last-of-type { display: none; }
+  .nt-preferences .nt-slider, .nt-preferences .nt-master .nt-slider { flex-basis: 100%; min-width: 0; }
+  .nt-preferences .nt-group .nt-slider { margin-inline: 8px; }
+  .nt-file-row .alert-file { flex-basis: 100%; }
+  .nt-preferences [data-sound-group] { gap: 6px; }
+}
+@container sound-preferences (max-width: 290px) {
+  .nt-style { grid-template-columns: 1fr; }
+  .nt-style svg:first-of-type { height: 22px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion-paused],[data-capture-active]) .nt-style,
+  :root:not([data-motion-paused],[data-capture-active]) .nt-preferences [data-sound-group] svg:last-child {
+    transition: box-shadow .15s, border-color .15s, transform .15s var(--ease-ui);
+  }
+  :root:not([data-motion-paused],[data-capture-active],[data-reduce-motion]) .nt-events:not([hidden]) {
+    transition: opacity .15s, translate .15s var(--ease-ui);
+    @starting-style { opacity: .55; translate: 0 3px; }
+  }
+}

@@ -8,6 +8,9 @@ import (
 // ChannelScope also recovers routing for older notification journal entries,
 // which stored channelId only inside the notification payload.
 func (e Envelope) ChannelScope() (string, error) {
+	if e.Event == "voice.audio_updated" && e.ChannelID == "" {
+		return "", errors.New("voice audio status has no channel scope")
+	}
 	if e.ChannelID != "" || e.Event != "notification.created" {
 		return e.ChannelID, nil
 	}

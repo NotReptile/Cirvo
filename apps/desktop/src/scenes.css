@@ -1,0 +1,149 @@
+/* На плитках используются компактные копии растровых сцен. */
+:root[data-theme=horizon] {
+  --bg:#121d29; --bg-elev:#1f2c39; --bg-elev-2:#364350; --bg-rail:#1c2a38;
+  --accent:#efaa7e; --on-accent:#211410; --prism-accent:#ffc49b; --text-mute:#c5b6b0;
+  --scene:url("./scenes/horizon.webp");
+}
+.theme-horizon {
+  --swatch-bg:url("./scenes/horizon-tile.webp");
+  --swatch-accent:#ffcea0; --detail-position:82% 61%;
+}
+:root[data-theme=singularity] {
+  --bg:#0e1020; --bg-elev:#191b33; --bg-elev-2:#292d48; --bg-rail:#101124;
+  --accent:#7864c1; --prism-accent:#d0c4ff; --text-mute:#b8bad3;
+  --scene:url("./scenes/singularity.webp");
+}
+.theme-singularity {
+  --swatch-bg:url("./scenes/singularity-tile.webp");
+  --swatch-accent:#b5caff; --detail-position:79% 44%;
+}
+:root[data-theme=depth] {
+  --bg:#081e2f; --bg-elev:#0b314b; --bg-elev-2:#134562; --bg-rail:#0b283c;
+  --accent:#157582; --prism-accent:#8af0eb; --text-mute:#a6c4d2;
+  --scene:url("./scenes/depth.svg");
+}
+.theme-depth {
+  --swatch-bg:url("./scenes/depth.svg");
+  --swatch-accent:#5aebf4; --detail-position:37% 29%;
+}
+:root[data-theme=sakura] {
+  --bg:#fff6ef; --bg-elev:#fff9f3; --bg-elev-2:#f0dfda; --bg-rail:#fff4ea;
+  --accent:#9c405c; --prism-accent:#953553; --text-mute:#71525a;
+  --scene:url("./scenes/sakura.webp");
+}
+.theme-sakura {
+  --swatch-bg:url("./scenes/sakura-tile.webp");
+  --swatch-accent:#b74967; --detail-position:81% 42%;
+}
+:root[data-theme=storm] {
+  --bg:#0b1821; --bg-elev:#102834; --bg-elev-2:#183947; --bg-rail:#0a1c29;
+  --accent:#2a678d; --prism-accent:#96d7ff; --text-mute:#a5bfd4;
+  --scene:url("./scenes/storm.webp");
+}
+.theme-storm {
+  --swatch-bg:url("./scenes/storm-tile.webp");
+  --swatch-accent:#8cd0ff; --detail-position:20% 47%;
+}
+:root[data-theme=cyberpunk] {
+  --bg:#101229; --bg-elev:#201c3a; --bg-elev-2:#282b49; --bg-rail:#141731;
+  --accent:#98427e; --prism-accent:#f7a9db; --text-mute:#bcb6d9;
+  --scene:url("./scenes/cyberpunk.webp");
+}
+.theme-cyberpunk {
+  --swatch-bg:url("./scenes/cyberpunk-tile.webp");
+  --swatch-accent:#50e9f4; --detail-position:73% 54%;
+}
+:root[data-theme=obsidian] {
+  --bg:#161518; --bg-elev:#242226; --bg-elev-2:#323033; --bg-rail:#141317;
+  --accent:#826340; --prism-accent:#efc98f; --text-mute:#beb9b7;
+  --scene:url("./scenes/obsidian.svg");
+}
+.theme-obsidian {
+  --swatch-bg:url("./scenes/obsidian.svg");
+  --swatch-accent:#deb989; --detail-position:61% 59%;
+}
+:root[data-theme=emerald] {
+  --bg:#0c1e1e; --bg-elev:#17302c; --bg-elev-2:#29473d; --bg-rail:#0b2021;
+  --accent:#236f57; --prism-accent:#91e8b3; --text-mute:#aecbbc;
+  --scene:url("./scenes/emerald.svg");
+}
+.theme-emerald {
+  --swatch-bg:url("./scenes/emerald.svg");
+  --swatch-accent:#87efb1; --detail-position:67% 55%;
+}
+:root[data-theme=cassette] {
+  --bg:#242031; --bg-elev:#332a40; --bg-elev-2:#483b50; --bg-rail:#271d31;
+  --accent:#a3413c; --prism-accent:#ffb886; --text-mute:#d3bec5;
+  --scene:url("./scenes/cassette.svg");
+}
+.theme-cassette {
+  --swatch-bg:url("./scenes/cassette.svg");
+  --swatch-accent:#ffb677; --detail-position:57% 47%;
+}
+:root[data-theme=moonlight] {
+  --bg:#191e37; --bg-elev:#252849; --bg-elev-2:#323858; --bg-rail:#1a2039;
+  --accent:#665da5; --prism-accent:#c8c3ff; --text-mute:#bfc0e2;
+  --scene:url("./scenes/moonlight.svg");
+}
+.theme-moonlight {
+  --swatch-bg:url("./scenes/moonlight.svg");
+  --swatch-accent:#ffdcbb; --detail-position:76% 44%;
+}
+:root[data-scene] {
+  --border:color-mix(in srgb,var(--text-channel) 20%,transparent);
+  --accent-hover:color-mix(in srgb,var(--accent) 86%,black);
+  --text-channel:color-mix(in srgb,var(--text-mute) 57%,var(--text-strong));
+  --rail-home-bg:var(--bg-elev-2);
+}
+:root[data-scene]:not([data-light-palette]) {
+  --text:#f0f3f8;
+  --text-strong:#fbfcff;
+  --rail-home-fg:var(--text-channel);
+}
+:root[data-theme=sakura] {
+  color-scheme:light;
+  --text:#3f2a35;--text-strong:#23131d;--warn:#7f4707;--danger:#a41b3a;
+  --rail-home-fg:#542d40;--call-bar-h:56px;
+  --ui-highlight:inset 0 1px 0 #fff8;
+  --ui-selected:color-mix(in srgb,var(--accent) 16%,transparent);
+  --surface-card:color-mix(in srgb,var(--bg-elev) 57%,transparent);
+  --surface-base:color-mix(in srgb, var(--bg) 26%, var(--prism-pane));
+}
+:root[data-scene]:not([data-custom-wallpaper]) .wallpaper-backdrop {
+  display:block;
+  background:var(--bg);
+}
+:root[data-scene]:not([data-custom-wallpaper]) .wallpaper-backdrop::before {
+  content:"";
+  position:absolute;
+  inset:0;
+  background:var(--scene) var(--wallpaper-x) var(--wallpaper-y) / cover;
+  opacity:var(--wallpaper-strength);
+}
+:root[data-scene]:not([data-custom-wallpaper]) .wallpaper-backdrop::before,
+:root[data-custom-wallpaper] :is(#cirvo-wallpaper>*,.wallpaper-preview canvas) {
+  scale:var(--wallpaper-zoom);
+  transform-origin:var(--wallpaper-x) var(--wallpaper-y);
+  filter:var(--wallpaper-filter, none);
+}
+:root:is([data-capture-active],[data-page-hidden]) :is(#cirvo-wallpaper>*,.wallpaper-preview canvas),
+:root[data-scene]:is([data-capture-active],[data-page-hidden]) .wallpaper-backdrop::before {
+  filter:none;
+}
+:root[data-radius] .shell > :is(.ch-panel,.member-sidebar,.ws-rail,.content) {border-radius:var(--ui-radius);}
+:root[data-layered-theme] .shell>.content:has(#message-list), :root[data-layered-theme] .shell > :is(.ch-panel,.member-sidebar,.ws-rail) {
+  border-color:var(--border);
+}
+:root[data-scene][data-capture-active] .shell > :is(.ch-panel,.member-sidebar,.ws-rail,.content),
+:root[data-layered-theme][data-page-hidden] .shell > :is(.ch-panel,.member-sidebar,.ws-rail,.content) {
+  backdrop-filter:none;
+}
+:root[data-scene] :is(.voice-name,.profile-banner-btn) {color-scheme:dark;}
+:root[data-layered-theme][data-light-palette] .send-form {background:rgb(255 254 252 / .58);}
+:root[data-custom-wallpaper] #cirvo-wallpaper .wallpaper-contrast {
+  position:absolute; inset:0; pointer-events:none;
+  opacity:min(var(--wallpaper-strength),clamp(.15,calc(1.4 - min(var(--chat-opacity),var(--nav-opacity))),1));
+}
+:root[data-light-palette] .user-name:hover {color:var(--text-strong);}
+:root[data-light-palette] .wallpaper-preview-pane strong {text-shadow:none;}
+:root[data-light-palette] .vs-test-row button.danger {background-color:#b21c37;}

@@ -10,7 +10,11 @@ test.beforeEach(async ({page}) => {
 
 test("a chosen GIF banner appears from local bytes before the media endpoint responds",async ({page})=>{
   const id = "qa-banner";
-  await page.route("**/api/v1/uploads",route=>route.fulfill({json:{id}}));
+  let uploaded = false;
+  await page.route("**/api/v1/uploads",route => {
+    uploaded = true;
+    return route.fulfill({json:{id}});
+  });
   await page.route("**/api/v1/users/me/banner",route=>route.fulfill({json:{bannerMediaId:id}}));
   await page.route("**/api/v1/media/qa-banner",route=>route.abort());
   await page.locator("#open-profile").click();
@@ -19,16 +23,20 @@ test("a chosen GIF banner appears from local bytes before the media endpoint res
   await (await chooser).setFiles({
     name:"scene.gif",mimeType:"image/gif",buffer:Buffer.from("R0lGODlhDAAIAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQABwAAACwAAAAADAAIAAAIEgABCBxIsKDBgwgTKlzIsGHBgAAh+QQBDAABACwAAAAADAAIAIEAAP8AAAAAAAAAAAAIEgABCBxIsKDBgwgTKlzIsGHBgAA7","base64")
   });
+  await expect(page.locator('#profile-editor-preview [data-profile-local="banner"]')).toBeVisible();
+  expect(uploaded).toBe(false);
+  await page.locator("#profile-save").click();
   const banner = page.locator('#profile-editor-preview [data-banner-media="qa-banner"]');
+  await banner.scrollIntoViewIfNeeded();
   await expect(banner).toHaveCSS("background-image",/blob:/);
-  const frames = await banner.evaluate(async el=>{
+  // Smart motion starts on the still, then the visibility observer enables playback.
+  await expect.poll(() => banner.evaluate(async el=>{
     const url = getComputedStyle(el).backgroundImage.match(/url\("(.*)"\)/)![1];
     const blob = await (await fetch(url)).blob();
     const decoder = new ImageDecoder({data: await blob.arrayBuffer(), type:blob.type});
     try {await decoder.tracks.ready;return decoder.tracks.selectedTrack!.frameCount;}
     finally {decoder.close();}
-  });
-  expect(frames).toBe(2);
+  })).toBe(2);
 });
 
 test("the flags category uses bundled country images and inserts Unicode",async ({page})=>{
@@ -60,5 +68,31 @@ test("emoji labels, country names and search follow the selected language", asyn
     await search.fill(country);
     await expect(picker.getByRole("button", {name: flagLabel, exact: true})).toBeVisible();
     await search.press("Escape");
+  }
+});
+
+test("the large online badge paints above a framed GIF in both profile views", async ({page}) => {
+  const gif = Buffer.from("47494638396101000100800000ff00000000ff21ff0b4e45545343415045322e30030100000021f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b", "hex");
+  await page.route("**/api/v1/media/profile-motion", r => r.fulfill({ contentType:"image/gif", body:gif }));
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    Object.assign(qa.state().me, {avatarMediaId:"profile-motion", avatarDecoration:"horizon", presenceMode:"online"});
+    qa.render();
+  });
+  for (const [trigger,view] of [["#open-self-profile",".self-profile"],["[data-self-profile-edit]","#profile-editor-preview"]]) {
+    await page.locator(trigger).click();
+    const card = page.locator(view);
+    await expect(card.locator(".avatar-deco-horizon .avatar-img")).toBeVisible();
+    const dot = card.locator(".user-profile-dot.presence-online");
+    await expect(dot).toBeVisible();
+    // Hit-test inside the badge where the circular image also covers it.
+    const top = await dot.evaluate(el => {
+      const box = el.getBoundingClientRect();
+      el.style.pointerEvents = "auto";
+      const hit = document.elementFromPoint(box.x + box.width * .3, box.y + box.height * .3);
+      el.style.removeProperty("pointer-events");
+      return hit === el;
+    });
+    expect(top).toBe(true);
   }
 });

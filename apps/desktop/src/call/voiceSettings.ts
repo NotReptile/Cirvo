@@ -46,6 +46,7 @@ export interface VoiceSettings {
   screenShareMode: ScreenShareMode;
   screenShareCodec: ScreenShareCodec;
   screenCaptureMethod: ScreenCaptureMethod;
+  autoWatchScreens: boolean;
 }
 
 const LS_KEY = "cirvo:voice-settings";
@@ -66,7 +67,8 @@ const DEFAULTS: VoiceSettings = {
   pttReleaseDelay: 200,
   screenShareMode: "auto",
   screenShareCodec: "auto",
-  screenCaptureMethod: "auto"
+  screenCaptureMethod: "auto",
+  autoWatchScreens: false
 };
 
 // Значения из localStorage могли прийти от старой/битой версии — приводим
@@ -77,7 +79,8 @@ function normalize(s: VoiceSettings): VoiceSettings {
     codec: s.screenShareCodec,
     capture: s.screenCaptureMethod
   });
-  return { ...s, outputVolume: clampVolume(s.outputVolume), screenShareMode: o.mode, screenShareCodec: o.codec, screenCaptureMethod: o.capture };
+  return { ...s, outputVolume: clampVolume(s.outputVolume), screenShareMode: o.mode, screenShareCodec: o.codec,
+    screenCaptureMethod: o.capture, autoWatchScreens: s.autoWatchScreens === true };
 }
 
 const RESOLUTION_PROFILES: Record<CameraResolution, { width: number; height: number }> = {

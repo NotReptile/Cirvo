@@ -27,7 +27,7 @@ describe("message layout across DOM windows", () => {
     ];
     const rows = layoutMessages(messages, {
       groupMessages: true,
-      lastReadAt: "2026-10-01T12:00:30Z",
+      firstUnreadId: "b",
     });
     expect(rows.every((row) => !row.grouped)).toBe(true);
     expect(rows.filter((row) => row.unread).map((row) => row.id)).toEqual([
@@ -39,5 +39,12 @@ describe("message layout across DOM windows", () => {
     expect(messageWindow(3000, null)).toEqual({ start: 2800, end: 3000 });
     expect(messageWindow(3000, 50)).toEqual({ start: 50, end: 250 });
     expect(messageWindow(50, -10)).toEqual({ start: 0, end: 50 });
+  });
+  it("keeps a unique marker on the first missed ID across virtual windows and equal timestamps", () => {
+    const messages = ["a", "b", "c"].map(id => m(id, "2026-10-01T12:00:00Z"));
+    const options = { groupMessages: true, firstUnreadId: "b" };
+    expect(layoutMessages(messages, { ...options, start: 1 })[0]).toMatchObject({ unread: true, grouped: false });
+    expect(layoutMessages(messages, { ...options, start: 2 })[0]).toMatchObject({ unread: false, grouped: true });
+    expect(layoutMessages(messages, { groupMessages: true }).some(row => row.unread)).toBe(false);
   });
 });

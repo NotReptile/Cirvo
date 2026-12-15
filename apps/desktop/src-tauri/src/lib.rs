@@ -24,6 +24,9 @@ mod monitor_stream;
 mod system_activity;
 
 #[cfg(target_os = "windows")]
+mod voice_keys;
+
+#[cfg(target_os = "windows")]
 mod taskbar_icon;
 
 // Нативные плашки WebView2 (разрешение микрофона/камеры, «сохранить пароль»)
@@ -57,6 +60,7 @@ pub fn run() {
 
     #[cfg(target_os = "windows")]
     let builder = builder
+        .manage(voice_keys::VoiceKeys::default())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
             screen_capture::screen_list_sources,
@@ -70,6 +74,7 @@ pub fn run() {
             screen_audio::screen_audio_start,
             screen_audio::screen_audio_stop,
             system_activity::system_idle_ms,
+            voice_keys::configure_voice_keys,
             token_store::load_auth_tokens,
             token_store::save_auth_tokens,
             server_updater::check_server_update,
@@ -105,6 +110,8 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                use tauri::Manager;
+                window.state::<voice_keys::VoiceKeys>().stop();
                 screen_pip::close_all(window);
             }
             if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
@@ -118,6 +125,8 @@ pub fn run() {
                 return;
             }
             if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                use tauri::Manager;
+                webview.state::<voice_keys::VoiceKeys>().stop();
                 screen_audio::webview_loading();
             }
             webview_tweaks::install(webview);

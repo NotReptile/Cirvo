@@ -1,0 +1,590 @@
+/* Geometry and controls for the channel and workspace editors.
+   The common management surface owns the opaque backing and wallpaper. */
+:root .modal.community-settings.management-dialog {
+  --content-pad: var(--management-inset);
+  --manager-card: var(--manage-card);
+  --manager-subtle: color-mix(in srgb, var(--text) 45%, var(--text-channel));
+  --surface-input: var(--manage-field);
+  --ui-rule: var(--manage-stroke);
+  --ui-outline: color-mix(in srgb, var(--text-channel) 23%, transparent);
+  --ui-selected: var(--manage-selected);
+}
+.modal.management-dialog.community-settings .ws-settings-shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  min-width: 0;
+}
+.management-dialog .management-date,
+.management-dialog .management-context {
+  display: inline-flex;
+  min-width: 0;
+  align-items: center;
+  color: var(--text-channel);
+  gap: 7px;
+  font-size: 13px;
+  line-height: 1.4;
+  font-weight: 500;
+}
+.management-dialog .management-date svg,
+.management-dialog .management-context svg { flex: none; color: inherit; }
+.management-dialog .management-date { color: var(--text); }
+.management-dialog .management-context bdi {
+  color: var(--text);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  font-weight: 600;
+}
+.management-dialog .management-context [role=img] { display: flex; }
+.management-dialog .management-count,
+.management-dialog .roles-list-item .role-count {
+  display: inline-flex;
+  justify-content: center;
+  min-width: 21px;
+  padding: 3px 6px;
+  border-radius: var(--control-radius);
+  color: var(--text);
+  background: color-mix(in srgb,var(--manage-field) 64%,var(--ui-hover));
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  font-size: 12px;
+  font-weight: 550;
+}
+.management-dialog :where(button, input, textarea, .roles-list-item):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 2px;
+}
+
+/* Forms */
+.management-dialog .ws-settings-body { padding-block: var(--management-y); padding-inline-end: calc(var(--content-pad) - 5px); }
+.management-dialog .community-fields { gap: 14px; }
+.management-dialog .ws-settings-body .settings-section {
+  padding: clamp(13px, 2.4cqw, 18px);
+  background: var(--manager-card);
+  border-color: var(--ui-rule);
+  box-shadow: var(--ui-highlight);
+}
+.management-dialog .ws-settings-body .settings-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 14px;
+  font-size: 16px;
+  line-height: 1.3;
+  font-weight: 650;
+}
+.management-dialog .settings-section h3 svg { color: var(--accent-ink); flex: none; }
+.management-dialog .management-section-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 18px;
+  margin-bottom: 16px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--manage-stroke);
+}
+.management-dialog .management-section-heading h3 { flex: none; }
+.management-dialog .ws-settings-body .management-section-heading h3 { margin-bottom: 0; }
+.management-dialog .management-section-heading .management-context { max-width: min(355px, 60%); }
+.management-dialog .cc-field-label { color: var(--text); }
+.management-dialog .cc-field :is(input[type=text],input[type=number],.listbox-trigger) { min-height: 37px; }
+.management-dialog .ws-settings-body :is(input[type=text],input[type=search],input[type=number],input.role-name-input,textarea,.listbox-trigger,.cirvo-input-trigger) {
+  background: var(--manage-field);
+  border: 1px solid var(--ui-outline);
+  border-radius: var(--control-radius);
+  color: var(--text);
+}
+.management-dialog .ws-settings-body :is(input[type=text],input[type=search],input[type=number],input.role-name-input,textarea,.listbox-trigger,.cirvo-input-trigger):hover:not(:disabled,[readonly]) {
+  border-color: color-mix(in srgb, var(--text-channel) 43%, transparent);
+}
+.management-dialog .ws-settings-body :is(input[type=text],input[type=search],input[type=number],input.role-name-input,textarea,.listbox-trigger,.cirvo-input-trigger):focus-visible {
+  border-color: var(--ui-focus);
+  outline: 2px solid color-mix(in srgb, var(--ui-focus) 24%, transparent);
+  outline-offset: 0;
+}
+.management-dialog .ws-settings-body .cirvo-input-trigger {
+  min-height: 37px;
+  padding: 6px 10px;
+  font-size: 13px;
+  font-weight: 520;
+}
+.management-dialog .ws-settings-body :is(.settings-hint,.cc-field-hint,.cs-count) { color: var(--manager-subtle); }
+.management-dialog .ws-settings-avatar {
+  box-shadow: 0 0 0 4px var(--ui-hover), 0 6px 15px rgb(0 0 0 / 12%);
+  border-radius: 30%;
+  overflow: hidden;
+}
+.management-dialog .ws-settings-avatar .avatar-img { border-radius: inherit; }
+.management-dialog .ws-settings-body #cs-color-reset {
+  background: color-mix(in srgb, var(--manage-field) 60%, var(--ui-hover));
+  border: 1px solid var(--manage-stroke);
+  border-radius: var(--control-radius);
+  color: var(--text);
+}
+.management-dialog .ws-settings-body #cs-color-reset:hover:enabled {
+  background: var(--manage-selected);
+  border-color: color-mix(in srgb, var(--accent-ink) 35%, transparent);
+}
+.management-dialog .management-locked-field { display: grid; align-items: center; min-width: 0; }
+.management-dialog .management-locked-field > * { grid-area: 1 / 1; }
+.management-dialog .ws-settings-body .management-locked-field input[readonly] {
+  color: var(--manager-subtle);
+  background: var(--ui-hover);
+  border-color: var(--manage-stroke);
+  padding-inline-end: 34px;
+  opacity: 1;
+}
+.management-dialog .management-locked-field svg { pointer-events: none; justify-self: end; margin-inline-end: 12px; color: var(--text-mute); }
+.management-dialog .management-name-style {
+  display: grid;
+  grid-template-columns: minmax(130px, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+}
+.management-dialog .ws-settings-body .management-name-style h3 { margin: 0; }
+.management-dialog .management-name-style .cs-color-row { min-width: 0; margin: 0; gap: 9px; }
+.management-dialog .management-name-style .cs-name-preview {
+  display: flex;
+  gap: 7px;
+  max-width: 230px;
+  min-width: 0;
+  margin-inline-start: auto;
+  padding: 8px 11px;
+  background: var(--surface-input);
+  border-radius: var(--control-radius);
+}
+.management-dialog .cs-name-preview svg { flex: none; }
+.management-dialog .management-limits .settings-check { min-height: 37px; margin: 0; }
+.management-dialog .management-limits > .management-sounds { margin-bottom: 12px; }
+.management-dialog .management-sounds .cc-field-label { align-items: center; justify-content: flex-start; }
+.management-dialog .management-sounds .cc-field-label svg { color: var(--accent-ink); }
+/* The overview is one continuous form. The only framed block is the
+   channel preview, so labels still line up when the sound row is present. */
+.management-dialog .ws-settings-body:is([data-channel-page=overview],[data-channel-page=permissions]) .community-fields {
+  gap: clamp(14px, 2.5vh, 23px);
+}
+.management-dialog :is(.management-overview,.management-name-style,.channel-visibility,.channel-roles,.channel-members) h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  color: var(--text-strong);
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -.015em;
+  line-height: 1.3;
+}
+.management-dialog :is(.management-overview,.management-name-style,.channel-visibility,.channel-roles,.channel-members) h3 svg { color: var(--accent-ink); }
+.management-dialog .management-overview .management-context { margin-bottom: 15px; }
+.management-dialog .management-overview #cs-topic {
+  min-height: 59px;
+  resize: vertical;
+  line-height: 1.45;
+}
+.management-dialog .ws-settings-body .community-columns { gap: 14px 22px; }
+.management-dialog .ws-settings-body :is(.management-name-style,.management-limits,.channel-roles,.channel-members) {
+  padding-top: clamp(15px, 2.45vh, 21px);
+  border-top: 1px solid var(--manage-stroke);
+}
+.management-dialog .channel-palette { display: flex; gap: 9px; margin-inline-end: 4px; }
+.management-dialog button.channel-swatch {
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: 0;
+  width: 27px;
+  height: 27px;
+  min-height: 0;
+  border-radius: 50%;
+  border: none;
+  background: var(--swatch);
+  color: #141628;
+  box-shadow: inset 0 0 0 1px rgb(18 24 48 / 12%);
+}
+.management-dialog button.channel-swatch:is([aria-pressed=true],:focus-visible) {
+  outline: 1.5px solid var(--text-strong);
+  outline-offset: 2px;
+}
+.management-dialog button.channel-swatch:hover { background: color-mix(in srgb, var(--swatch) 83%, white); }
+.management-dialog .channel-swatch[aria-pressed=false] svg { visibility: hidden; }
+.management-dialog #cs-color-reset {
+  width: 36px;
+  height: 36px;
+  justify-content: center;
+  padding: 0;
+}
+.management-dialog .management-limits .cs-age-limit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  align-self: stretch;
+  gap: 14px;
+  font-weight: 580;
+  padding: 0;
+}
+.management-dialog .cs-age-limit input { flex: none; }
+.management-dialog .cs-age-limit small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.45;
+  margin-top: 4px;
+  font-weight: 450;
+  color: var(--text-channel);
+}
+@container (max-width: 737px) {
+  .management-dialog .management-name-style { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+}
+@container (max-width: 558px) {
+  .management-dialog .channel-palette { flex-basis: 100%; }
+  .management-dialog .management-name-style .cs-name-preview { flex: 1 1 90px; }
+}
+@media (max-height: 690px) {
+  .management-dialog .ws-settings-body[data-channel-page=overview] { gap: 13px; }
+  .management-dialog .management-overview .management-context { margin-bottom: 9px; }
+}
+.management-dialog .community-columns + .cc-field { margin-top: 11px; }
+.management-dialog .settings-change-bar { box-shadow: var(--ui-highlight); }
+.management-dialog .modal-error { color: var(--danger-text); }
+.management-dialog .ws-settings-body:is([data-workspace-page=overview],[data-channel-page=overview]) {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+.management-dialog .ws-settings-body:is([data-workspace-page=overview],[data-channel-page=overview]) > * { flex: none; }
+.management-overview-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  align-items: center;
+  margin-top: auto;
+  padding-top: 15px;
+  border-top: 1px solid var(--manage-stroke);
+}
+.management-overview-footer .management-date { color: var(--text-channel); font-size: 12px; }
+.management-dialog button.management-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: auto;
+  gap: 8px;
+  padding: 8px 13px;
+  min-height: 36px;
+  font-size: 13px;
+  font-weight: 580;
+  color: var(--danger-text);
+  background: color-mix(in srgb, var(--danger) 7%, var(--manage-field));
+  border: 1px solid color-mix(in srgb, var(--danger) 29%, transparent);
+  border-radius: var(--control-radius);
+}
+.management-dialog button.management-remove:hover:enabled {
+  background: color-mix(in srgb, var(--danger) 15%, var(--manage-field));
+  border-color: color-mix(in srgb, var(--danger) 55%, transparent);
+}
+.management-dialog .ws-settings-body:is([data-workspace-page=delete],[data-channel-page=delete]) {
+  display: grid;
+  align-items: safe center;
+  grid-template-columns: minmax(0, 1fr);
+}
+.management-dialog .ws-settings-body .management-confirm {
+  display: grid;
+  width: min(460px, 100%);
+  min-width: 0;
+  gap: 14px;
+  justify-self: center;
+  margin: 0;
+  padding: clamp(18px, 4cqw, 30px);
+  border: 1px solid var(--manage-stroke);
+  border-radius: calc(var(--ui-radius) + 2px);
+  background: var(--manage-card);
+  box-shadow: var(--ui-highlight), 0 12px 32px rgb(0 0 0 / 8%);
+  overflow-wrap: anywhere;
+}
+.management-confirm .management-confirm-symbol {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  color: var(--danger-text);
+  border: 1px solid color-mix(in srgb, var(--danger) 21%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  border-radius: var(--ui-radius);
+}
+.management-dialog .management-confirm h3 { margin: 0; color: var(--text-strong); font-size: 19px; line-height: 1.25; }
+.management-dialog .management-confirm p { color: var(--text-channel); margin: -5px 0 0; font-size: 14px; line-height: 1.55; }
+.management-dialog .management-confirm .cc-field { min-width: 0; gap: 8px; }
+.management-dialog .management-confirm .cc-field-label {
+  display: block;
+  color: var(--text);
+  font-weight: 570;
+  line-height: 1.45;
+  text-transform: none;
+  overflow-wrap: anywhere;
+}
+.management-dialog .management-confirm-actions {
+  display: flex;
+  gap: 9px;
+  justify-content: end;
+  flex-wrap: wrap;
+  padding-top: 6px;
+}
+.management-dialog .management-confirm-actions button { min-height: 37px; padding: 8px 13px; font-size: 13px; }
+.management-dialog .management-confirm-actions button.danger:disabled {
+  color: var(--danger-text);
+  background: color-mix(in srgb, var(--danger) 12%, var(--manage-field));
+  opacity: .68;
+}
+@container (max-width: 390px) {
+  .management-dialog .management-confirm-actions { display: grid; grid-template-columns: minmax(0,1fr); }
+  .management-dialog .management-confirm-actions button { justify-content: center; }
+  .management-overview-footer .management-date { flex-basis: 100%; }
+}
+.management-dialog :is(.search-empty,.roles-empty,.invites-empty) { color: var(--text-channel); padding: 24px 12px; }
+
+/* Access and members */
+.management-dialog .management-member-tools {
+  display: flex;
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+.management-dialog .ws-settings-body .management-member-tools :is(h3,.community-search) { margin: 0; }
+.management-dialog .management-member-tools .community-search { flex: 1 1 206px; max-width: 290px; min-width: 0; }
+.management-dialog .channel-members .management-member-tools .community-search { margin-inline-start: auto; }
+.management-dialog .management-member-tools .settings-hint { width: auto; margin: 0 0 0 auto; }
+.management-dialog .community-members .members-table { margin: 0; }
+.management-dialog .members-table :is(td,th) { border-color: var(--ui-rule); padding: 8px 6px; }
+.management-dialog .members-table th {
+  text-transform: none;
+  font-size: 13px;
+  letter-spacing: 0;
+  font-weight: 580;
+  color: var(--text-channel);
+}
+.management-dialog .members-table th:nth-child(2) { width: 31%; }
+.management-dialog .members-table th:last-child { width: 116px; }
+.management-dialog .members-table .management-member-avatar { float: left; margin: 1px 10px 0 0; }
+.management-dialog .members-table :is(.member-name,.member-sub),
+.management-dialog .audience-choice > span,
+.management-dialog .role-member-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.management-dialog .members-table :is(.member-name,.member-sub) { line-height: 1.4; }
+.management-dialog .members-table .member-sub { color: var(--text-channel); font-size: 12px; }
+.management-dialog .members-table td:last-child { text-align: end; padding-inline: 0; }
+.management-dialog .members-table td .listbox-wrapper { width: 100%; }
+.management-dialog .members-table td .listbox-trigger { min-height: 33px; }
+.management-dialog .members-table tbody tr:is(:hover,:focus-within) { background: var(--ui-hover); }
+.management-dialog .members-table tbody tr:last-child td { border-bottom: none; }
+.management-dialog .community-members .members-table td:last-child button {
+  border: 0;
+  color: var(--text-channel);
+  background: transparent;
+}
+.management-dialog .community-members .members-table td:last-child .member-kick:is(:hover,:focus-visible) { color: var(--danger-text); }
+.management-dialog .members-table td:last-child button:hover { background: var(--ui-hover); }
+.management-dialog .audience-options label.settings-check { margin: 0; gap: 9px; }
+.management-dialog .channel-visibility {
+  display: grid;
+  grid-template-columns: 1fr minmax(345px, 49%);
+  align-items: center;
+  gap: 14px 25px;
+}
+.management-dialog .channel-visibility .settings-hint,
+.management-dialog .channel-members > .settings-hint:not([hidden]) {
+  display: block;
+  margin-top: 7px;
+  color: var(--text-channel);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.management-dialog .audience-options[aria-labelledby=cs-audience-mode] {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  border: 1px solid var(--manage-stroke);
+  border-radius: var(--ui-radius);
+  background: var(--manage-field);
+  gap: 4px;
+  padding: 4px;
+}
+.management-dialog .audience-options[aria-labelledby=cs-audience-mode] label.settings-check {
+  position: relative;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  border: 1px solid transparent;
+  color: var(--text-channel);
+  font-weight: 600;
+  padding: 9px;
+}
+.management-dialog .audience-options[aria-labelledby=cs-audience-mode] label:has(:checked) {
+  border-color: color-mix(in srgb,var(--accent-ink) 24%,transparent);
+  color: var(--text-strong);
+  background: var(--manage-selected);
+}
+.management-dialog .audience-options[aria-labelledby=cs-audience-mode] label:has(:focus-visible) {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: -2px;
+}
+.management-dialog .audience-options[aria-labelledby=cs-audience-mode] input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  margin: 0;
+  cursor: inherit;
+}
+.management-dialog .channel-roles .audience-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  margin-top: 12px;
+}
+.management-dialog .channel-roles .audience-options label {
+  max-width: 100%;
+  background: var(--manage-field);
+  border: 1px solid var(--manage-stroke);
+}
+.management-dialog .channel-roles .audience-options label.audience-choice:has(:checked) {
+  background: var(--manage-selected);
+  border-color: color-mix(in srgb, var(--accent-ink) 32%, transparent);
+}
+.channel-roles .audience-choice i { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.management-dialog .channel-members .audience-options {
+  display: grid;
+  grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: 1px 24px;
+}
+.management-dialog .channel-members .audience-options label.audience-choice {
+  border-radius: var(--control-radius);
+  box-shadow: inset 0 -1px 0 var(--manage-stroke);
+  padding: 9px 7px;
+  gap: 10px;
+}
+.management-dialog .audience-choice input { flex: none; }
+.management-dialog .channel-members .audience-options label.audience-choice input[type=checkbox] { margin-inline-start: auto; }
+.management-dialog .audience-person { display: flex; align-items: baseline; gap: 7px; color: var(--text); font-weight: 570; min-width: 0; }
+.management-dialog .audience-person small { font-size: 12px; color: var(--text-channel); font-weight: 440; }
+.management-dialog .audience-person > *, .management-dialog .channel-roles .audience-choice span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+@container (max-width: 660px) {
+  .management-dialog .channel-visibility,
+  .management-dialog .channel-members .audience-options { grid-template-columns: minmax(0,1fr); }
+}
+@container (max-width: 410px) {
+  .management-dialog .channel-visibility .audience-options label.settings-check { padding: 9px 4px; gap: 5px; font-size: 12px; }
+  .management-dialog .channel-members .management-member-tools .community-search { flex-basis: 100%; }
+}
+@container (max-width: 315px) {
+  .management-dialog .channel-visibility .audience-options svg { display: none; }
+}
+.management-dialog .audience-options[aria-labelledby=cs-audience-mode] label:has(:checked) svg { color: var(--accent-ink); }
+.management-dialog .audience-options[aria-labelledby=cs-audience-mode] label:has(:disabled) { opacity: .62; cursor: not-allowed; }
+.management-dialog .audience-options label.audience-choice:not([hidden]) {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 7px 9px;
+  min-height: 35px;
+}
+.management-dialog .audience-options label.audience-choice:has(:checked) {
+  background: transparent;
+  color: var(--text-strong);
+}
+.management-dialog .audience-options label.audience-choice:has(:enabled):hover { background: var(--ui-hover); }
+.management-dialog .audience-options label.audience-choice input[type=checkbox] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  border: 1px solid color-mix(in srgb, var(--text-channel) 36%, transparent);
+  border-radius: 5px;
+  background: var(--manage-field);
+}
+.management-dialog .audience-options label.audience-choice input[type=checkbox]:checked {
+  border-color: color-mix(in srgb, var(--accent-ink) 57%, transparent);
+  background: color-mix(in srgb, var(--accent) 21%, var(--manage-field));
+}
+.management-dialog .audience-options label.audience-choice input[type=checkbox]::before { content: none; }
+.management-dialog .audience-options label.audience-choice input[type=checkbox]:checked::before {
+  content: "";
+  width: 5px;
+  height: 9px;
+  inset: 2px auto auto 5px;
+  background: none;
+  border: solid var(--accent-ink);
+  border-width: 0 2px 2px 0;
+  border-radius: 0;
+  transform: rotate(45deg);
+  box-shadow: none;
+}
+
+
+/* Invitations */
+.management-dialog .management-invites > .settings-hint { display: flex; align-items: center; gap: 7px; margin-bottom: 12px; }
+.management-dialog .management-invites > .settings-hint svg { flex: none; }
+.management-dialog .invite-panel .new-invite { margin: 0; gap: 12px; }
+.management-dialog .new-invite > button { min-height: 37px; padding-inline: 14px; }
+.management-dialog .invite-panel .invite-list {
+  gap: 0;
+  padding-top: 6px;
+  border-top: 1px solid var(--ui-rule);
+}
+.management-dialog .invite-panel .invite-list li {
+  border: 0;
+  border-radius: var(--control-radius);
+  padding: 9px 5px;
+  background: transparent;
+  gap: 6px;
+}
+.management-dialog .invite-panel .invite-list li:is(:hover,:focus-within) { background: var(--ui-hover); }
+.management-dialog .invite-panel .invite-code {
+  width: fit-content;
+  max-width: 100%;
+  padding: 5px 9px;
+  background: var(--surface-input);
+  color: var(--text-strong);
+  font-size: 13px;
+  border-radius: var(--control-radius);
+}
+.management-dialog .invite-panel .invite-meta { margin-inline-end: 8px; color: var(--manager-subtle); font-size: 12px; }
+.management-dialog .invite-panel li.invite-expired { opacity: 1; }
+.management-dialog .invite-panel .invite-expired .invite-meta { color: var(--danger-text); }
+.management-dialog .invite-panel .invite-expired .invite-code { text-decoration: line-through; color: var(--text-mute); }
+.management-dialog .invite-panel .invite-list button:hover { background: var(--ui-hover); }
+
+@media (max-height: 680px) {
+  .management-dialog .management-section-heading { padding-bottom: 0; border: 0; margin-bottom: 12px; }
+  .management-dialog .ws-settings-body .settings-section { padding-block: 13px; }
+}
+@container (max-width: 530px) {
+  .management-dialog .management-section-heading { gap: 6px 12px; flex-wrap: wrap; }
+  .management-dialog .management-section-heading .management-context { max-width: 100%; }
+  .management-dialog .management-context { font-size: 12px; }
+  .management-dialog .management-name-style { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .management-dialog .ws-settings-avatar { max-inline-size: 64px; max-block-size: 64px; }
+  .management-dialog .management-name-style .cs-name-preview { margin-inline-start: 0; flex: 1 1 70px; }
+  .management-dialog .management-member-tools .community-search { max-width: 100%; flex-basis: 165px; }
+  .management-dialog .management-member-tools .settings-hint { margin-left: 0; }
+}
+@container (max-width: 360px) {
+  .management-dialog .management-name-style .cs-name-preview { flex-basis: 100%; max-width: none; }
+}
+@container (max-width: 315px) {
+  .management-dialog .invite-panel .new-invite { grid-template-columns: minmax(0, 1fr); }
+}
+@container (max-width: 515px) {
+  .management-dialog .invite-panel .invite-list li { grid-template-rows: auto auto; gap: 4px; }
+  .management-dialog .invite-list .invite-meta { grid-row: 2; grid-column: 1; margin: 0; }
+  .management-dialog .invite-list button { grid-row: 1 / span 2; }
+}

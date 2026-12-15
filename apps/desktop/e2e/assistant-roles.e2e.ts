@@ -39,6 +39,7 @@ test("the assistant role has one managed member and preserves appearance editing
     qa.render();
   });
   await expect(page.locator('[data-select-role="qa-assistant-role"] .role-count')).toHaveText("1");
+  await page.locator("#role-members").click();
   await expect(page.locator(".roles-members-grid .role-member-row")).toHaveCount(1);
   await expect(page.locator(".roles-members-grid")).toContainText("Ассистент Cirvo");
   await expect(page.locator(".roles-members-grid input")).toBeDisabled();
@@ -48,6 +49,7 @@ test("the assistant role has one managed member and preserves appearance editing
     patch = route.request().postDataJSON();
     await route.fulfill({ json: { ...assistantRole, ...(patch as object) } });
   });
+  await page.locator("#role-appearance").click();
   await page.locator("#role-name").fill("Ассистент сообщества");
   await page.locator("#role-position").fill("26");
   await page.locator("#role-hoisted").uncheck();
@@ -57,6 +59,7 @@ test("the assistant role has one managed member and preserves appearance editing
   expect(patch).toEqual({ name: "Ассистент сообщества", color: "#5865f2", position: 26, hoisted: false });
 
   await page.locator('[data-select-role="qa-human-role"]').click();
+  await page.locator('[data-role-group="messages"]').click();
   await expect(page.locator('[data-role-action="message.write"]')).toBeChecked();
   await expect(page.locator('[data-role-member="qa-user-1"]')).toBeEnabled();
   await expect(page.locator('[data-role-member="assistant"]')).toHaveCount(0);

@@ -7,7 +7,7 @@ import { uiContext } from "../state";
 import { hideTooltip } from "../tooltips";
 import type { FriendsTab } from "../types";
 import { describePeer } from "./callView";
-import { setTransientStatus } from "./helpers";
+import { announceAction } from "./helpers";
 import {
   friendAction,
   loadFriends,
@@ -19,6 +19,11 @@ import {
 import { openUserProfile } from "./profile";
 
 const pendingNotes = new Set<string>();
+
+// Both endpoints expect an exact login. The leading @ is optional in the UI.
+function loginFrom(input: HTMLInputElement): string {
+  return input.value.trim().replace(/^@/, "").trim().toLowerCase();
+}
 
 export function attachFriendsRegion(): void {
   delegate<HTMLButtonElement, "click">(uiContext.rootEl, "[data-personal-event]", "click", (_event, button) => {
@@ -103,7 +108,7 @@ export function attachFriendsRegion(): void {
       "submit",
       (ev) => {
         ev.preventDefault();
-        const raw = dmFindInput.value.trim().toLowerCase().replace(/^@/, "");
+        const raw = loginFrom(dmFindInput);
         if (!raw) {
           uiContext.state.dmFindError = t("chat.ui.enterUsername");
           render();
@@ -115,26 +120,43 @@ export function attachFriendsRegion(): void {
     );
   }
 
-  // Wave 3: друзья — форма добавления, табы, действия per-row.
-  uiContext.rootEl.querySelector<HTMLFormElement>("#friend-add-form")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLFormElement>("#friend-add-form"),
-        "submit",
-        (ev) => {
-          ev.preventDefault();
-          const input =
-            uiContext.rootEl.querySelector<HTMLInputElement>(
-              "#friend-add-input",
-            );
-          const username =
-            input?.value.trim().toLowerCase().replace(/^@/, "") ?? "";
-          if (!username) return;
-          if (input) input.value = "";
-          void sendFriendRequest(username);
-        },
-        "bind-458861",
-      )
-    : undefined;
+  const toggle = uiContext.rootEl.querySelector<HTMLButtonElement>("#friend-add-toggle");
+  const addForm = uiContext.rootEl.querySelector<HTMLFormElement>("#friend-add-form");
+  const input = uiContext.rootEl.querySelector<HTMLInputElement>("#friend-add-input");
+  if (toggle && addForm && input) {
+    const state = uiContext.state;
+    const setOpen = (open: boolean) => {
+      state.friendAddOpen = open;
+      state.friendAddError = state.friendAddOk = null;
+      render();
+      (open ? input : toggle).focus({preventScroll: true});
+    };
+    bindEvent(toggle, "click", () => setOpen(!state.friendAddOpen), "friend-add-toggle");
+    bindEvent(addForm, "keydown", (event) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(false);
+    }, "friend-add-close");
+    bindEvent(input, "input", () => {
+      if (!state.friendAddError && !state.friendAddOk) return;
+      state.friendAddError = state.friendAddOk = null;
+      render();
+    }, "friend-add-edit");
+    bindEvent(addForm, "submit", async (event) => {
+      event.preventDefault();
+      if (!state.friendAddOpen || state.friendAddPending) return;
+      const username = loginFrom(input);
+      if (!username) {
+        state.friendAddError = t("chat.ui.enterUsername");
+        state.friendAddOk = null;
+        render();
+        input.focus();
+        return;
+      }
+      if (await sendFriendRequest(username)) input.value = "";
+    }, "friend-add-send");
+  }
   delegate<HTMLButtonElement, "click">(
     uiContext.rootEl,
     "[data-friends-tab]",
@@ -239,7 +261,7 @@ export function attachFriendsRegion(): void {
           await uiContext.httpClient.post("/api/v1/friends/requests", {
             userId: btn.dataset.friendAdd,
           });
-          setTransientStatus(t("chat.ui.requestSent"));
+          announceAction(t("chat.ui.requestSent"));
           await loadFriends();
         } catch (err) {
           uiContext.state.status = describeError(err);

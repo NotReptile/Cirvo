@@ -1,0 +1,4 @@
+.call-bar .call-bar-info.speaking .call-bar-avatar-pic {
+  outline: 2px solid var(--voice-active);
+  outline-offset: 2px;
+}

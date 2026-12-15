@@ -2,7 +2,7 @@ import type { HttpClient } from "../network/httpClient";
 
 export const MEDIA_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_ENTRIES = 256;
-const thumbnailEdge = { avatar: 192, emoji: 128, preview: 768, banner: 960 } as const;
+const thumbnailEdge = { avatar: 192, emoji: 128, preview: 768, banner: 960, voiceCard: 1280 } as const;
 export type MediaVariant = keyof typeof thumbnailEdge | "original";
 
 export interface CachedMedia {
@@ -228,6 +228,15 @@ function mediaBlobs(media: CachedMedia): Blob[] {
 }
 
 async function prepareMedia(blob: Blob, variant: MediaVariant): Promise<CachedMedia> {
+  // A participant card can stay visible for hours. Always prepare a still
+  // for smart playback. Never fall back to a looping original on failure.
+  if (variant === "voiceCard") {
+    const animated = await isAnimated(blob);
+    const flatten = animated || !["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(blob.type);
+    const resized = await resizeImage(blob, thumbnailEdge.voiceCard, flatten);
+    if (flatten && !resized) throw new Error("Could not render a static banner");
+    return animated ? { image: blob, still: resized } : { image: resized ?? blob };
+  }
   try {
     const animated = await isAnimated(blob);
     if (animated) {

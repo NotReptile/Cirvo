@@ -161,7 +161,8 @@ func (p *Player) requests(ctx context.Context) (map[uuid.UUID]request, error) {
 	}
 	rows, err := p.db.Query(ctx, `select p.channel_id, p.bot_membership_id, p.request_id,
 		p.track_id, p.title, p.source, p.location,
-		s.music_catalog_url, coalesce(p.checkpoint_ms, p.position_ms)
+		s.music_catalog_url, coalesce(p.checkpoint_ms, p.position_ms), s.music_auto_save,
+		case when s.music_auto_save and s.music_show_uploader then coalesce(p.contributor_id::text, '') else '' end
 		from voice_music_playback p join channels c on c.id = p.channel_id
 		join server_settings s on s.id and s.music_enabled
 		where c.archived_at is null and c.kind = 'voice' and not p.paused and p.idle_until is null`)
@@ -172,9 +173,14 @@ func (p *Player) requests(ctx context.Context) (map[uuid.UUID]request, error) {
 	out := make(map[uuid.UUID]request)
 	for rows.Next() {
 		var req request
+		var policy musicbot.CachePolicy
 		if err := rows.Scan(&req.channelID, &req.membershipID, &req.id,
-			&req.track.ID, &req.track.Title, &req.track.Source, &req.track.Location, &req.catalog, &req.position); err != nil {
+			&req.track.ID, &req.track.Title, &req.track.Source, &req.track.Location, &req.catalog, &req.position,
+			&policy.Save, &policy.Contributor); err != nil {
 			return nil, err
+		}
+		if req.track.Source == musicbot.Remote && musicbot.IsSearchCatalog(req.catalog) {
+			req.track.CachePolicy = &policy
 		}
 		out[req.channelID] = req
 	}

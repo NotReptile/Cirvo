@@ -1,5 +1,3 @@
-import { t } from "../i18n";
-import { confirmDialog } from "../dialogs";
 import { bindEvent } from "../dom";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
@@ -37,24 +35,6 @@ export function attachPreferencesRegion(): void {
       )
     : undefined;
 
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#profile-logout-btn")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#profile-logout-btn",
-        ),
-        "click",
-        async () => {
-          const ok = await confirmDialog({
-            title: t("privacy.logOutConfirm"),
-            confirmLabel: t("privacy.logOut"),
-            danger: true,
-          });
-          if (!ok) return;
-          void uiContext.httpClient.logout();
-        },
-        "bind-429614",
-      )
-    : undefined;
 
   uiContext.rootEl.querySelector<HTMLButtonElement>("#open-profile")
     ? bindEvent(

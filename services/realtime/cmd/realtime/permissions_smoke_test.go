@@ -73,6 +73,76 @@ func TestChannelPermissionsFilterLiveReplayAndTyping(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := eventjournal.New(db)
+	t.Run("thread deletion follows surviving parent on live and replay", func(t *testing.T) {
+		thread := uuid.New()
+		exec(`insert into channels(id,workspace_id,kind,name,parent_channel_id)
+			values ($1,$2,'thread','old thread',$3)`, thread, ws, channel)
+		oldReply, err := realtimebus.Enqueue(ctx, db, realtimebus.Event{
+			Event: "message.created", WorkspaceID: ws.String(), ChannelID: thread.String(), Payload: event.Payload,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		exec(`delete from channels where id=$1`, thread)
+		deleted, err := realtimebus.Enqueue(ctx, db, realtimebus.Event{
+			Event: "channel.deleted", WorkspaceID: ws.String(), ChannelID: channel.String(),
+			Payload: json.RawMessage(`{"channelId":"` + thread.String() + `","parentChannelId":"` + channel.String() + `"}`),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(want int) {
+			t.Helper()
+			if !broadcastEnvelope(ctx, db, h, oldReply) || !broadcastEnvelope(ctx, db, h, deleted) ||
+				len(ownerConn.Send) != 1 || len(memberConn.Send) != want {
+				t.Fatal("live thread event leaked or deletion was not delivered")
+			}
+			<-ownerConn.Send
+			if want > 0 {
+				<-memberConn.Send
+			}
+			items, err := journal.Replay(ctx, member, []uuid.UUID{ws}, oldReply.Seq-1, deleted.Seq)
+			if err != nil || len(items) != want || (want == 1 && items[0].Event != "channel.deleted") {
+				t.Fatalf("thread replay got %d events, want %d deletions: %v", len(items), want, err)
+			}
+		}
+		check(0)
+		exec(`insert into channel_members(channel_id,user_id) values($1,$2)`, channel, member)
+		check(1)
+		exec(`delete from channel_members where channel_id=$1 and user_id=$2`, channel, member)
+		check(0)
+	})
+	t.Run("voice roster audio follows current visibility on live delivery and replay", func(t *testing.T) {
+		room := uuid.New()
+		exec(`insert into channels(id,workspace_id,kind,name,is_private) values ($1,$2,'voice','restricted audio',true)`, room, ws)
+		audio := realtimebus.Envelope{Event: "voice.audio_updated", WorkspaceID: ws.String(), ChannelID: room.String(),
+			Payload: json.RawMessage(`{"membershipId":"` + uuid.NewString() + `","selfMuted":false,"selfDeafened":true,"audioRevision":1}`)}
+		var audioSeq int64
+		err := db.QueryRow(ctx, `insert into realtime_events(event_id,event_type,workspace_id,channel_id,payload)
+			values($1,$2,$3,$4,$5) returning seq`, uuid.New(), audio.Event, ws, room, audio.Payload).Scan(&audioSeq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check := func(want int) {
+			t.Helper()
+			if !broadcastEnvelope(ctx, db, h, audio) || len(memberConn.Send) != want || len(ownerConn.Send) != 1 {
+				t.Fatal("voice status delivery ignored current channel access")
+			}
+			<-ownerConn.Send
+			if want > 0 {
+				<-memberConn.Send
+			}
+			items, err := journal.Replay(ctx, member, []uuid.UUID{ws}, audioSeq-1, audioSeq)
+			if err != nil || len(items) != want {
+				t.Fatalf("audio replay got %d want %d: %v", len(items), want, err)
+			}
+		}
+		check(0)
+		exec(`insert into channel_members(channel_id,user_id) values($1,$2)`, room, member)
+		check(1)
+		exec(`delete from channel_members where channel_id=$1 and user_id=$2`, room, member)
+		check(0)
+	})
 	t.Run("private_workspace_event_audience", func(t *testing.T) {
 		var directSeq int64
 		err := db.QueryRow(ctx, `insert into realtime_events(event_id,event_type,workspace_id,user_id,payload)

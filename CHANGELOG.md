@@ -7,6 +7,54 @@ This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) and must match the release tag.
 
+## [Unreleased]
+
+## [0.8.0-alpha.7] — 2026-12-15
+
+Windows preview. Back up your data and [upgrade the server](docs/runbooks/single-node.en.md#upgrade-to-08) before trying the new client.
+
+### Interface and profiles
+
+- **Appearance.** Choose from 22 themes, including ten illustrated scenes. Horizon is the default for new installations. Settings, pop-up menus and emoji pickers follow the theme. Adjust sidebars and chat opacity separately, save favorite looks, schedule a day and evening look or keep a separate look per server.
+- **Profile and settings.** Preview profile details, media, frames, effects, message cards and widgets together. Save or discard the draft as a whole. Account security has its own page. Voice and video controls are grouped by task. Role colors and the user strip are easier to read over personal wallpapers.
+- **Personal call cards.** Choose a banner, your own image or GIF, a gradient or one of ten designs. Your card follows your profile in voice channels and direct calls. The profile editor keeps collections open between previews and lets you remove a style while keeping your banner.
+- **Profile and status.** Choose a mode, duration and message in one card. Select **Done** to apply them together. Editing only the message keeps the existing timer. The logout dialog shows which account you are leaving and focuses **Cancel**.
+- **Sidebar and settings.** Voice indicators share space to keep names readable. A speaking participant has a tinted row and an avatar ring. Look for musical notes above your profile to open the player. Server, channel and bot settings show a still of the selected wallpaper. Locked permissions have their own indicator.
+- **Readability and interaction.** Menus, emoji, settings dialogs and the player conceal text underneath. Light controls and selected items have clearer contrast. Switching themes and refocusing settings no longer resets the view. Try the camera in its own preview area. Sound sets change notifications and calls as well as voice cues. Lyra and the assistant have new profile art.
+- **Performance.** Menus reuse unchanged message rows and avoid redundant layout work. Syntax highlighting loads when needed. The desktop bundle includes only the country flag format used by the app.
+
+### Voice, video and screen sharing
+
+- **Voice channels.** Start and stop watching individual screens, watch all or return to voice only. Automatic viewing is optional. The updated SFU stops forwarding unselected screen video and audio. In direct peer connections, both ends need the new client for bandwidth savings. Camera and voice stay connected. Members with channel access can see mute and deafen states. Only people in the room see who is speaking.
+- **Screen settings.** Choose the same quality preset in settings and in a call. A preview shows dimensions, frame rate and bitrate limit. Changing quality updates a running share.
+- **Windows screen sharing.** After a temporary loss of desktop duplication, Cirvo retries capture on the selected monitor. Persistent changes in resolution may still require restarting the share.
+- **Microphone test.** Listen to your processed voice through headphones and adjust input gain live. During the test, Cirvo mutes both directions of call audio and pauses outgoing screen audio. Stopping restores the previous mute and deafen state.
+- **Voice shortcuts on Windows.** Choose **In Cirvo** or **Global** for each voice command. Single keys now work in the background during a conversation without taking the key away from a game. Local push-to-talk closes the microphone when Cirvo loses focus.
+- **Voice and appearance settings.** The filter cards explain the difference between Enhanced and Double. Screen settings show the preferred codec for the selected quality. Profile status stays above the avatar and wallpaper controls are easier to see.
+- **Voice rooms and roles.** Deafening shows both microphone and headphone icons. The green tile outline marks speech. Role and channel permissions now display a translated label for `channel.view`.
+
+### Chat and channels
+
+- **Unread messages.** The divider marks the first message you missed while away or reading earlier history. Live replies at the bottom of the active conversation no longer trigger it.
+- **Navigation and threads.** Returning from direct messages remembers the last channel. Message placeholders keep the layout steady during loading. Dragging a voice participant shows their name and avatar. A thread creator or moderator can delete the thread and its replies while keeping the original post.
+- **Finding messages.** Navigate pins and search results with the keyboard. The audit log groups events by day and distinguishes the visible CSV from the full export.
+- **Servers and channels.** Create a server and edit its suggested short address in one dialog. Preview the server name before joining by code. A category or channel appears once even when the live event arrives before the creation response.
+- **Channel order.** Reordering channels within a category updates the sidebar without refreshing everyone’s permissions. Update both the client and core-api for the full fix. Moving between categories still refreshes inherited permissions.
+
+### Music, sounds and assistant
+
+- **Music.** The bot has a profile, a separate local volume curve and an editable name, initially Lyra. Read full track titles before adding them, track downloads, filter the library and scroll short queues more precisely. Catalog errors now offer a compact retry button. Owners can configure saving and attribution separately and remove eligible downloads after confirmation. Files added outside Cirvo remain read-only.
+- **Playback controls.** Scrubbing previews the target time under the title. Releasing the slider or arrow key seeks once. Esc cancels. An updated server rejects a late seek when playback changes, including two copies of the same track.
+- **Music and voice.** The instance owner can choose a static Vinyl or Orbit banner or a sound-reactive Spectrum or Wave banner. Decorative motion stops when Cirvo loses focus. Speaker indicators keep updating in the visible window.
+- **Sounds and assistant.** Preview event sounds, choose a sound set and adjust groups or individual events. The instance owner can select and save the Ollama model for replies without loading it into memory. Loading it in advance is optional.
+
+### Administration and updates
+
+- **Server controls.** Use the tabs across the top of server, channel and admin settings. In restricted channels, choose roles and individual members in sequence. To delete a channel or server, confirm its current name. The audit log keeps the date range together. Metrics show file usage even when there is no quota.
+- **Friends and administration.** Add a friend by username with or without @. The form opens under a fixed header. Channel, server and admin panels share themed controls. Review user activity, file quotas, database size and the music library in Metrics.
+- **Updates.** Settings → Server shows the installed desktop version and lets you check for a newer version hosted by your server.
+- **Server upgrade.** Apply migrations through `000070` and rebuild core-api, realtime, SFU, worker and the optional music catalog. See [single-node deployment](docs/runbooks/single-node.en.md#bots) for the cache setup and owner controls.
+
 ## [0.6.3]
 
 - **Voice rooms.** Landscape tiles center the last row. Screen shares and Cirvo picture-in-picture show the presenter's name without a live badge. The sidebar highlights speakers in your room and shows available microphone and headphone states. The microphone meter explains that others can still hear you. Taller music windows show more search results.
@@ -285,6 +333,54 @@ for Windows. Single-node deployment runs in Docker with Caddy and coturn.
 [SemVer](https://semver.org/lang/ru/). Версия приложения хранится в трёх файлах
 (`apps/desktop/package.json`, `apps/desktop/src-tauri/tauri.conf.json`,
 `apps/desktop/src-tauri/Cargo.toml`) и должна совпадать с тегом релиза.
+
+## [В разработке]
+
+## [0.8.0-alpha.7] — 2026-12-15
+
+Предварительная версия для Windows. Перед обновлением сделайте резервную копию и [обновите сервер](docs/runbooks/single-node.md#обновление-до-08).
+
+### Интерфейс и профили
+
+- **Оформление.** В каталоге 22 темы, в том числе десять иллюстрированных. При первом запуске выбрана тема «Горизонт». Настройки, меню и выбор эмодзи следуют теме. Для боковых панелей и чата можно задать разную прозрачность. Появились избранные стили, расписание и оформление для отдельного сервера.
+- **Профиль и настройки.** Данные профиля, фотографии, рамки, эффекты, карточки сообщений и виджеты можно посмотреть вместе до сохранения. Черновик сохраняется и отменяется целиком. Безопасность аккаунта вынесена в отдельный раздел. Настройки голоса и видео разделены по задачам. Имена с цветом роли и имя в нижней панели легче читать на личных обоях.
+- **Личные карточки звонка.** Баннер, отдельная картинка или GIF, градиент и десять готовых оформлений. Собеседники видят выбранную карточку в каналах и личных звонках. Каталоги профиля остаются открытыми при примерке. Стиль можно снять, сохранив баннер.
+- **Профиль и статус.** Режим, срок и подпись можно выбрать в одной карточке и применить кнопкой «Готово». Изменение одной подписи сохраняет прежний срок. При выходе виден логин, по умолчанию выбрана «Отмена».
+- **Боковая панель и настройки.** Индикаторы камеры, экрана и звука занимают меньше места рядом с именем. У говорящего подсвечиваются строка и кольцо аватара. Кнопку «Музыка» над профилем можно узнать по нотам. В настройках сервера, каналов и ботов виден один кадр выбранных обоев. Недоступные права отмечены замком.
+- **Вид и управление.** Меню, эмодзи, диалоги настроек и плеер закрывают текст под ними. Улучшен контраст кнопок в светлой теме и выделения в коллекциях. Исправлены переключение тем и мигание настроек при возврате фокуса. У камеры появилась область предпросмотра. Набор звуков меняет также уведомления и звонки. У Lyra и ассистента обновилось оформление.
+- **Производительность.** При открытии меню клиент сохраняет неизменённые строки чата и пропускает лишние пересчёты стилей. Подсветка синтаксиса загружается по мере надобности. В клиент входят только флаги того формата, который используется в приложении.
+
+### Голос, видео и демонстрация экрана
+
+- **Голосовые каналы.** Можно смотреть отдельные демонстрации, включить все или оставить только голос. Автопросмотр включается в настройках. Обновлённый SFU прекращает передавать зрителю видео и звук отключённых экранов. Для экономии трафика в прямом соединении участникам нужны обновлённые клиенты. Камера и голос продолжают работать. Состояние микрофона и наушников видно тем, у кого есть доступ к каналу. Кто говорит, видно только внутри комнаты.
+- **Настройки демонстрации.** В настройках и в звонке используется один выбор качества. Карточка показывает разрешение, частоту кадров и предел битрейта. Качество можно изменить во время показа.
+- **Демонстрация в Windows.** При временной потере доступа к захвату Cirvo пытается возобновить показ выбранного монитора. Если разрешение изменилось надолго, может потребоваться перезапуск демонстрации.
+- **Проверка микрофона.** В наушниках слышен голос после обработки, усиление можно менять на ходу. Во время проверки отключены звук разговора в обе стороны и передача звука демонстрации. После проверки возвращается прежнее состояние микрофона и наушников.
+- **Горячие клавиши Windows.** Для каждой голосовой команды можно выбрать «В Cirvo» или «Везде». В разговоре одиночная клавиша работает в фоне и остаётся доступной игре. В режиме «В Cirvo» рация сразу закрывает микрофон при потере фокуса.
+- **Голос и оформление.** В настройках видно, какие фильтры применяются в улучшенном и двойном режимах и какой кодек в приоритете для выбранного качества экрана. Индикатор статуса виден поверх аватара. Кнопки управления фоном и стилями лучше читаются.
+- **Голосовые каналы и роли.** При полном заглушении видны оба значка. Зелёная рамка карточки появляется во время речи. В настройках прав ролей и каналов добавлен перевод `channel.view`.
+
+### Чаты и каналы
+
+- **Непрочитанные сообщения.** Разделитель отмечает первое пропущенное сообщение, если вы отвлеклись или читали историю выше. В открытом чате у последних сообщений новые ответы приходят без разделителя.
+- **Навигация и треды.** После личных сообщений открывается последний канал. При загрузке истории сохраняется расположение элементов. Рядом с курсором видно имя и аватар переносимого участника голосового канала. Создатель или модератор может удалить тред с ответами, сохранив исходное сообщение.
+- **Поиск сообщений.** По закреплениям и результатам поиска можно перемещаться с клавиатуры. Журнал событий группирует записи по дням и различает выгрузку видимых строк и полный экспорт.
+- **Серверы и каналы.** В одном окне можно задать имя и поправить предложенный короткий адрес сервера. При вводе приглашения виден сервер, куда вы вступаете. Новые категории и каналы больше не дублируются при одновременном получении события и ответа на создание.
+- **Порядок каналов.** Перестановка внутри категории обновляет боковой список без повторной загрузки прав. Для полного исправления обновите клиент и core-api. При переносе между категориями наследуемые права проверяются заново.
+
+### Музыка, звуки и ассистент
+
+- **Музыка.** У бота появились карточка, отдельная шкала громкости и настраиваемое имя Lyra. Можно прочитать полное название до добавления в очередь, следить за скачиванием, фильтровать медиатеку и плавно прокручивать короткую очередь. У ошибки загрузки каталога появилась компактная кнопка «Повторить». Владелец отдельно настраивает сохранение и показ автора добавления. Скачанные через Cirvo записи можно удалить с подтверждением. Внешние файлы доступны только для чтения.
+- **Перемотка.** При перетаскивании ползунка время под названием обновляется сразу. Отпустите ползунок или клавишу со стрелкой, чтобы перейти к выбранному моменту. Esc отменяет выбор. Обновлённый сервер отклоняет запоздалую команду при смене трека, даже если одна песня добавлена дважды.
+- **Музыка и голос.** Владелец установки может выбрать для бота «Винил», «Орбиту» или реагирующие на музыку «Спектр» и «Волну». При потере фокуса анимации останавливаются, а подсветка говорящих в видимом окне продолжает обновляться.
+- **Звуки и ассистент.** Можно прослушать сигналы, выбрать набор звуков, настроить группы и отдельные события. Владелец сервера может выбрать и сохранить модель Ollama для ответов без загрузки в память. Предварительная загрузка остаётся отдельной командой.
+
+### Управление и обновление
+
+- **Управление сервером.** В настройках сервера, канала и админ-панели появились верхние вкладки. Для доступа по списку роли и участники расположены друг под другом. Удаление сервера и канала подтверждается вводом названия. В журнале событий даты собраны в один фильтр. Метрики показывают размер файлов и при отключённой квоте.
+- **Друзья и управление.** Заявку можно отправить по логину с @ и без него. Кнопка остаётся на месте. У настроек канала, сервера и админ-панели общее оформление. Метрики показывают активность пользователей, файловую квоту, размеры базы данных и медиатеки.
+- **Обновления.** В «Настройки → Сервер» можно увидеть установленную версию клиента и проверить, доступна ли на сервере более новая.
+- **Обновление сервера.** Примените миграции по `000070` включительно, пересоберите core-api, realtime, SFU, worker и подключённый музыкальный каталог. Настройка кэша и действия владельца описаны в [руководстве по развёртыванию](docs/runbooks/single-node.md#боты).
 
 ## [0.6.3]
 

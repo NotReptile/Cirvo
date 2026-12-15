@@ -14,11 +14,12 @@ const minKeyframeInterval = 500 * time.Millisecond
 // keyframeRequester склеивает запросы ключевого кадра (PLI/FIR зрителей,
 // подключение нового зрителя, страховочный таймер) в один PLI издателю.
 type keyframeRequester struct {
-	mu       sync.Mutex
-	last     time.Time
-	interval time.Duration
-	send     func() error
-	now      func() time.Time
+	mu           sync.Mutex
+	last         time.Time
+	interval     time.Duration
+	send         func() error
+	now          func() time.Time
+	resumeQueued bool
 }
 
 func newKeyframeRequester(interval time.Duration, send func() error) *keyframeRequester {

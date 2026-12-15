@@ -115,6 +115,8 @@ type userView struct {
 	AvatarDecoration string `json:"avatarDecoration,omitempty"`
 	ProfileEffect    string `json:"profileEffect,omitempty"`
 	MessageCard      string `json:"messageCard,omitempty"`
+	CallCard         string `json:"callCard,omitempty"`
+	CallCardMediaID  string `json:"callCardMediaId,omitempty"`
 	// true: пользователю выдан временный пароль, до его смены API отвечает
 	// 403 password_change_required (кроме смены пароля, /users/me и logout).
 	MustChangePassword bool `json:"mustChangePassword,omitempty"`
@@ -242,16 +244,21 @@ func (m *Module) handleLogin(w http.ResponseWriter, r *http.Request) {
 		bannerID          *uuid.UUID
 		mustChange        bool
 		updatedAt         time.Time
+		callCard          string
+		callMedia         string
+		profileTheme      string
+		nameGradient      string
 	)
 	err := m.db.QueryRow(r.Context(),
 		`select id, email, username, display_name, password_hash, banned_at, is_root,
 		        avatar_media_id, presence_mode, presence_auto_idle, presence_expires_at, custom_status,
-		        bio, banner_color, banner_media_id, must_change_password, updated_at
+		        bio, banner_color, banner_media_id, must_change_password, updated_at,
+		        call_card, coalesce(call_card_media_id::text, ''), coalesce(profile_theme, ''), coalesce(name_gradient, '')
 		 from users where email = $1 or username = $1`,
 		req.Login,
 	).Scan(&userID, &email, &username, &displayName, &passwordHash, &bannedAt, &isRoot,
 		&avatarID, &presenceMode, &autoIdle, &presenceExpiresAt, &customStatus,
-		&bio, &bannerColor, &bannerID, &mustChange, &updatedAt)
+		&bio, &bannerColor, &bannerID, &mustChange, &updatedAt, &callCard, &callMedia, &profileTheme, &nameGradient)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			sharedhttp.WriteError(w, r, http.StatusUnauthorized, sharedhttp.CodeAuthenticationFailed, "invalid credentials")
@@ -293,6 +300,10 @@ func (m *Module) handleLogin(w http.ResponseWriter, r *http.Request) {
 		PresenceExpiresAt:  presenceExpiresAt,
 		UpdatedAt:          updatedAt,
 		MustChangePassword: mustChange,
+		CallCard:           callCard,
+		CallCardMediaID:    callMedia,
+		ProfileTheme:       profileTheme,
+		NameGradient:       nameGradient,
 	}
 	if displayName != nil {
 		resp.User.DisplayName = *displayName
@@ -551,12 +562,14 @@ func (m *Module) handleMe(w http.ResponseWriter, r *http.Request) {
 		`select email, username, display_name, is_root, avatar_media_id, presence_mode, presence_auto_idle, presence_expires_at, custom_status,
 		        bio, banner_color, banner_media_id, must_change_password, updated_at,
 		        coalesce(profile_theme, ''), coalesce(name_gradient, ''), coalesce(badge_emoji, ''),
-		        coalesce(badge_label, ''), coalesce(avatar_decoration, ''), coalesce(profile_effect, ''), message_card
+		        coalesce(badge_label, ''), coalesce(avatar_decoration, ''), coalesce(profile_effect, ''), message_card,
+		        call_card, coalesce(call_card_media_id::text, '')
 		 from users where id = $1`,
 		userID,
 	).Scan(&email, &username, &displayName, &isRoot, &avatarID, &presenceMode, &autoIdle, &presenceExpiresAt, &customStatus,
 		&bio, &bannerColor, &bannerID, &mustChange, &updatedAt, &view.ProfileTheme, &view.NameGradient,
-		&view.BadgeEmoji, &view.BadgeLabel, &view.AvatarDecoration, &view.ProfileEffect, &view.MessageCard)
+		&view.BadgeEmoji, &view.BadgeLabel, &view.AvatarDecoration, &view.ProfileEffect, &view.MessageCard,
+		&view.CallCard, &view.CallCardMediaID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "user not found")

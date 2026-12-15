@@ -45,7 +45,8 @@ export function hydrateMedia(fragment: ParentNode): void {
     const mediaId = slot.dataset.bannerMedia;
     if (!mediaId || slot.dataset.bannerLoaded === mediaId) return;
     const path = `/api/v1/media/${mediaId}`;
-    images.hydrate(slot, path, "banner", () => slot.dataset.bannerMedia === mediaId, (media, cache) => {
+    const variant = slot.classList.contains("voice-card-banner") ? "voiceCard" : "banner";
+    images.hydrate(slot, path, variant, () => slot.dataset.bannerMedia === mediaId, (media, cache) => {
       const [src, still] = cache.bind(slot, media.still ? [media.image, media.still] : [media.image], () => {
         forgetMotion(slot);
         if (slot.dataset.bannerLoaded !== mediaId) return;
@@ -58,8 +59,6 @@ export function hydrateMedia(fragment: ParentNode): void {
       };
       if (still) watchMotion(slot, "profile", paint);
       else { forgetMotion(slot); paint(true); }
-      slot.style.backgroundSize = "cover";
-      slot.style.backgroundPosition = "center";
       slot.dataset.bannerLoaded = mediaId;
     });
   });

@@ -55,11 +55,17 @@ type slotClient struct {
 	peer     *Peer
 	metadata chan slotState
 	packets  map[string]int
+	bytes    map[string]int
 	types    map[string]string
 	mu       sync.Mutex
 }
 
 func newSlotClient(t *testing.T, manager *Manager, room uuid.UUID) *slotClient {
+	t.Helper()
+	return newSlotClientWithOptions(t, manager, room, JoinOptions{})
+}
+
+func newSlotClientWithOptions(t *testing.T, manager *Manager, room uuid.UUID, options JoinOptions) *slotClient {
 	t.Helper()
 	pub, err := webrtc.NewPeerConnection(webrtc.Configuration{})
 	if err != nil {
@@ -72,21 +78,23 @@ func newSlotClient(t *testing.T, manager *Manager, room uuid.UUID) *slotClient {
 	}
 	t.Cleanup(func() { _ = sub.Close() })
 	signal := make(slotSignal, 128)
-	peer, err := manager.Join(room, uuid.New(), uuid.New(), signal)
+	peer, err := manager.JoinWithOptions(room, uuid.New(), uuid.New(), signal, options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	peer.SetMembershipID(uuid.New())
 	peer.ApplyVoicePolicy(VoicePolicy{})
 	t.Cleanup(func() { peer.Close("test complete") })
-	c := &slotClient{pub: pub, sub: sub, peer: peer, metadata: make(chan slotState, 32), packets: map[string]int{}, types: map[string]string{}}
+	c := &slotClient{pub: pub, sub: sub, peer: peer, metadata: make(chan slotState, 32), packets: map[string]int{}, bytes: map[string]int{}, types: map[string]string{}}
 	sub.OnTrack(func(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver) {
 		for {
-			if _, _, err := track.ReadRTP(); err != nil {
+			packet, _, err := track.ReadRTP()
+			if err != nil {
 				return
 			}
 			c.mu.Lock()
 			c.packets[track.ID()]++
+			c.bytes[track.ID()] += packet.MarshalSize()
 			c.types[track.ID()] = track.Kind().String()
 			c.mu.Unlock()
 		}

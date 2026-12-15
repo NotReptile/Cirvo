@@ -1,19 +1,8 @@
-// K.2: глобальные хоткеи через `tauri-plugin-global-shortcut`. Работают
-// когда окно Cirvo не в фокусе — это необходимо для PTT (нажатие mute-
-// клавиши в игре должно сработать). Только voice-action'ы регистрируются
-// глобально; tap'ы поиска/switcher'а оставляем на window-listener'е (в
-// фоне их не имеет смысла дёргать).
-//
-// Web-сборка / mobile / ошибка регистрации: тихо фоллбэчимся на window-
-// listener (dispatcher из `hotkeys.ts` обработает событие из инпута фокуса).
-//
-// Известное ограничение: глобальный хоткей не пробрасывается в фокусное
-// приложение. Если PTT-клавиша = `T` и юзер пишет в игре чат, нажатие T
-// в игре всё равно даст звук микрофона, но игра тоже получит букву.
-// Это поведение Discord — пользователь обычно использует `Mouse5` или
-// `~` для PTT, что в играх не используется.
+// Комбинации голосовых действий регистрируются в global-shortcut.
+// Одиночные клавиши голосовых команд на Windows не резервируются за Cirvo.
+// При ошибке регистрации и в веб-клиенте остаётся оконный обработчик.
 
-import type { ActionId, KeyChord } from "./hotkeys";
+import { isTextEntry, scopeOf, unmodified, type ActionId, type Binding, type KeyChord } from "./hotkeys";
 
 let pluginPromise: Promise<typeof import("@tauri-apps/plugin-global-shortcut") | null> | null = null;
 
@@ -81,181 +70,190 @@ function codeToKey(code: string): string | null {
   return map[code] ?? null;
 }
 
-// Какие action'ы пытаемся регистрировать глобально. Tap-only action'ы
-// сейчас работают только на нажатие; PTT (hold) — на Pressed/Released.
-const GLOBAL_ACTION_IDS = new Set<ActionId>([
-  "toggle-mute",
-  "toggle-deafen",
-  "toggle-camera",
-  "toggle-screen-share",
-  "voice-disconnect",
-  "push-to-talk"
-]);
-
-export function isGlobalEligible(id: ActionId): boolean {
-  return GLOBAL_ACTION_IDS.has(id);
+// Регистрируем только голосовые действия. У каждого есть собственная область
+// действия. Выбранные в настройках одиночные клавиши на Windows не резервируем.
+const GLOBAL_ACTION_IDS = [
+  "toggle-mute", "toggle-deafen", "toggle-camera", "toggle-screen-share",
+  "voice-disconnect", "push-to-talk",
+] as const satisfies readonly ActionId[];
+export type VoiceAction = typeof GLOBAL_ACTION_IDS[number];
+export function isGlobalEligible(id: ActionId): id is VoiceAction {
+  return GLOBAL_ACTION_IDS.some(key => id === key);
 }
 
 interface ActionHandlers {
   tap?: () => void;
   down?: () => void;
   up?: () => void;
+  cancel?: () => void;
 }
 
-// #5c root cause: одиночная клавиша без модификатора (например `` ` `` для
-// PTT). На Windows RegisterHotKey с голой клавишей либо отклоняется ОС, либо
-// «съедает» её системно — каждый backtick в ЛЮБОМ приложении уходил бы нам и
-// не печатался у пользователя. Дискорд решает это низкоуровневым keyboard-
-// hook'ом, которого у плагина нет. Поэтому голые клавиши глобально не
-// регистрируем вовсе — честный статус "bare" + подсказка в UI добавить
-// модификатор. F-клавиши — исключение: они конвенционально глобальные и не
-// конфликтуют с набором текста.
-function isBareChord(chord: KeyChord): boolean {
-  if (chord.ctrl || chord.alt || chord.shift || chord.meta) return false;
-  return !/^F[1-9][0-9]?$/.test(chord.code);
-}
-
-const handlers = new Map<ActionId, ActionHandlers>();
-// Текущая зарегистрированная accelerator-строка per action — чтобы при
-// смене chord'а корректно unregister'нуть старую.
-const registered = new Map<ActionId, string>();
-
-// Статус глобальной регистрации per action — для индикатора в settings.
-// "registered" — OS приняла accelerator (работает в фоне);
-// "failed" — register бросил (конфликт/нет разрешения);
-// "bare" — одиночная клавиша без модификатора: глобально не регистрируем
-//          (см. isBareChord ниже), работает только в фокусе;
-// "unsupported" — не Tauri-десктоп (web) или плагин не загрузился;
-// "off" — биндинг выключен или не global-eligible.
-export type GlobalStatus = "registered" | "failed" | "bare" | "unsupported" | "off";
-const registrationErrors = new Map<ActionId,string>();
-export function globalRegistrationError(id: ActionId): string {return registrationErrors.get(id) ?? "";}
-const statusMap = new Map<ActionId, GlobalStatus>();
-let pluginLoaded: boolean | null = null; // null = ещё не проверяли
+export type GlobalStatus = "registered" | "ready" | "failed" | "bare" | "unsupported" | "off";
+type Target =
+  | { kind: "plugin"; key: string; session: string | null }
+  | { kind: "single"; key: string; session: string | null }
+  | { kind: "off" | "failed" | "bare" | "ready" };
+type Targets = Map<VoiceAction, Target>;
+export interface VoiceKeySession { conversation: string | null; ptt: boolean }
+let currentSession: VoiceKeySession = { conversation: null, ptt: false };
+let desired: Targets = new Map();
+const registered: Targets = new Map();
+const handlers = new Map<VoiceAction, ActionHandlers>();
+const statusMap = new Map<VoiceAction, GlobalStatus>();
+let pluginLoaded = false;
+let syncPending = Promise.resolve();
+let onStatusChange: (() => void) | null = null;
 
 export function getGlobalStatus(id: ActionId): GlobalStatus {
-  if (!GLOBAL_ACTION_IDS.has(id)) return "off";
-  if (pluginLoaded === false) return "unsupported";
-  return statusMap.get(id) ?? "off";
+  if (!isGlobalEligible(id)) return "off";
+  return pluginLoaded ? statusMap.get(id) ?? "off" : "unsupported";
 }
 
 export function isGlobalSupported(): boolean {
-  return pluginLoaded === true;
+  return pluginLoaded;
 }
 
-export function setHandlers(id: ActionId, h: ActionHandlers): void {
+export function setHandlers(id: VoiceAction, h: ActionHandlers): void {
   handlers.set(id, h);
 }
 
-// Полная синхронизация: для каждого global-eligible action'а взять
-// текущий chord из getBinding и (пере)зарегистрировать. Вызывается из
-// `installGlobalKeyboardShortcuts` после `registerHotkeyActions` и из
-// rebind-handler'ов в hotkeys-табе.
-let syncPending = Promise.resolve();
-
-export function syncGlobalShortcuts(getBinding: (id: ActionId) => {chord: KeyChord | null; enabled: boolean}): Promise<void> {
-  syncPending = syncPending.catch(() => {}).then(() => registerBindings(getBinding));
-  return syncPending;
-}
-
-async function registerBindings(
-  getBinding: (id: ActionId) => { chord: KeyChord | null; enabled: boolean }
-): Promise<void> {
-  const plugin = await loadPlugin();
-  pluginLoaded = !!plugin;
-  if (!plugin) {
-    // web / non-Tauri: помечаем все eligible как unsupported.
-    for (const id of GLOBAL_ACTION_IDS) statusMap.set(id, "unsupported");
-    onStatusChange?.();
-    return;
-  }
-
-  for (const id of GLOBAL_ACTION_IDS) {
-    const b = getBinding(id);
-    const prev = registered.get(id);
-
-    // Голая клавиша: снимаем старую регистрацию (если была) и помечаем
-    // статусом "bare" — UI подскажет добавить модификатор.
-    if (b.enabled && b.chord && isBareChord(b.chord)) {
-      if (prev) {
-        try {
-          await plugin.unregister(prev);
-        } catch {
-          /* ignore */
-        }
-        registered.delete(id);
-      }
-      statusMap.set(id, "bare");
-      console.info(`[global-shortcut] ${id}: одиночная клавиша без модификатора — глобально не регистрируем`);
-      continue;
-    }
-
-    const next = b.enabled && b.chord ? chordToAccelerator(b.chord) : null;
-    if (prev === next) {
-      // Статус мог быть не выставлен на старте (prev===next===зарегистрировано).
-      if (next && !statusMap.has(id)) statusMap.set(id, "registered");
-      if (!next) statusMap.set(id, "off");
-      continue;
-    }
-
-    if (prev) {
-      try {
-        await plugin.unregister(prev);
-      } catch {
-        /* возможно accelerator уже не зарегистрирован — игнорим */
-      }
-      registered.delete(id);
-    }
-    if (!next) {
-      statusMap.set(id, "off");
-      continue;
-    }
-
-    try {
-      await plugin.register(next, (event) => {
-        const h = handlers.get(id);
-        if (!h) return;
-        // Tauri 2 plugin emits state: "Pressed" | "Released".
-        const state = (event as { state?: string }).state;
-        if (state === "Released") {
-          h.up?.();
-          return;
-        }
-        // По умолчанию (state="Pressed" или undefined в старых версиях) — tap/down.
-        if (h.tap) h.tap();
-        else if (h.down) h.down();
-      });
-      registered.set(id, next);
-      registrationErrors.delete(id);
-      statusMap.set(id, "registered");
-      console.info(`[global-shortcut] registered ${id} → ${next}`);
-    } catch (err) {
-      // Конфликт с системным хоткеем, голая клавиша без модификатора,
-      // которую OS не отдаёт глобально, или Tauri не дал разрешение —
-      // фоллбэк на window-listener (работает только в фокусе).
-      registrationErrors.set(id, `${next}: ${String(err)}`);
-      statusMap.set(id, "failed");
-      console.warn(`[global-shortcut] FAILED to register ${id} → ${next}:`, err);
-    }
-  }
-  onStatusChange?.();
-}
-
-// Колбэк для перерисовки settings-индикатора после async-регистрации.
-let onStatusChange: (() => void) | null = null;
 export function setStatusChangeListener(fn: () => void): void {
   onStatusChange = fn;
 }
 
-export async function unregisterAllGlobalShortcuts(): Promise<void> {
-  const plugin = await loadPlugin();
-  if (!plugin) return;
-  try {
-    await plugin.unregisterAll();
-  } catch {
-    /* ignore */
+export function globalHandles(id: ActionId): boolean {
+  return isGlobalEligible(id) && statusMap.get(id) === "registered" &&
+    registered.has(id) && registered.get(id) === desired.get(id);
+}
+
+function targetFor(id: VoiceAction, b: Binding, context: VoiceKeySession): Target {
+  const c = b.chord;
+  if (!c || !b.enabled || scopeOf(id, b) === "app") return {kind:"off"};
+  const talk = id === "push-to-talk";
+  const session = talk && !context.ptt ? null : context.conversation;
+  if (unmodified(c)) {
+    if (typeof navigator !== "undefined" && navigator.userAgent.includes("Windows")) {
+      return { kind:"single", key:c.code, session };
+    }
+    if (!/^F([1-9]|1\d|2[0-4])$/.test(c.code)) return {kind:"bare"};
   }
+  if (talk && !session) return {kind:"ready"};
+  const key = chordToAccelerator(c);
+  return key ? {kind:"plugin", key, session: talk ? session : null} : {kind:"failed"};
+}
+
+// Инвалидация синхронна: даже до конца unregister старый callback уже не
+// имеет права открывать микрофон. Неизменные назначения остаются на месте.
+export function syncGlobalShortcuts(getBinding: (id: ActionId) => Binding, session = currentSession): Promise<void> {
+  currentSession = session;
+  const next: Targets = new Map();
+  for (const id of GLOBAL_ACTION_IDS) {
+    const target = targetFor(id, getBinding(id), session);
+    const prev = desired.get(id);
+    const same = prev && prev.kind === target.kind && (!("key" in target) ||
+      ("key" in prev && target.key === prev.key && target.session === prev.session));
+    next.set(id, same ? prev : target);
+  }
+  desired = next;
+  syncPending = syncPending.catch(() => {}).then(() => registerBindings(next));
+  return syncPending;
+}
+
+function dispatch(id: VoiceAction, target: Target, pressed: boolean) {
+  if (desired.get(id) !== target || !globalHandles(id)) return;
+  const h = handlers.get(id);
+  if (!pressed) {
+    h?.up?.();
+    return;
+  }
+  if (target.kind === "single" && document.hasFocus() && isTextEntry(document.activeElement)) return;
+  if (h?.tap) h.tap();
+  else h?.down?.();
+}
+
+// Все одиночные клавиши используют один наблюдатель. Смена сеанса, клавиши
+// или области закрывает старый канал. При ошибке остаётся обработчик окна.
+let currentListener: object | null = null;
+async function syncWindowsKeys(next: Targets) {
+  const singles: Targets = new Map([...next].filter(([,target]) => target.kind === "single"));
+  const stale = [...registered].some(([id,t]) => t.kind === "single" && singles.get(id) !== t);
+  if (!stale && [...singles].every(([id,t]) => registered.get(id) === t)) return;
+  // При перезапуске наблюдателя отпускание может попасть в старый канал.
+  if (registered.get("push-to-talk")?.kind === "single") handlers.get("push-to-talk")?.cancel?.();
+  for (const [id,t] of registered) if (t.kind === "single") registered.delete(id);
+  const listener = {};
+  currentListener = listener;
+  const bindings: Partial<Record<VoiceAction, { code:string; active:boolean }>> = {};
+  for (const [id, t] of singles) {
+    if (t.kind === "single") bindings[id] = {code:t.key, active:!!t.session};
+    statusMap.set(id, "failed");
+  }
+  try {
+    const { Channel, invoke } = await import("@tauri-apps/api/core");
+    const changes = new Channel<{action:VoiceAction; pressed:boolean}>();
+    changes.onmessage = ({action, pressed}) => {
+      const t = singles.get(action);
+      if (currentListener === listener && t?.kind === "single" && t.session) dispatch(action,t,pressed);
+    };
+    const accepted = await invoke<VoiceAction[]>("configure_voice_keys", {bindings,changes});
+    for (const id of accepted) {
+      const t = singles.get(id);
+      if (t?.kind !== "single") continue;
+      if (id === "push-to-talk") handlers.get(id)?.cancel?.();
+      registered.set(id, t);
+      statusMap.set(id, t.session ? "registered" : "ready");
+    }
+  } catch {
+    currentListener = null;
+  }
+}
+
+async function registerBindings(next: Targets): Promise<void> {
+  const plugin = await loadPlugin();
+  if (next !== desired) return;
+  pluginLoaded = !!plugin;
+  if (!plugin) {
+    onStatusChange?.();
+    return;
+  }
+  // Сперва освободить все изменённые комбинации. Иначе при переназначении
+  // с одной строки на другую старая регистрация может оставить конфликт.
+  for (const [id, t] of registered) {
+    if (t.kind !== "plugin" || t === next.get(id)) continue;
+    registered.delete(id);
+    try { await plugin.unregister(t.key); } catch { /* уже снята */ }
+  }
+  if (next !== desired) return;
+  await syncWindowsKeys(next);
+  for (const [id,t] of next) {
+    if (next !== desired) return;
+    if (t.kind === "single") continue;
+    if (t.kind !== "plugin") {
+      statusMap.set(id,t.kind);
+      continue;
+    }
+    if (registered.get(id) === t) continue;
+    try {
+      await plugin.register(t.key, event => dispatch(id,t,event.state === "Pressed"));
+      if (id === "push-to-talk") handlers.get(id)?.cancel?.();
+      registered.set(id,t);
+      statusMap.set(id,"registered");
+    } catch {
+      statusMap.set(id,"failed");
+    }
+  }
+  if (next === desired) onStatusChange?.();
+}
+
+export async function unregisterAllGlobalShortcuts(): Promise<void> {
+  desired = new Map();
+  currentSession = { conversation:null, ptt:false };
+  await syncPending.catch(() => {});
+  await syncWindowsKeys(desired);
+  const plugin = await loadPlugin();
+  try { await plugin?.unregisterAll(); } catch { /* уже сняты */ }
   registered.clear();
+  statusMap.clear();
 }
 
 export async function isTauriDesktop(): Promise<boolean> {

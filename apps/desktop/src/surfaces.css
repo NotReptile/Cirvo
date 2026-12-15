@@ -1,0 +1,184 @@
+/* Общие поверхности Cirvo. Плотность растёт от фона к тексту и всплывающим меню. */
+:root {
+  --ui-radius: 14px;
+  --control-radius: clamp(5px, calc(var(--ui-radius) * .63), 13px);
+  --prism-pane: color-mix(in srgb, var(--bg) calc(var(--panel-opacity, .68) * 100%), transparent);
+  --prism-accent: color-mix(in srgb, var(--accent) 50%, var(--text-strong));
+  --accent-ink: var(--secondary-accent, var(--user-ink, var(--prism-accent)));
+  --ui-focus: var(--accent-ink);
+  --ui-hover: color-mix(in srgb, var(--text) 7%, transparent);
+  --ui-selected: color-mix(in srgb, var(--accent) 25%, var(--ui-hover));
+  --ui-outline: color-mix(in srgb, var(--text-channel) 19%, transparent);
+  --ui-rule: color-mix(in srgb, var(--text-channel) 13%, transparent);
+  --danger-text: color-mix(in srgb, var(--danger) 54%, var(--text-strong));
+  --ui-blur: 0px;
+  --surface-base: var(--bg);
+  --surface-card: var(--bg-elev);
+  --surface-input: var(--bg);
+  --surface-popup: var(--bg-elev);
+  --ui-shadow: 0 16px 46px #07091438, 0 2px 6px #07091414;
+  --ui-highlight: inset 0 1px 0 color-mix(in srgb, var(--text-strong) 6%, transparent);
+  --ease-ui: cubic-bezier(.2,.8,.2,1);
+  --ease-pop: cubic-bezier(.17,.8,.33,1);
+}
+:root[data-layered-theme] {
+  --ui-blur: var(--panel-blur, 10px);
+  --surface-base: color-mix(in srgb, var(--bg) 12%, var(--prism-pane));
+  --surface-card: color-mix(in srgb, var(--bg-elev-2) 28%, transparent);
+  --surface-input: color-mix(in srgb, var(--bg) 58%, transparent);
+  /* Popovers sit over other text. Mix opaque palette colours, never the chat. */
+  --surface-popup: color-mix(in srgb,var(--bg-elev) var(--menu-opacity,65%),color-mix(in srgb,var(--accent) 15%,var(--bg-elev-2)));
+}
+:root:is([data-capture-active],[data-page-hidden]) {
+  --ui-blur: 0px;
+}
+:root[data-layered-theme] #cirvo-wallpaper { display:block; }
+:root[data-custom-wallpaper] .wallpaper-backdrop { display:block; background:var(--bg); }
+:root[data-custom-wallpaper] :is(#cirvo-wallpaper > *, .wallpaper-preview canvas) {
+  object-position: var(--wallpaper-x,50%) var(--wallpaper-y,50%);
+  opacity: var(--wallpaper-strength, 1);
+}
+:root[data-theme=light] {
+  --bg:#f4f6fb; --bg-elev:#ffffff; --bg-elev-2:#e1e6f0;
+  --text:#27334a; --text-strong:#111c33; --text-channel:#33415d; --text-mute:#485974;
+  --border:#9faec5; --accent:#4053c9; --accent-hover:#3244ad;
+  --danger:#af243f; --bg-rail:#e7ecf6;
+  --prism-accent:color-mix(in srgb, var(--accent) 68%, #10182b);
+  --ui-shadow: 0 12px 42px #1927491f, 0 1px 5px #19274912;
+  --ui-highlight: inset 0 1px 0 #ffffff90;
+  --ui-selected: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+:root[data-theme=light][data-custom-wallpaper] {
+  --surface-base: color-mix(in srgb, #f8faff 38%, var(--prism-pane));
+  --surface-card: #fff9;
+}
+:root[data-light-palette] {
+  --danger-text: #9c1733;
+  --profile-inset: color-mix(in srgb, white 76%, transparent);
+  --ui-outline:color-mix(in srgb,var(--text-channel) 35%,transparent);
+  --ui-rule:color-mix(in srgb,var(--text-channel) 18%,transparent);
+  --surface-input:color-mix(in srgb,white 84%,transparent);
+  --ui-hover:color-mix(in srgb,var(--text-strong) 7%,transparent);
+}
+:root[data-light-palette] :is(.settings-section,.account-fields,.modal-body,.dlg-actions,.locale-card,.style-actions) :is(button.ghost,.wallpaper-pick,.settings-select,.listbox-trigger):not(:disabled,.settings-close,.profile-banner-btn) {
+  border-color:var(--ui-outline);color:var(--text);background-color:var(--surface-input);
+}
+:root[data-light-palette] :is(.settings-section,.account-fields,.modal-body,.dlg-actions,.locale-card) :is(button.ghost,.wallpaper-pick,.settings-select,.listbox-trigger):not(:disabled):hover {
+  border-color:var(--accent-ink);color:var(--text-strong);background-color:color-mix(in srgb,var(--accent) 10%,white);
+}
+:root[data-light-palette] :is(.settings-content,.modal) input[type=range] {
+  --bg-elev-2:color-mix(in srgb,var(--text-channel) 27%,transparent);
+}
+:root[data-light-palette] .settings-check input[type=checkbox]:not(:checked) {
+  background-color:color-mix(in srgb,var(--text-channel) 46%,transparent);
+}
+:root[data-light-palette] .wallpaper-preview-pane {
+  border-color:var(--ui-outline);background-color:#f8faffcb;
+}
+button, input, select, textarea { font-family:inherit; }
+.fi {position:relative;display:inline-block;width:1.33333em;height:1em;line-height:1;background:center/contain no-repeat;vertical-align:-.1em;}
+:root .settings-content-body .settings-section {border-width:var(--panel-border,1px);}
+button { -webkit-tap-highlight-color:transparent; }
+button:disabled, button[aria-disabled=true] {cursor:default;}
+::selection { color:var(--text-strong); background:color-mix(in srgb,var(--accent) 44%,var(--bg-elev-2)); }
+:where(button, a, input, textarea, select, summary, [tabindex]):focus-visible {
+  outline:2px solid var(--ui-focus);
+  outline-offset:2px;
+}
+:where(input,textarea)::placeholder {color:color-mix(in srgb, var(--text-channel) 73%, transparent);}
+button:is(.primary,.ghost), .listbox-trigger, .settings-select, .settings-search,
+:is(.modal,.settings-content,.auth-card,.dlg-card) :is(input:not([type]),input:is([type=text],[type=email],[type=password],[type=url],[type=search],[type=number]),textarea,select) {
+  border-radius:var(--control-radius);
+}
+:is(.modal,.settings-content,.auth-card,.dlg-card) :is(input:not([type]),input:is([type=text],[type=email],[type=password],[type=url],[type=search],[type=number]),textarea,select),
+.listbox-trigger, .cirvo-input-picker input, .dlg-prompt-input, .dlg-typed-input {
+  background-color:var(--surface-input);
+  border-color:var(--ui-outline);
+  color:var(--text);
+  caret-color:var(--accent-ink);
+}
+:where(.modal,.settings-modal,.auth-card,.dlg-card) :is(input:not([type=checkbox],[type=radio],[type=range],[type=color]),textarea,select):focus,
+.listbox-trigger:is(:focus-visible,[aria-expanded=true]) {
+  outline:none;
+  border-color:var(--ui-focus);
+  box-shadow:0 0 0 3px color-mix(in srgb,var(--ui-focus) 14%, transparent);
+}
+:is(.settings-content-body,.modal,.auth-form,.dlg-card,body) button.primary {
+  color:var(--on-accent,#fff);
+  background:var(--accent);
+  font-weight:600;
+  box-shadow:inset 0 1px 0 #ffffff1c, 0 2px 5px #07091412;
+  border-radius:var(--control-radius);
+}
+:is(.settings-content-body,.modal,.auth-form,.dlg-card,body) button.primary:hover:not(:disabled) {
+  background:color-mix(in srgb,var(--accent) 89%,var(--on-accent,#fff));
+  filter:none;
+}
+:is(.settings-content-body,.modal,.dlg-card) button.ghost:not(:disabled):hover,
+:is(.channel-header-actions,.message-actions,.composer-actions) button:not(:disabled):hover {
+  background-color:var(--ui-hover);
+  color:var(--text-strong);
+}
+:where(.settings-content,.modal,.dlg-card,.auth-form) button:is(.primary,.ghost,.danger) {
+  display:inline-flex; align-items:center; justify-content:center; gap:7px; min-height:32px;
+}
+:where(.settings-content,.modal,.dlg-card,.auth-form) button[hidden] {display:none;}
+/* Не использовать transform на контейнерах с фиксированными меню. */
+:root:not([data-motion-paused],[data-capture-active]) :where(button, .listbox-option, .ep-emoji, .channel-list li[data-ch], .dm-item, .member-sidebar-item, .settings-check, .vs-denoiser-option, .style-choice, .theme-tile, .catalog-tile, .alert-file) {
+  transition: background-color .15s, color .15s, border-color .15s, box-shadow .15s, scale .15s var(--ease-ui);
+}
+:root:not([data-motion-paused],[data-capture-active]) :where(button.primary, button.ghost, .call-icon-btn, .channel-header-actions button, .composer-actions button, .ws-rail button, .theme-tile, .ep-cell):active:not(:disabled) {
+  scale:.96;
+  transition-duration:65ms;
+}
+/* Animate newly displayed surfaces only. A window drag, focus change or
+   capture toggles the motion policy while the content is still on screen. */
+@media(prefers-reduced-motion:no-preference) {
+  :root:not([data-motion-paused],[data-capture-active]) :is(.settings-content-inner,.voice-preferences,.auth-card,.dlg-card,.admin-modal .settings-change-bar,.admin-modal .admin-body) {
+    transition: opacity .16s ease-out, translate .18s var(--ease-pop);
+    @starting-style {opacity:.45; translate:0 5px;}
+  }
+  :root:not([data-motion-paused],[data-capture-active]) :is(.modal,.modal-backdrop,.settings-modal,.member-context-menu,.channel-menu,.voice-volume-menu,.listbox-popup,.ep-card,.pins-popup,.ws-menu,.settings-search-results) {
+    transition:opacity .14s ease-out;
+    @starting-style {opacity:.5;}
+  }
+}
+:root :is(.modal, .dlg-card, .auth-card, .ep-preview, .camera-preview-dialog, .listbox-popup, .pins-popup, .user-profile-popup, .ws-menu, .channel-menu, .member-context-menu, .member-context-submenu-items, .voice-volume-menu, .settings-search-results, .cirvo-input-picker, .mention-popup, .user-profile-note:popover-open),
+#cirvo-emoji-picker .ep-card {
+  background:var(--surface-popup);
+  border:1px solid var(--ui-outline);
+  border-radius:var(--ui-radius);
+  box-shadow:var(--ui-highlight),var(--ui-shadow);
+}
+:root :is(.modal,.dlg-card,.ep-preview,.camera-preview-dialog,.listbox-popup,.pins-popup,.user-profile-popup,.ws-menu,.channel-menu,.member-context-menu,.voice-volume-menu,.settings-search-results,.cirvo-input-picker,.mention-popup,.user-profile-note:popover-open),
+#cirvo-emoji-picker .ep-card {
+  backdrop-filter:none;
+}
+.modal-backdrop,.dlg-backdrop {background:rgb(6 9 16 / 38%);}
+:root[data-theme=light] :is(.modal-backdrop,.dlg-backdrop) {background:#16213532;}
+:root :is(.modal-header,.pins-popup-header,.dlg-actions) {
+  background:transparent;
+  border-color:var(--ui-rule);
+}
+.modal-header h3 { font-weight:650; letter-spacing:-.02em; }
+:is(.modal,.settings-content,.dlg-card) button.danger {border-radius:var(--control-radius);}
+:root :is(.channel-menu,.ws-menu,.settings-search-results,.listbox-list,.member-context-menu) { padding:6px; }
+:root :is(.channel-menu-item,.ws-menu-item,.settings-search-item,.listbox-option,.member-context-menu button) {
+  border-radius:var(--control-radius);
+  min-height:33px;
+  font-size:13px;
+  font-weight:500;
+}
+:root :is(.channel-menu-item,.ws-menu-item,.settings-search-item,.listbox-option,.member-context-menu button):is(:hover,:focus-visible):not(.danger,:disabled) {
+  background-color:var(--ui-hover);
+  color:var(--text-strong);
+}
+:root :is(.settings-search-item.active,.listbox-option[aria-selected=true]) {background:var(--ui-selected);}
+:root .ws-menu-item + .ws-menu-item {margin-top:1px;}
+:root .channel-menu-separator {border-color:var(--ui-rule);}
+#cirvo-emoji-picker .ep-search-field {background:var(--surface-input);border-radius:var(--control-radius);}
+#cirvo-emoji-picker .ep-categories {background:var(--surface-input);}
+#cirvo-emoji-picker .ep-emoji:hover {background:var(--ui-hover);}
+#cirvo-emoji-picker .ep-category[aria-current] {background:var(--ui-selected); color:var(--accent-ink); box-shadow:none;}
+#cirvo-emoji-picker .ep-toolbar {border-color:var(--ui-rule);}
+#cirvo-tooltip {background:var(--surface-popup); color:var(--text-strong); border:1px solid var(--ui-outline); border-radius:var(--control-radius);}

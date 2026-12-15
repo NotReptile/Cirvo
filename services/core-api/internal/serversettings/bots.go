@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/NotReptile/Cirvo/libs/shared-go/musicbot"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
@@ -23,24 +25,61 @@ type AssistantModel struct {
 }
 
 type Bots struct {
-	AssistantEnabled   bool             `json:"assistantEnabled"`
-	AssistantEndpoint  string           `json:"assistantEndpoint"`
-	AssistantModel     string           `json:"assistantModel"`
-	AssistantProvider  string           `json:"assistantProvider"`
-	AssistantModels    []AssistantModel `json:"assistantModels"`
-	MusicEnabled       bool             `json:"musicEnabled"`
-	MusicCatalogURL    string           `json:"musicCatalogUrl"`
-	MusicLibraryFolder string           `json:"musicLibraryFolder"`
+	AssistantEnabled    bool             `json:"assistantEnabled"`
+	AssistantEndpoint   string           `json:"assistantEndpoint"`
+	AssistantModel      string           `json:"assistantModel"`
+	AssistantProvider   string           `json:"assistantProvider"`
+	AssistantModels     []AssistantModel `json:"assistantModels"`
+	MusicEnabled        bool             `json:"musicEnabled"`
+	MusicBotName        *string          `json:"musicBotName,omitempty"`
+	MusicBotBanner      *string          `json:"musicBotBanner,omitempty"`
+	MusicAutoSave       *bool            `json:"musicAutoSave,omitempty"`
+	MusicShowUploader   *bool            `json:"musicShowUploader,omitempty"`
+	MusicCacheAvailable bool             `json:"musicCacheAvailable"`
+	MusicCatalogURL     string           `json:"musicCatalogUrl"`
+	MusicLibraryFolder  string           `json:"musicLibraryFolder"`
 }
 
 func LoadBots(ctx context.Context, db *postgres.Pool) (Bots, error) {
 	var s Bots
 	err := db.QueryRow(ctx, `select assistant_enabled, assistant_endpoint, assistant_model,
 		assistant_provider, assistant_models,
-		music_enabled, music_catalog_url, music_library_folder from server_settings where id = true`).Scan(
+		music_enabled, music_bot_name, music_bot_banner, music_auto_save, music_show_uploader,
+		music_catalog_url, music_library_folder from server_settings where id = true`).Scan(
 		&s.AssistantEnabled, &s.AssistantEndpoint, &s.AssistantModel, &s.AssistantProvider, &s.AssistantModels,
-		&s.MusicEnabled, &s.MusicCatalogURL, &s.MusicLibraryFolder)
+		&s.MusicEnabled, &s.MusicBotName, &s.MusicBotBanner, &s.MusicAutoSave, &s.MusicShowUploader,
+		&s.MusicCatalogURL, &s.MusicLibraryFolder)
 	return s, err
+}
+
+// Only built-in designs are valid. Older clients omit the field.
+func (s Bots) ValidateMusicBanner() error {
+	if s.MusicBotBanner == nil {
+		return nil
+	}
+	switch *s.MusicBotBanner {
+	case "vinyl", "orbit", "spectrum", "wave":
+		return nil
+	}
+	return errors.New("unknown music bot banner")
+}
+
+// Omission preserves the owner's value when a legacy client updates other settings.
+func (s *Bots) NormalizeMusicName() error {
+	if s.MusicBotName == nil {
+		return nil
+	}
+	name := strings.TrimSpace(*s.MusicBotName)
+	if name == "" {
+		name = musicbot.DefaultName
+	}
+	if utf8.RuneCountInString(name) > 32 || strings.IndexFunc(name, func(r rune) bool {
+		return !unicode.IsPrint(r) || r == utf8.RuneError
+	}) >= 0 {
+		return errors.New("music bot name must contain at most 32 printable characters")
+	}
+	s.MusicBotName = &name
+	return nil
 }
 
 func AssistantEnabled(ctx context.Context, db *postgres.Pool) (bool, error) {

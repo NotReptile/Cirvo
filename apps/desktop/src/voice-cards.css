@@ -1,0 +1,582 @@
+/* Participant and call surfaces. Size and stream placement remain in voice-stage.css and styles.css. */
+.voice-card-wash {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+  background: linear-gradient(132deg, var(--card-start, var(--accent)), var(--card-end, var(--accent-hover)));
+}
+.voice-card-wash[data-call-card=profile] {
+  background:
+    radial-gradient(ellipse at 5% 95%, color-mix(in srgb, var(--card-start, var(--accent)) 70%, transparent), transparent 86%),
+    radial-gradient(ellipse at 98% 0%, color-mix(in srgb, var(--card-end, var(--accent)) 66%, transparent), transparent 86%);
+}
+.voice-card-banner {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  background-color: var(--bg-elev);
+  background-size: cover;
+  background-position: center;
+}
+.voice-card-wash:has(.voice-card-banner) {
+  background: var(--surface-card);
+}
+.voice-tile-placeholder:has(.voice-card-wash) .voice-tile-custom-status {
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+}
+.voice-tile-placeholder:has(.voice-card-wash) .voice-tile-avatar-button,
+.profile-call-preview .avatar-pic {
+  box-shadow: 0 2px 12px #08091847, 0 0 0 4px #0e122438;
+}
+.voice-card-wash:is([data-call-card=horizon],[data-call-card=depth],[data-call-card=sakura],[data-call-card=emerald]) {
+  background:
+    radial-gradient(ellipse at 84% 120%, #fff6, transparent 47%),
+    radial-gradient(ellipse at 0 0, #fff2 5%, transparent 42%),
+    linear-gradient(132deg, var(--card-start), var(--card-end));
+}
+.voice-card-wash:is([data-call-card=moonlight],[data-call-card=singularity]) {
+  background:
+    radial-gradient(circle at 75% 23%, #fcffffcc .5px, transparent 1.2px) 0 0 / 31px 43px,
+    radial-gradient(circle at 35% 63%, #e6deff9c .6px, transparent 1.1px) 0 0 / 71px 59px,
+    radial-gradient(ellipse at 10% 112%, #cbc0ff45, transparent 53%),
+    linear-gradient(132deg, var(--card-start), var(--card-end));
+}
+.voice-card-wash:is([data-call-card=cyberpunk],[data-call-card=cassette]) {
+  background:
+    repeating-linear-gradient(0deg, #07042221 0 1px, transparent 1px 5px),
+    linear-gradient(117deg, transparent 12%, #62eafd33 12% 13%, transparent 13% 79%, #fc76cc33 79% 86%, transparent 86%),
+    linear-gradient(132deg, var(--card-start), var(--card-end));
+}
+.voice-card-wash:is([data-call-card=obsidian],[data-call-card=storm]) {
+  background:
+    linear-gradient(147deg, #eff4ff22 18%, transparent 18% 72%, #f5faff20 72% 82%, transparent 82%),
+    linear-gradient(132deg, var(--card-start), var(--card-end));
+}
+.voice-tile:not(.music-tile) .voice-tile-placeholder, .call-card, .call-bar { isolation: isolate; }
+/* Participant states. A green rim means that the microphone is active. */
+.voice-room, .call-bar, .call-video-overlay { --voice-active: color-mix(in srgb, #39ce89 84%, var(--accent-ink)); }
+.voice-room .voice-tile[data-voice-tile]:not(.music-tile) {
+  border-radius: calc(var(--ui-radius) + 1px);
+  border-color: var(--ui-rule);
+  box-shadow: var(--ui-highlight);
+}
+:root:not([data-layered-theme]) .voice-room .voice-tile[data-voice-tile]:not(.music-tile) {
+  background: var(--surface-card);
+}
+.voice-room .voice-tile[data-voice-tile]:not(.music-tile,.has-video) .voice-tile-video { visibility: hidden; }
+:root:not([data-layered-theme]) .voice-room .voice-tile[data-voice-tile]:not(.music-tile) .voice-tile-placeholder {
+  background: linear-gradient(135deg, var(--ui-hover), transparent 70%);
+}
+.voice-room .voice-tile .voice-tile-avatar-button {
+  background: transparent;
+  box-shadow: 0 2px 12px #0809181f;
+  border-radius: 50%;
+  padding: 0;
+  line-height: 0;
+}
+.voice-tile-avatar-button:focus-visible { outline-offset: 4px; }
+.voice-room .voice-tile-custom-status {
+  padding: 3px 8px;
+  color: var(--text);
+  background: color-mix(in srgb,var(--surface-input) 72%,transparent);
+  border-radius: 9px;
+  font-size: 13px;
+}
+.voice-room .voice-tile[data-voice-tile]:not(.music-tile) .voice-tile-overlay {
+  min-height: 26px;
+  padding: 4px 9px;
+  border-radius: var(--control-radius);
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  color: var(--text);
+}
+.voice-room .voice-tile[data-voice-tile]:is(.has-video, :has(.voice-card-wash)) .voice-tile-overlay {
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+}
+.voice-tile[data-voice-tile]:not(.music-tile) .voice-dot { display: none; }
+.voice-room .voice-tile[data-voice-tile].speaking:not(.music-tile),
+.call-video-overlay .call-video-tile.speaking {
+  border-color: var(--voice-active);
+  box-shadow: 0 0 0 1px var(--voice-active);
+}
+.voice-room .voice-tile[data-voice-tile].speaking:not(.music-tile)::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: var(--ui-radius);
+  box-shadow: inset 0 0 0 1px var(--voice-active);
+  pointer-events: none;
+}
+.voice-room .voice-tile[data-voice-tile].speaking:not(.music-tile) .avatar-pic { box-shadow: none; }
+.voice-tile[data-voice-tile]:not(.music-tile).speaking .voice-dot {
+  display: inline-block;
+  background: var(--voice-active);
+  width: 3px;
+  height: 13px;
+  margin-inline: 5px;
+  border-radius: 2px;
+  box-shadow: -4px 0 0 -0.5px var(--voice-active), 4px 0 0 -0.5px var(--voice-active);
+  clip-path: polygon(-150% 27%,0 27%,0 0,100% 0,100% 18%,250% 18%,250% 75%,100% 75%,100% 100%,0 100%,0 73%,-150% 73%);
+}
+.voice-room .voice-tile-audio-status { color: var(--text-channel); }
+.voice-room .voice-tile-overlay .voice-name { line-height: 1.4; font-weight: 550; }
+.voice-room .voice-strip-tiles { justify-content: safe center; scrollbar-width: thin; }
+.voice-strip-tiles .voice-tile .voice-tile-overlay { bottom: 5px; inset-inline-start: 5px; max-width: calc(100% - 10px); }
+.voice-strip-tiles .voice-tile .voice-tile-custom-status { display: none; }
+@container (max-width: 220px) {
+  .voice-room .voice-tile[data-voice-tile]:not(.music-tile) .voice-tile-overlay {
+    gap: 4px; min-height: 21px; padding: 2px 6px; font-size: 11px;
+  }
+}
+
+/* The stream is still rendered with object-fit:contain; only controls float above it. */
+.voice-room .voice-tile[data-voice-stream] { border-radius: var(--control-radius); border: 0; box-shadow: none; }
+.voice-room .voice-screen-caption {
+  inset-inline-start: 8px;
+  background: #101117bf;
+  border: 0;
+  border-radius: 8px;
+  color: #fff;
+}
+.voice-room .voice-tile[data-voice-stream] .voice-tile-tools {
+  gap: 2px;
+  padding: 3px;
+  background: #11131ed9;
+  border-radius: 11px;
+  box-shadow: inset 0 0 0 1px #ffffff20;
+}
+.voice-room .voice-tile[data-voice-stream] .voice-tile-tool {
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  width: 30px;
+  height: 28px;
+  color: #f7f8ff;
+}
+.voice-room .voice-tile[data-voice-stream] .voice-tile-tool:is(:hover,:focus-visible) { background: #ffffff29; }
+.voice-room .voice-tile[data-voice-stream] .voice-tile-tool[aria-pressed=true] {
+  background: var(--accent);
+  color: var(--on-accent,#fff);
+}
+.voice-floating-videos .voice-floating-card {
+  background: var(--surface-popup);
+  border: 1px solid var(--ui-outline);
+  border-radius: var(--ui-radius);
+  box-shadow: var(--ui-shadow);
+}
+.voice-floating-videos .voice-floating-card header { background: transparent; color: var(--text); font-weight: 550; }
+.voice-floating-videos .voice-floating-card header button { border-radius: var(--control-radius); color: var(--text); }
+.voice-floating-videos .voice-floating-card header button:hover { background: var(--ui-hover); }
+.voice-fullscreen .voice-fullscreen-dock,
+.voice-fullscreen .voice-fullscreen-people,
+.voice-fullscreen .voice-fullscreen-exit {
+  border-color: #ffffff25;
+  border-radius: var(--ui-radius);
+  background: #10131fe8;
+}
+.voice-fullscreen .voice-fullscreen-dock button { border-radius: var(--control-radius); }
+.voice-fullscreen .voice-fullscreen-exit:hover { background: #282d3c; }
+
+/* Shared call controls */
+.voice-room .voice-room-actions:not(:has(> #voice-join)), .call-bar, .call-card {
+  background: var(--surface-popup);
+  border: 1px solid var(--ui-outline);
+  border-radius: calc(var(--ui-radius) + 4px);
+  box-shadow: var(--ui-highlight), 0 5px 16px #08112214;
+}
+.voice-room .voice-room-actions:not(:has(> #voice-join)) {
+  max-width: 100%;
+  gap: 6px;
+  padding: 7px;
+}
+.voice-room .voice-room-actions .call-icon-btn { width: 40px; height: 40px; }
+:is(.voice-room-actions,.call-bar-actions) .call-icon-btn {
+  border-radius: var(--ui-radius);
+  background: var(--ui-hover);
+  color: var(--text);
+}
+:is(.voice-room-actions,.call-bar-actions) .call-icon-btn:hover:enabled { background: var(--ui-selected); }
+:is(.voice-room-actions,.call-bar-actions) .call-icon-btn.active { color: var(--accent-ink); background: var(--ui-selected); }
+:is(.voice-room-actions,.call-bar-actions) .call-icon-btn:is(.active):hover:enabled { background: color-mix(in srgb,var(--accent) 32%, var(--ui-hover)); }
+:is(.voice-room-actions,.call-bar-actions) .call-icon-btn.danger {
+  color: color-mix(in srgb,var(--danger) 77%,var(--text));
+  background: color-mix(in srgb,var(--danger) 16%,transparent);
+}
+:is(.voice-room-actions,.call-bar-actions) .call-icon-btn.danger:hover:enabled { background: color-mix(in srgb,var(--danger) 24%,transparent); }
+:is(.voice-room-actions,.call-bar-actions) .call-icon-btn.hangup { width: 48px; }
+:is(.voice-room-actions,.call-bar-actions) .listbox-trigger {
+  height: 34px;
+  border-radius: var(--control-radius);
+  background: var(--surface-input);
+  border-color: var(--ui-rule);
+  font-variant-numeric: tabular-nums;
+}
+:is(.voice-room-actions,.call-bar-actions) .listbox-trigger:hover { border-color: var(--ui-outline); }
+.voice-room .voice-actions-sep { margin-inline: 3px; background: var(--ui-outline); }
+:root:not([data-layered-theme]) .shell .voice-hero {
+  background: radial-gradient(ellipse at 50% 34%, color-mix(in srgb, var(--accent) 11%, transparent), transparent 63%);
+}
+.shell .voice-hero { overflow: auto; }
+.voice-hero-card { width: min(440px, 100%); }
+.voice-hero-symbol {
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  margin: 0 auto 28px;
+  background: var(--ui-selected);
+  color: var(--accent-ink);
+  box-shadow: 0 0 0 12px color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.voice-hero-card .voice-hero-title { font-size: clamp(24px, 2.4vw, 34px); font-weight: 650; color: var(--text-strong); }
+.voice-hero-card .voice-hero-subtitle { color: var(--text-channel); }
+.voice-hero-card .voice-hero-cta { min-height: 42px; border-radius: var(--ui-radius); }
+
+/* Direct calls and incoming alerts */
+.call-card {
+  position: relative;
+  width: min(340px, calc(100vw - 32px));
+  min-width: 0;
+  overflow: hidden;
+  padding: 17px;
+  box-shadow: var(--ui-shadow);
+}
+.call-card .call-card-body { gap: 14px; margin: 0; }
+.call-card-body > :last-child { min-width: 0; }
+.call-card .call-status { color: var(--text-strong); font-size: 15px; font-weight: 650; }
+.call-card .call-card-extra {
+  color: var(--text-channel);
+  font-size: 13px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.call-card .call-card-extra b { color: var(--text); font-weight: 550; }
+.call-card .call-footer { margin-top: 16px; }
+.call-card .call-footer button {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border-radius: var(--control-radius);
+  font-size: 14px;
+  font-weight: 600;
+  min-height: 38px;
+}
+.call-card .call-accept { background: #21795a; }
+.call-card .call-accept:hover { background: #196047; }
+.call-card .call-reject { background: #bd354b; }
+.call-card .call-reject:hover { background: #a61f36; }
+.call-bar {
+  margin-inline: var(--prefs-gap, 8px);
+  border-radius: var(--ui-radius) var(--ui-radius) 0 0;
+  border-bottom: 0;
+  padding-inline: 12px;
+}
+.call-bar-info > .voice-card-wash {
+  max-width: min(58%, 560px);
+  border-start-start-radius: var(--ui-radius);
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, #000 0 15%, transparent);
+}
+.call-bar-info:has(.voice-card-wash) .call-bar-name,
+.call-card:has(.voice-card-wash) .call-card-body {
+  padding: 4px 10px;
+  border-radius: var(--control-radius);
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+}
+.call-card:has(.voice-card-wash) .call-card-body { width: fit-content; max-width: 100%; padding: 8px; }
+.call-bar .call-bar-title { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-bar .call-bar-meta { color: var(--text-channel); font-size: 12px; }
+.call-bar .call-bar-timer { color: var(--text-channel); }
+.call-bar .call-via.direct { color: color-mix(in srgb, #299f6e 68%, var(--text)); }
+.call-bar .call-via.relay { color: color-mix(in srgb, var(--warn) 62%, var(--text)); }
+.call-video-stack .call-video-tile {
+  border-radius: var(--ui-radius);
+  box-shadow: var(--ui-shadow);
+  border: 1px solid var(--ui-outline);
+}
+.call-video-stack .call-video-tile.speaking { border: 2px solid var(--voice-active); box-shadow: var(--ui-shadow); }
+.call-video-stack .call-video-tile.self { border-radius: var(--control-radius); }
+@media (max-width: 850px) {
+  .voice-room .voice-room-actions:not(:has(> #voice-join)) { padding: 6px; gap: 4px; }
+  .voice-room .voice-room-actions .call-icon-btn { height: 36px; width: 36px; }
+  .call-bar .call-bar-actions { gap: 4px; }
+  .call-bar .call-bar-actions .call-icon-btn { width: 33px; height: 33px; }
+}
+/* Cirvo picker for native screen/window sharing. Keep the sources scrollable
+   while the confirmation button stays in reach on a small laptop display. */
+.ssp-backdrop { background: #07091473; }
+.ssp-backdrop .ssp-card {
+  background: var(--surface-popup);
+  border-color: var(--ui-outline);
+  border-radius: calc(var(--ui-radius) + 4px);
+  width: min(748px, 94vw);
+  max-height: 90dvh;
+  box-shadow: var(--ui-shadow);
+}
+.ssp-card .ssp-header { border: 0; padding: 17px 18px 12px 22px; }
+.ssp-card .ssp-header h2 { font-size: 17px; }
+.ssp-card .ssp-close {
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: var(--control-radius);
+  color: var(--text-channel);
+}
+.ssp-card .ssp-close:hover { background: var(--ui-hover); }
+.ssp-card .ssp-tabs {
+  background: var(--surface-input);
+  border: 1px solid var(--ui-rule);
+  border-radius: calc(var(--control-radius) + 4px);
+  align-self: flex-start;
+  padding: 3px;
+  margin-inline: 20px;
+}
+.ssp-card .ssp-tab, .ssp-card .ssp-footer button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 0;
+  font-size: 13px;
+  font-weight: 580;
+  border-radius: var(--control-radius);
+  color: var(--text-channel);
+}
+.ssp-card .ssp-tab:hover, .ssp-card .ssp-footer button.ghost:hover { background: var(--ui-hover); color: var(--text); }
+.ssp-card .ssp-tab.active { background: var(--ui-selected); color: var(--text-strong); }
+.ssp-card .ssp-tab.active svg { color: var(--accent-ink); }
+.ssp-card .ssp-grid {
+  flex: 1 1 auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  grid-template-columns: repeat(auto-fill, minmax(min(190px, 100%), 1fr));
+  padding: 18px 20px;
+  gap: 12px;
+}
+.ssp-card .ssp-source {
+  min-width: 0;
+  padding: 6px 6px 10px;
+  background: var(--surface-card);
+  gap: 5px;
+  border-radius: var(--ui-radius);
+  border: 1px solid var(--ui-outline);
+}
+.ssp-card .ssp-source:hover {
+  border-color: color-mix(in srgb, var(--text-channel) 54%, transparent);
+  background: var(--ui-hover);
+}
+.ssp-card .ssp-source.selected {
+  border-color: var(--ui-focus);
+  box-shadow: inset 0 0 0 1px var(--ui-focus);
+  background: var(--ui-selected);
+}
+.ssp-card .ssp-source:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 3px; }
+.ssp-card .ssp-thumb {
+  position: relative;
+  color: #b7c1d9;
+  background: radial-gradient(ellipse at 70% 12%,#2b334b,#101219);
+  border-radius: var(--control-radius);
+}
+.ssp-card .ssp-mark { display: none; }
+.ssp-card .selected .ssp-mark {
+  display: grid;
+  position: absolute;
+  top: 7px;
+  inset-inline-end: 7px;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border-radius: 50%;
+  color: var(--on-accent,#fff);
+  background: var(--accent);
+  box-shadow: 0 1px 5px #0e10186b, 0 0 0 1px #ffffff94;
+}
+.ssp-card .ssp-name {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  padding: 0 5px;
+  margin-top: 3px;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: 13px;
+  font-weight: 580;
+  line-height: 1.34;
+}
+.ssp-card .ssp-source small {
+  margin-top: auto;
+  padding-inline: 5px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-channel);
+}
+.ssp-card .ssp-audio-toggle { border-color: var(--ui-rule); padding: 12px 20px 6px; }
+.ssp-card .ssp-footer { padding: 12px 20px 18px; border: 0; flex-wrap: wrap; }
+.ssp-card .ssp-footer button { min-height: 36px; }
+.ssp-card .ssp-footer button.primary { color: var(--on-accent,#fff); }
+.ssp-card .ssp-footer button.ghost { background: transparent; color: var(--text); }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-motion-paused],[data-capture-active]) :is(.ssp-source, .voice-tile-tool, .call-icon-btn) {
+    transition: background-color .15s var(--ease-ui), border-color .15s var(--ease-ui), color .15s var(--ease-ui);
+  }
+}
+@media (max-height: 540px) {
+  .ssp-card .ssp-header { padding-block: 9px; }
+  .ssp-card .ssp-footer { padding-block: 7px 10px; }
+  .ssp-card .ssp-grid { padding-block: 12px; }
+}
+/* Subscription controls live outside the video grid until the user watches.
+   An available share never displaces a currently selected or pinned one. */
+.voice-watch-group {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 34px;
+  padding: 3px;
+  border-radius: calc(var(--control-radius) + 3px);
+  background: var(--surface-input);
+  border: 1px solid var(--ui-rule);
+  margin-inline-start: auto;
+}
+.voice-watch-count {
+  min-width: 48px;
+  padding-inline: 5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  font-weight: 580;
+  color: var(--text-channel);
+  font-size: 12px;
+}
+.voice-watch-group > button.ghost {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 9px;
+  min-height: 27px;
+  border: 0;
+  color: var(--text);
+  background: transparent;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 580;
+}
+.voice-watch-group > button[data-voice-watch-all=yes]:enabled { background: var(--ui-selected); color: var(--accent-ink); }
+.voice-watch-group > button.ghost:hover:enabled { background: var(--ui-hover); color: var(--text-strong); }
+.voice-watch-group > button.ghost:disabled { opacity: .53; }
+.voice-tile .voice-watch-start {
+  position: absolute;
+  z-index: 3;
+  top: 10px;
+  inset-inline-end: 10px;
+  min-height: 30px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 11px 5px 7px;
+  border-radius: var(--control-radius);
+  background: var(--surface-popup);
+  border: 1px solid var(--ui-outline);
+  color: var(--text);
+  box-shadow: var(--ui-highlight), 0 2px 6px #060e2026;
+}
+.voice-tile .voice-watch-start svg { fill: currentColor; color: var(--accent-ink); }
+.voice-tile .voice-watch-start:is(:hover,:focus-visible) {
+  background: var(--accent);
+  color: var(--on-accent,#fff);
+  border-color: transparent;
+}
+.voice-tile .voice-watch-start:is(:hover,:focus-visible) svg { color: inherit; }
+.voice-room .voice-tile[data-voice-stream] [data-voice-unwatch]:is(:hover,:focus-visible) {
+  background: #bd354b;
+}
+.voice-room .voice-strip-tiles .voice-tile[data-voice-stream] .voice-tile-tools {
+  top: 4px;
+  right: 4px;
+  padding: 2px;
+  gap: 1px;
+}
+.voice-room .voice-strip-tiles .voice-tile[data-voice-stream] .voice-tile-tool { width: 25px; height: 25px; }
+.voice-room .voice-strip-tiles .voice-tile[data-voice-stream] .voice-tile-tool svg { width: 15px; height: 15px; }
+.voice-volume-menu {
+  border-radius: var(--ui-radius);
+  padding: 10px 12px;
+  min-width: 260px;
+  max-width: min(280px, 96vw);
+}
+.voice-volume-menu .channel-menu-header { max-width: 100%; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+.voice-volume-menu .voice-volume-value { color: var(--accent-ink); font-variant-numeric: tabular-nums; }
+@container (max-width: 270px) {
+  .voice-tile .voice-watch-start { top: 6px; inset-inline-end: 6px; width: 29px; min-height: 26px; padding: 0; }
+  .voice-tile .voice-watch-start span { display: none; }
+}
+@media (max-width: 940px) {
+  .voice-watch-group > button.ghost span { display: none; }
+  .voice-watch-group > button.ghost { padding-inline: 7px; }
+}
+.voice-watch-group { anchor-name: --voice-watch-group; }
+.voice-presenters {
+  box-sizing: border-box;
+  position: fixed;
+  inset: 64px 14px auto auto;
+  margin: 0;
+  padding: 8px;
+  min-width: min(292px, 94vw);
+  max-width: min(356px, 94vw);
+  max-height: min(410px, 72vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--ui-radius);
+  background: color-mix(in srgb, var(--surface-popup) 70%, var(--bg-elev));
+  border: 1px solid var(--ui-outline);
+  color: var(--text);
+  box-shadow: var(--ui-shadow);
+}
+@supports (position-anchor: --voice-watch-group) {
+  .voice-presenters {
+    position-anchor: --voice-watch-group;
+    inset: calc(anchor(bottom) + 10px) anchor(right) auto auto;
+  }
+}
+.voice-presenters strong {
+  display: block;
+  padding: 5px 8px 9px;
+  color: var(--text-channel);
+  font-size: 13px;
+}
+.voice-watch-group .voice-watch-row {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  gap: 7px;
+  padding: 8px;
+  background: transparent;
+  border: 0;
+  color: var(--text);
+}
+.voice-presenters .voice-watch-row { width: 100%; }
+.voice-watch-group .voice-watch-row svg { flex: none; }
+.voice-watch-group .voice-watch-row bdi {
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.voice-watch-group .voice-watch-row span {
+  margin-inline-start: auto;
+  font-size: 12px;
+  font-weight: 580;
+  color: var(--accent-ink);
+}
+.voice-watch-group .voice-watch-row:hover { background: var(--ui-selected); }
+@media (max-width: 940px) {
+  .voice-watch-group > .voice-watch-row bdi { max-width: 11ch; }
+}

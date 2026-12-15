@@ -87,6 +87,24 @@ describe("RemoteAudioRouter", () => {
     expect(gains[1].gain.value).toBe(0.5);
   });
 
+  it("attenuates only music before applying output gain, with fine steps and immediate silence", () => {
+    const { ctx, gains } = fakeContext();
+    const router = new RemoteAudioRouter({ createContext: () => ctx, createHolder: () => null });
+    router.setOutput({volume:.5});
+    router.sync([
+      {id:"normal", track:track("peer"), volume:1},
+      {id:"bot", track:track("music"), volume:.38, music:true}
+    ]);
+    expect(gains[0].gain.value).toBe(.5);
+    expect(gains[1].gain.value).toBeCloseTo(.38 ** 4 * .5, 6);
+    router.setVolume("bot", .39);
+    expect(gains[1].gain.value).toBeCloseTo(.39 ** 4 * .5, 6);
+    router.setOutput({deafened:true});
+    expect(gains[1].gain.value).toEqual(0);
+    router.setOutput({deafened:false});
+    expect(gains[1].gain.value).toBeCloseTo(.39 ** 4 * .5, 6);
+  });
+
   it("does not recreate a node while the same track stays and only updates its gain", () => {
     const { ctx, gains } = fakeContext();
     const router = new RemoteAudioRouter({ createContext: () => ctx, createHolder: () => null });

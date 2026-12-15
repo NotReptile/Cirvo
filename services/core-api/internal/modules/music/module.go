@@ -31,10 +31,12 @@ type Module struct {
 	cacheFolder string
 	cacheAt     time.Time
 	tracks      []musicbot.Track
+	library     *libraryControl
 }
 
 func NewModule(db *postgres.Pool) *Module {
-	return &Module{db: db, localDir: os.Getenv("CIRVO_MUSIC_LIBRARY_DIR"), remoteSlots: make(chan struct{}, 4)}
+	return &Module{db: db, localDir: os.Getenv("CIRVO_MUSIC_LIBRARY_DIR"), remoteSlots: make(chan struct{}, 4),
+		library: newLibraryControl(os.Getenv("CIRVO_MUSIC_CONTROL_SOCKET"))}
 }
 
 func (m *Module) RegisterRoutes(router routing.Router) {
@@ -44,6 +46,7 @@ func (m *Module) RegisterRoutes(router routing.Router) {
 	router.Protected("PUT /api/v1/channels/{channelId}/music", m.handlePlay)
 	router.Protected("PATCH /api/v1/channels/{channelId}/music", m.handleControl)
 	router.Protected("DELETE /api/v1/channels/{channelId}/music", m.handleStop)
+	router.Protected("DELETE /api/v1/channels/{channelId}/music/library/{trackId}", m.handleRemoveRecording)
 	router.Protected("POST /api/v1/channels/{channelId}/music/move", m.handleMove)
 }
 
@@ -54,8 +57,12 @@ func (m *Module) handleConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sharedhttp.WriteJSON(w, http.StatusOK, struct {
-		Enabled bool `json:"enabled"`
-	}{Enabled: cfg.MusicEnabled && ice.SFUEnabled()})
+		libraryOptions
+		Enabled        bool    `json:"enabled"`
+		MusicBotName   *string `json:"musicBotName"`
+		MusicBotBanner *string `json:"musicBotBanner"`
+	}{libraryOptions: publicLibraryOptions(cfg, m.librarySnapshot(r.Context())),
+		Enabled: cfg.MusicEnabled && ice.SFUEnabled(), MusicBotName: cfg.MusicBotName, MusicBotBanner: cfg.MusicBotBanner})
 }
 
 func (m *Module) authorize(w http.ResponseWriter, r *http.Request) (uuid.UUID, uuid.UUID, serversettings.Bots, bool) {
@@ -150,6 +157,7 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	var tracks []musicbot.Track
 	var onlineUnavailable bool
+	library := m.librarySnapshot(r.Context())
 	if r.URL.Query().Has("query") {
 		var err error
 		tracks, err = m.catalog(r.Context(), cfg)
@@ -179,12 +187,21 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 		unavailable(w, r)
 		return
 	}
+	limit := 40
+	if query == "" && r.URL.Query().Get("library") == "all" {
+		limit = len(tracks)
+	}
 	result := struct {
+		libraryOptions
 		Items             []musicbot.Track `json:"items"`
 		Playing           *currentTrack    `json:"playing,omitempty"`
 		Queue             []musicbot.Track `json:"queue"`
 		OnlineUnavailable bool             `json:"onlineUnavailable,omitempty"`
-	}{Items: musicbot.Search(tracks, query, 40), Queue: make([]musicbot.Track, 0), OnlineUnavailable: onlineUnavailable}
+		LibraryRevision   string           `json:"libraryRevision,omitempty"`
+		Downloads         []download       `json:"downloads,omitempty"`
+	}{libraryOptions: publicLibraryOptions(cfg, library),
+		Items: musicbot.Search(tracks, query, limit), Queue: make([]musicbot.Track, 0), OnlineUnavailable: onlineUnavailable,
+		LibraryRevision: library.Revision}
 	if err == nil {
 		result.Playing = &current
 		rows, err := m.db.Query(r.Context(), `select track_id, title, source, artwork, duration_ms, request_id::text from voice_music_queue
@@ -206,6 +223,13 @@ func (m *Module) handleSearch(w http.ResponseWriter, r *http.Request) {
 			unavailable(w, r)
 			return
 		}
+	}
+	if err := m.decorateLibrary(r.Context(), channelID, result.libraryOptions, result.Items); err != nil {
+		unavailable(w, r)
+		return
+	}
+	if library.Revision != "" {
+		result.Downloads = m.library.roomDownloads(channelID, current.Track, library.Downloads)
 	}
 	sharedhttp.WriteJSON(w, http.StatusOK, result)
 }
@@ -271,16 +295,27 @@ func (m *Module) queueTrack(w http.ResponseWriter, r *http.Request, channelID, s
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Serialize the channel cap and a settings change with playback requests.
-	var enabled bool
+	var enabled, keepCredit bool
 	var currentURL, currentFolder string
-	if err := tx.QueryRow(ctx, `select music_enabled, music_catalog_url, music_library_folder from server_settings
-		where id = true for update`).Scan(&enabled, &currentURL, &currentFolder); err != nil {
+	if err := tx.QueryRow(ctx, `select music_enabled, music_catalog_url, music_library_folder,
+		music_auto_save and music_show_uploader from server_settings
+		where id = true for update`).Scan(&enabled, &currentURL, &currentFolder, &keepCredit); err != nil {
 		unavailable(w, r)
 		return
 	}
 	if !enabled || currentURL != cfg.MusicCatalogURL || currentFolder != cfg.MusicLibraryFolder {
 		missing(w, r)
 		return
+	}
+	// A GET or PUT can have read the cached list before a concurrent
+	// removal acquired the same settings lock. Do not enqueue a stale file.
+	if track.Source == musicbot.Local {
+		file, openErr := musicbot.Open(ctx, m.localDir, "", track)
+		if openErr != nil {
+			missing(w, r)
+			return
+		}
+		_ = file.Close()
 	}
 	var count int
 	if err := tx.QueryRow(ctx, `select count(*) from voice_music_playback where channel_id <> $1`, channelID).Scan(&count); err != nil {
@@ -303,14 +338,29 @@ func (m *Module) queueTrack(w http.ResponseWriter, r *http.Request, channelID, s
 		sharedhttp.WriteError(w, r, http.StatusForbidden, sharedhttp.CodeAuthorizationDenied, "join voice channel first")
 		return
 	}
+	// A move changes the session responsible for playback. Retain the
+	// original contributor separately, only for opted-in online downloads.
+	var credit *uuid.UUID
+	if keepCredit && track.Source == musicbot.Remote && musicbot.IsSearchCatalog(currentURL) && m.library != nil {
+		actor := authctx.MustUserID(ctx)
+		if _, err := tx.Exec(ctx, `insert into music_contributors(user_id)
+			values($1) on conflict (user_id) do nothing`, actor); err != nil {
+			unavailable(w, r)
+			return
+		}
+		if err := tx.QueryRow(ctx, `select id from music_contributors where user_id=$1`, actor).Scan(&credit); err != nil {
+			unavailable(w, r)
+			return
+		}
+	}
 	var currentID uuid.UUID
 	err = tx.QueryRow(ctx, `select request_id from voice_music_playback where channel_id = $1 for update`, channelID).Scan(&currentID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		_, err = tx.Exec(ctx, `insert into voice_music_playback
-		(channel_id, request_id, requester_session_id, track_id, title, source, location, artwork, duration_ms)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			channelID, uuid.New(), sessionID, track.ID, track.Title, track.Source, track.Location, track.Artwork, track.DurationMS)
+		(channel_id, request_id, requester_session_id, track_id, title, source, location, artwork, duration_ms, contributor_id)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			channelID, uuid.New(), sessionID, track.ID, track.Title, track.Source, track.Location, track.Artwork, track.DurationMS, credit)
 	case err == nil:
 		var count int
 		if err := tx.QueryRow(ctx, `select count(*) from voice_music_queue where channel_id = $1`, channelID).Scan(&count); err != nil {
@@ -322,9 +372,9 @@ func (m *Module) queueTrack(w http.ResponseWriter, r *http.Request, channelID, s
 			return
 		}
 		_, err = tx.Exec(ctx, `insert into voice_music_queue
-			(channel_id, request_id, requester_session_id, track_id, title, source, location, artwork, duration_ms)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			channelID, uuid.New(), sessionID, track.ID, track.Title, track.Source, track.Location, track.Artwork, track.DurationMS)
+			(channel_id, request_id, requester_session_id, track_id, title, source, location, artwork, duration_ms, contributor_id)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			channelID, uuid.New(), sessionID, track.ID, track.Title, track.Source, track.Location, track.Artwork, track.DurationMS, credit)
 	}
 	if err != nil {
 		unavailable(w, r)
@@ -333,6 +383,9 @@ func (m *Module) queueTrack(w http.ResponseWriter, r *http.Request, channelID, s
 	if err := tx.Commit(ctx); err != nil {
 		unavailable(w, r)
 		return
+	}
+	if m.library != nil && currentID == uuid.Nil && track.Source == musicbot.Remote {
+		m.library.remember(channelID, track)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -394,9 +447,29 @@ func (m *Module) handleControl(w http.ResponseWriter, r *http.Request) {
 			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid music position")
 			return
 		}
-		_, err = m.db.Exec(ctx, `update voice_music_playback
+		// A repeated track has the same track_id but a different request_id.
+		// Match and rotate it in one write so a late seek can't move the next song.
+		var expected *uuid.UUID
+		if req.EntryID != uuid.Nil {
+			expected = &req.EntryID
+		}
+		next := uuid.New()
+		tag, seekErr := m.db.Exec(ctx, `update voice_music_playback
 			set request_id = $2, position_ms = $3, active_since = null, checkpoint_ms = null, requested_at = now()
-			where channel_id = $1`, channelID, uuid.New(), *req.Position)
+			where channel_id = $1 and ($4::uuid is null or request_id = $4)`, channelID, next, *req.Position, expected)
+		if seekErr != nil {
+			unavailable(w, r)
+			return
+		}
+		// Older clients omit entryId and expect an empty 204 response.
+		if expected != nil {
+			if tag.RowsAffected() == 0 {
+				sharedhttp.WriteError(w, r, http.StatusConflict, sharedhttp.CodeConflict, "playback changed")
+				return
+			}
+			sharedhttp.WriteJSON(w, http.StatusOK, map[string]uuid.UUID{"entryId": next})
+			return
+		}
 	case "skip", "clear":
 		err = m.editQueue(ctx, channelID, req.Action)
 	default:
@@ -458,6 +531,9 @@ func (m *Module) catalog(ctx context.Context, cfg serversettings.Bots) ([]musicb
 	remote, remoteErr := musicbot.ListRemote(ctx, cfg.MusicCatalogURL, "")
 	if (localErr != nil || remoteErr != nil) && len(local)+len(remote) == 0 {
 		return nil, errors.Join(localErr, remoteErr)
+	}
+	if m.library != nil {
+		musicbot.AttachCache(m.localDir, m.library.directory, local)
 	}
 	m.tracks = append(local, remote...)
 	m.cacheURL, m.cacheFolder, m.cacheAt = cfg.MusicCatalogURL, cfg.MusicLibraryFolder, time.Now()

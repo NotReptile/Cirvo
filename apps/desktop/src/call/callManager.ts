@@ -314,7 +314,8 @@ export class CallManager {
     this.applyAudioEnabled();
   }
 
-  setDeafened(value: boolean): void {
+  setDeafened(value: boolean, monitoringMic = false): void {
+    this.share.setMicMonitoring(monitoringMic);
     this.deafened = value;
     this.applyAudioEnabled();
   }

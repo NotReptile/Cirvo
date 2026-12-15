@@ -1,4 +1,5 @@
 import { renderMusicButton } from "./musicPlayer";
+import { musicAvatar, musicBotBanner, renderMusicBanner } from "./musicIdentity";
 import { participantVolumes } from "../../call/participantVolumes";
 import { remoteAudioRouter, type RemoteAudioSlot } from "../../call/remoteAudio";
 import { getOutputDeviceId, getOutputVolume } from "../../call/voiceSettings";
@@ -10,8 +11,9 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type { AttachmentDraft, Channel, PendingUpload } from "../types";
 import { renderScreenQualitySelect } from "./screenQuality";
+import { attachScreenSubscriptions, renderRemoteScreenTools, renderScreenSubscriptions, renderWatchButton } from "./screenSubscriptions";
 import { escapeHtml } from "../util/html";
-import { authorBadge, authorColorStyle, callIconButton, describePeer } from "./callView";
+import { authorBadge, authorColorStyle, callIconButton, describePeer, voiceCardBackdrop } from "./callView";
 import { channelPrefix } from "./channelView";
 import { channelAgeBadge } from "./channelAge";
 import { membersById } from "./indexes";
@@ -19,7 +21,7 @@ import { isDeafened } from "./loaders";
 import { resolveVoiceAppearance } from "./profileAppearance";
 import { renderAvatar, resolvePeerAvatarMediaId } from "./shell";
 import { resolveUserPresence } from "../presence";
-import { isVoiceSpeaking, refreshSpeakingIndicators } from "./speaking";
+import { isVoiceSpeaking, refreshSpeakingIndicators, setMusicMeterAudible } from "./speaking";
 import { voiceDragAttributes } from "./voiceParticipantDrag";
 import { openVoiceFullscreen, syncVoiceFullscreen } from "./voiceFullscreen";
 import {
@@ -55,9 +57,10 @@ export function voiceAudioBadges(p: {
   const deafened = self ? isDeafened() : p.selfDeafened;
   const badge = (key: string, glyph: "mic-off" | "headphones-off") =>
     `<span class="voice-tile-audio-status" role="img" aria-label="${t(key)}" data-tooltip="${t(key)}">${icon(glyph, {size: 14})}</span>`;
-  const mic = p.serverMuted ? "voice.tile.micServerMuted" : muted ? "voice.tile.micMuted" : "";
+  const mic = p.serverMuted || p.serverDeafened ? "voice.tile.micServerMuted"
+    : muted || deafened ? "voice.tile.micMuted" : "";
   const audio = p.serverDeafened ? "voice.tile.serverDeafened" : deafened ? "voice.tile.deafened" : "";
-  const local = !self && participantVolumes.isMuted(p.userId);
+  const local = !audio && !self && participantVolumes.isMuted(p.userId);
   return (mic ? badge(mic, "mic-off") : "") + (audio ? badge(audio, "headphones-off") : "")
     + (local ? badge("voice.tile.mutedForMe", "headphones-off") : "");
 }
@@ -78,9 +81,8 @@ export function renderVoiceChannelView(channel: Channel): string {
   const screenOn = joined && voice!.screenSharing;
 
   const isSelf = (sessionId: string) => selfSessionId !== null && sessionId === selfSessionId;
-  const isSharing = (p: (typeof participants)[number]): boolean =>
-    isStageScreenActive(p.sessionId, isSelf(p.sessionId) ? screenOn : !!p.screenSharing);
-  const streams = participants.filter(isSharing);
+  const streams = joined ? participants.filter(p =>
+    isStageScreenActive(p.sessionId, isSelf(p.sessionId) ? screenOn : !!p.screenSharing)) : [];
   pruneLayoutState(streams.map(p => p.sessionId));
   const pinnedId = getPinnedSession();
   const renderParticipant = (p: (typeof participants)[number]): string => {
@@ -94,10 +96,15 @@ export function renderVoiceChannelView(channel: Channel): string {
     const avatarMediaId = appearance.avatarMediaId ?? resolvePeerAvatarMediaId(p.userId);
     const speaking = joined && isVoiceSpeaking(p.sessionId);
     const drag = voiceDragAttributes(p, channel.id, self);
-    return `<div class="voice-tile${self ? " self" : ""}${speaking ? " speaking" : ""}" data-voice-stage-key="${escapeHtml(key)}" data-voice-tile="${escapeHtml(p.sessionId)}" data-voice-user="${escapeHtml(p.userId)}"${drag}>
+    const hasCamera = self ? cameraOn : p.cameraOn;
+    const fullCard = joined && participants.length <= 9;
+    const stillCard = streams.length > 0 || uiContext.state.callSnapshot?.screenSharing;
+    return `<div class="voice-tile${self ? " self" : ""}${speaking ? " speaking" : ""}${p.bot === "music" ? " music-tile" : ""}" data-voice-stage-key="${escapeHtml(key)}" data-voice-tile="${escapeHtml(p.sessionId)}" data-voice-user="${escapeHtml(p.userId)}"${drag}>
       <video class="voice-tile-video" ${tag} autoplay playsinline muted disablepictureinpicture></video>
-      <div class="voice-tile-placeholder">
-        <button type="button" class="voice-tile-avatar-button ghost" data-profile-user="${escapeHtml(p.userId)}" aria-label="${escapeHtml(t("menu.profile"))} ${escapeHtml(name)}">${renderAvatar({
+      <div class="voice-tile-placeholder"${stillCard ? " data-still-card" : ""}>
+        ${p.bot === "music" ? renderMusicBanner(musicBotBanner(), channel.id) : ""}
+        ${p.bot || hasCamera ? "" : voiceCardBackdrop(p.userId, fullCard)}
+        <button type="button" class="voice-tile-avatar-button ghost" data-profile-user="${escapeHtml(p.userId)}" aria-label="${escapeHtml(t("menu.profile"))} ${escapeHtml(name)}">${p.bot === "music" ? musicAvatar(88) : renderAvatar({
           avatarMediaId,
           fallbackText: name,
           sizePx: 88,
@@ -106,12 +113,13 @@ export function renderVoiceChannelView(channel: Channel): string {
         ${presence.customStatus ? `<span class="voice-tile-custom-status">${escapeHtml(presence.customStatus)}</span>` : ""}
       </div>
       <div class="voice-tile-overlay">
-        <span class="voice-dot"></span>
-        <button type="button" class="voice-name ghost" data-profile-user="${escapeHtml(p.userId)}"${authorColorStyle(p.userId, appearance)}>${escapeHtml(name)}${self ? ` ${t("voice.you")}` : ""}</button>
+        <span class="voice-dot" aria-hidden="true"></span>
+        <button type="button" class="voice-name ghost" data-profile-user="${escapeHtml(p.userId)}"${p.bot === "music" ? " data-music-name" : authorColorStyle(p.userId, appearance)}>${escapeHtml(name)}${self ? ` ${t("voice.you")}` : ""}</button>
         ${p.bot ? "" : authorBadge(p.userId, appearance)}
         ${p.bot === "music" ? `<span class="voice-music-playing" aria-label="${t("voice.music.playing")}" data-tooltip="${t("voice.music.playing")}">${icon("music", { size: 15 })}</span>` : ""}
         ${voiceAudioBadges(p, self)}
       </div>
+      ${joined && !self ? renderWatchButton(p, name) : ""}
     </div>`;
   };
 
@@ -142,6 +150,7 @@ export function renderVoiceChannelView(channel: Channel): string {
         <button type="button" class="voice-tile-tool ghost" data-voice-pin="${sid}" aria-pressed="${pinned}" data-tooltip="${pinLabel}" aria-label="${pinLabel}">${icon(pinned ? "pin-off" : "pin", { size: 16 })}</button>
         <button type="button" class="voice-tile-tool ghost" data-voice-fs="${key}" data-tooltip="${fullscreenLabel}" aria-label="${fullscreenLabel}">${icon("maximize", { size: 16 })}</button>
         <button type="button" class="voice-tile-tool ghost" data-voice-pip="${sid}" aria-pressed="${inPip}" data-tooltip="${pipLabel}" aria-label="${pipLabel}">${icon("pip", { size: 16 })}</button>
+        ${self ? "" : renderRemoteScreenTools(p, name)}
       </div>` : ""}
     </div>`;
   };
@@ -161,7 +170,7 @@ export function renderVoiceChannelView(channel: Channel): string {
         ${isArchived ? `<span class="channel-archived-badge">${t("chat.header.archived")}</span>` : ""}
         ${channel.topic ? `<span class="channel-header-sep">·</span><span class="channel-header-topic">${escapeHtml(channel.topic)}</span>` : ""}
       </div>
-      ${joined ? renderMusicButton() : ""}
+      ${joined ? renderScreenSubscriptions(voice) + renderMusicButton() : ""}
     </header>
   `;
 
@@ -171,6 +180,7 @@ export function renderVoiceChannelView(channel: Channel): string {
       ${header}
       <div class="voice-hero">
         <div class="voice-hero-card">
+          <div class="voice-hero-symbol" aria-hidden="true">${icon("channel-voice", {size: 34})}</div>
           <h1 class="voice-hero-title">${escapeHtml(channel.name)}</h1>
           <div class="voice-hero-subtitle">${escapeHtml(subtitle)}</div>
           ${
@@ -188,9 +198,7 @@ export function renderVoiceChannelView(channel: Channel): string {
 
   // Раскладка: 1 стрим — крупно; закреплённый — крупно + полоса миниатюр;
   // 2+ стрима — сетка равных плиток (см. voiceLayout.ts).
-  const plan = planStreamLayout(
-    participants.map((p) => ({ sessionId: p.sessionId, sharing: isSharing(p) })),
-  );
+  const plan = planStreamLayout(streams.map(p => ({ sessionId: p.sessionId, sharing: true })));
   const byId = (sid: string) => participants.find((p) => p.sessionId === sid)!;
   const participantTiles = participants.map(renderParticipant).join("");
   let tiles: string;
@@ -337,13 +345,14 @@ export function attachVoiceVideoStreams(): void {
   }
   // Speaking-indicator: создаём/обновляем analyser-узлы для всех участников
   // (включая себя), drop'аем для тех, кого больше нет в DOM.
-  refreshSpeakingIndicators(voiceLocal, callRemote);
+  refreshSpeakingIndicators(voiceLocal, callRemote, callLocal);
   attachVoiceTileFullscreen();
 }
 
 export function attachVoiceTileFullscreen(): void {
   syncVoiceFullscreen();
   const root = uiContext.rootEl;
+  attachScreenSubscriptions(root);
   delegate<HTMLElement, "dblclick">(root, "[data-voice-tile]", "dblclick", (event, tile) => {
     if ((event.target as Element).closest("button")) return;
     if (openVoiceFullscreen(root, tile)) closeVoicePip();
@@ -383,10 +392,11 @@ export function syncRemoteAudio(): void {
       slots.push({
         id: `voice:${p.sessionId}`,
         track: tracks.voice,
-        volume: serverDeafened || locallyMuted || p.serverMuted || p.serverDeafened ? 0 : participantVolumes.get(p.userId, "voice"),
+        music: p.bot === "music",
+        volume: serverDeafened || locallyMuted || p.serverMuted || p.serverDeafened ? 0 : participantVolumes.get(p.userId, p.bot === "music" ? "music" : "voice"),
       });
     }
-    if (tracks.screen) {
+    if (tracks.screen && p.watchingScreen !== false) {
       slots.push({
         id: `screen:${p.sessionId}`,
         track: tracks.screen,
@@ -397,12 +407,14 @@ export function syncRemoteAudio(): void {
   for (const track of uiContext.callMgr.getRemoteStream()?.getAudioTracks() ?? []) {
     slots.push({ id: `call:${track.id}`, track, volume: uiContext.state.voiceVolumes["call-remote"] ?? 1 });
   }
-  remoteAudioRouter.setOutput({
+  const output = {
     volume: getOutputVolume(),
     deafened: isDeafened(),
     sinkId: getOutputDeviceId() ?? "",
-  });
+  };
+  remoteAudioRouter.setOutput(output);
   remoteAudioRouter.sync(slots);
+  setMusicMeterAudible(!output.deafened && output.volume > 0 && slots.some(s => s.music && s.volume > 0));
 }
 
 export async function uploadFiles(files: File[]): Promise<void> {

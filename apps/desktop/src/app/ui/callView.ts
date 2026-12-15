@@ -1,16 +1,57 @@
 import { t } from "../i18n";
 import { renderScreenQualitySelect } from "./screenQuality";
 import { previewNotice } from "./localPreview";
+import { isCallSpeaking } from "./speaking";
 import { getAppearance } from "../appearance";
 import { icon } from "../icons";
 import { roleDisplayName } from "../roleName";
 import { uiContext } from "../state";
-import type { AuditDescription, AuditEntry } from "../types";
+import type { AuditDescription, AuditEntry, CallCardStyle, Me } from "../types";
+import { collectionById } from "../profileCollections";
 
 import { escapeHtml } from "../util/html";
 import { isDeafened } from "./loaders";
 import { resolveAuthorAppearance } from "./profileAppearance";
+import { dmsByPeer, membersById } from "./indexes";
 import { getUserColor, renderAvatar, resolvePeerAvatarMediaId } from "./shell";
+
+export function voiceCardBackdrop(userId: string | null, fullCard = true): string {
+  if (!userId) return "";
+  const me = uiContext.state.me;
+  const member = membersById().get(userId);
+  const peer = dmsByPeer().get(userId)?.peer;
+  const profile = me?.id === userId ? me : (uiContext.state.dmMode ? peer ?? member : member ?? peer)
+    ?? uiContext.peerProfileCache.get(userId);
+  return profile ? callCardBackground(profile, fullCard) : "";
+}
+
+export function callCardMode(style: CallCardStyle): string {
+  const id = style.callCard;
+  if (typeof id !== "string") return "glass";
+  if (id === "custom" && style.callCardMediaId) return id;
+  if (id && (id === "banner" || id === "profile" || collectionById(id))) return id;
+  return parseGradient(id) ? "colors" : "glass";
+}
+
+// Shared by preview, channel and direct call. Never render remote CSS or an
+// arbitrary URL. Room previews and large galleries use only the palette.
+export function callCardBackground(
+  profile: CallCardStyle & Pick<Me, "profileTheme" | "nameGradient" | "bannerColor" | "bannerMediaId">,
+  fullCard = true,
+  localImage = false,
+): string {
+  const mode = localImage && (profile.callCard === "custom" || profile.callCard === "banner")
+    ? profile.callCard : callCardMode(profile);
+  if (mode === "glass") return "";
+  const media = mode === "custom" ? profile.callCardMediaId : mode === "banner" ? profile.bannerMediaId : "";
+  const image = fullCard && (localImage || (media && /^[a-zA-Z0-9_-]+$/.test(media)));
+  const banner = image ? `<span class="voice-card-banner"${localImage ? "" : ` data-banner-media="${media}"`}></span>` : "";
+  const tint = profile.bannerColor && /^#[a-f0-9]{6}$/i.test(profile.bannerColor) ? profile.bannerColor : "";
+  const colors = collectionById(mode)?.palette ?? parseGradient(profile.callCard) ??
+    (mode === "banner" && tint ? [tint, tint] : parseGradient(profile.profileTheme) ?? parseGradient(profile.nameGradient));
+  const palette = colors ? `--card-start:${colors[0]};--card-end:${colors[1]}` : tint ? `--card-start:${tint}` : "";
+  return `<span class="voice-card-wash" data-call-card="${mode}" aria-hidden="true" style="${palette}">${banner}</span>`;
+}
 
 // Both the stage and self strip read the same manager snapshot.
 export function renderActiveCallAudioControls(): string {
@@ -30,6 +71,7 @@ export function renderCallOverlay(): string {
   const peerName = describePeer(snap.peerUserId);
   const avatarHtml = renderAvatar({
     avatarMediaId: resolvePeerAvatarMediaId(snap.peerUserId),
+    decoration: snap.peerUserId ? resolveAuthorAppearance(snap.peerUserId).avatarDecoration : undefined,
     fallbackText: peerName,
     sizePx: 36,
     className: "call-bar-avatar-pic",
@@ -41,20 +83,22 @@ export function renderCallOverlay(): string {
   // Incoming/outgoing/connecting/ended — компактная карточка справа снизу.
   // Active — full-width bar вдоль нижней грани с tiles над ним.
   if (snap.state === "active") {
+    const remoteSpeaking = isCallSpeaking("remote") ? " speaking" : "";
     return `
-      <div class="call-video-overlay" role="dialog">
+      <div class="call-video-overlay" role="dialog" aria-label="${t("call.active")}">
         <div class="call-video-stack">
-          <div class="call-video-tile remote">
+          <div class="call-video-tile remote${remoteSpeaking}">
             <video data-call-remote="1" autoplay playsinline muted></video>
           </div>
-          <div class="call-video-tile self">
+          <div class="call-video-tile self${isCallSpeaking("self") ? " speaking" : ""}">
             <video data-call-self="1" autoplay playsinline muted></video>
             ${snap.screenSharing ? previewNotice() : ""}
           </div>
         </div>
       </div>
       <div class="call-bar" role="region" aria-label="${t("call.active")}">
-        <div class="call-bar-info">
+        <div class="call-bar-info${remoteSpeaking}"${snap.screenSharing ? " data-still-card" : ""}>
+          ${voiceCardBackdrop(snap.peerUserId)}
           ${avatarHtml}
           <div class="call-bar-name">
             <button class="call-bar-title ghost" data-profile-user="${escapeHtml(snap.peerUserId)}">${escapeHtml(peerName)}</button>
@@ -105,12 +149,13 @@ export function renderCallOverlay(): string {
       break;
   }
   return `
-    <div class="call-overlay" role="dialog">
+    <div class="call-overlay" role="dialog" aria-labelledby="call-status-label">
       <div class="call-card">
+        ${voiceCardBackdrop(snap.peerUserId)}
         <div class="call-card-body">
           ${avatarHtml}
           <div>
-            <div class="call-status">${escapeHtml(title)}</div>
+            <div class="call-status" id="call-status-label">${escapeHtml(title)}</div>
             <div class="call-card-extra">${extra}</div>
           </div>
         </div>
@@ -201,7 +246,7 @@ export function parseGradient(
 export function nameGradientStyle(raw: string | undefined | null): string {
   const g = parseGradient(raw);
   if (!g) return "";
-  return ` style="background:linear-gradient(90deg,${g[0]},${g[1]});-webkit-background-clip:text;background-clip:text;color:transparent;"`;
+  return ` data-name-gradient style="--name-a:${g[0]};--name-b:${g[1]};background:linear-gradient(90deg,var(--name-ink-a,var(--name-a)),var(--name-ink-b,var(--name-b)));-webkit-background-clip:text;background-clip:text;color:transparent;"`;
 }
 
 // Wave 7 (I.19): эмодзи-бейдж после имени, label — в tooltip.
@@ -223,7 +268,9 @@ export function authorColorStyle(
   // I.5: цвета ролей можно выключить в Settings → Внешний вид.
   if (uiContext.state.dmMode || !getAppearance().roleColors) return "";
   const color = getUserColor(userId, appearance.role);
-  return color ? ` style="color:${escapeHtml(color)};"` : "";
+  return color && /^#[\da-f]{6}$/i.test(color)
+    ? ` data-role-ink style="--role-ink:${color};color:var(--visible-ink,var(--role-ink));"`
+    : "";
 }
 
 // Бейдж участника по userId (для чата/сайдбара).

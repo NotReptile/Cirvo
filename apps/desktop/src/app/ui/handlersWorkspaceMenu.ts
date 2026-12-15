@@ -4,6 +4,7 @@ import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
+import { announceAction } from "./helpers";
 import type { NotifLevel, PendingUpload, Workspace } from "../types";
 import { setWorkspaceNotifLevel } from "./loaders";
 import {
@@ -61,7 +62,7 @@ export function attachWorkspaceMenuRegion(): void {
       if (action === "copy-id") {
         try {
           await navigator.clipboard.writeText(id);
-          uiContext.state.status = t("chat.ui.workspaceIdCopied", { name: ws.name });
+          announceAction(t("chat.ui.workspaceIdCopied", { name: ws.name }));
         } catch {
           uiContext.state.status = t("chat.ui.copyFailed");
         }
@@ -122,7 +123,7 @@ export function attachWorkspaceMenuRegion(): void {
             uiContext.state.workspaces = uiContext.state.workspaces.map((w) =>
               w.id === id ? { ...w, avatarMediaId: updated.avatarMediaId } : w,
             );
-            uiContext.state.status = t("chat.ui.iconUpdated", { name: ws.name });
+            announceAction(t("chat.ui.iconUpdated", { name: ws.name }));
           } catch (err) {
             uiContext.state.status = describeError(err);
           }

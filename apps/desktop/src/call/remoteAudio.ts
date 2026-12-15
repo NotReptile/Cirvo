@@ -12,11 +12,12 @@
 // сам создаёт, обновляет и освобождает узлы. Слот пересоздаётся, если
 // трек сменился; завершённые треки пропускаются.
 
-import { clampVolume } from "./participantVolumes";
+import { clampVolume, musicGain } from "./participantVolumes";
 
 export interface RemoteAudioSlot {
   id: string;
   track: MediaStreamTrack;
+  music?: boolean;
   // 0..2, локальная громкость слота (без учёта общей громкости и deafen).
   volume: number;
 }
@@ -35,9 +36,10 @@ interface AudioNodeLike {
   disconnect(): void;
 }
 interface GainNodeLike extends AudioNodeLike {
-  gain: { value: number };
+  gain: Pick<AudioParam, "value"> & Partial<Pick<AudioParam, "cancelScheduledValues" | "setTargetAtTime" | "setValueAtTime">>;
 }
 export interface AudioContextLike {
+  readonly currentTime?: number;
   readonly destination: unknown;
   readonly state?: string;
   createMediaStreamSource(stream: MediaStream): AudioNodeLike;
@@ -61,6 +63,8 @@ export interface RemoteAudioRouterDeps {
 
 interface SlotNode {
   track: MediaStreamTrack;
+  music: boolean;
+  applied?: number;
   volume: number;
   source: AudioNodeLike;
   gain: GainNodeLike;
@@ -117,6 +121,7 @@ export class RemoteAudioRouter {
     for (const slot of slots) {
       const existing = this.nodes.get(slot.id);
       if (existing && existing.track === slot.track) {
+        existing.music = !!slot.music;
         this.setVolume(slot.id, slot.volume);
         continue;
       }
@@ -177,13 +182,15 @@ export class RemoteAudioRouter {
       const stream = new MediaStream([slot.track]);
       const source = ctx.createMediaStreamSource(stream);
       const gain = ctx.createGain();
+      // Настроить громкость до подключения исключает первый блок на полной мощности.
+      const node: SlotNode = { track: slot.track, music: !!slot.music, volume: clampVolume(slot.volume), source, gain, holder: null };
+      this.applyGain(node);
       source.connect(gain);
       gain.connect(ctx.destination);
       const holderFactory = this.deps.createHolder ?? defaultCreateHolder;
       const holder = holderFactory();
       if (holder) holder.srcObject = stream;
-      const node: SlotNode = { track: slot.track, volume: clampVolume(slot.volume), source, gain, holder };
-      this.applyGain(node);
+      node.holder = holder;
       this.nodes.set(slot.id, node);
     } catch {
       // Трек закрылся между проверкой и подключением — следующий sync подберёт заново.
@@ -209,7 +216,23 @@ export class RemoteAudioRouter {
   }
 
   private applyGain(node: SlotNode): void {
-    node.gain.gain.value = this.deafened ? 0 : node.volume * this.outputVolume;
+    const level = this.deafened ? 0 : (node.music ? musicGain(node.volume) : node.volume) * this.outputVolume;
+    if (node.applied === level) return;
+    const param = node.gain.gain;
+    const now = this.ctx?.currentTime ?? 0;
+    // Убираем щелчки при перетаскивании, но mute/deafen применяем немедленно.
+    param.cancelScheduledValues?.(now);
+    if (node.applied === undefined) {
+      // Задаём начальный уровень синхронно, до подключения к выходу.
+      param.value = level;
+    } else if (node.music && level > 0 && param.setTargetAtTime) {
+      param.setTargetAtTime(level, now, 0.012);
+    } else if (node.music && param.setValueAtTime) {
+      param.setValueAtTime(level, now);
+    } else {
+      param.value = level;
+    }
+    node.applied = level;
   }
 }
 

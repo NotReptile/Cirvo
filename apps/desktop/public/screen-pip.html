@@ -12,13 +12,16 @@
         position: absolute;
         inset: 0 0 auto;
         display: flex;
-        align-items: flex-start;
-        gap: 6px;
-        padding: 8px 8px 18px 12px;
-        background: linear-gradient(#101117e6, transparent);
+        align-items: center;
+        gap: 8px;
+        padding: 9px 10px 20px;
+        background: linear-gradient(#0b101bca, transparent);
         opacity: 0;
       }
       body:hover header, header:has(:focus-visible) { opacity: 1; }
+      @media (prefers-reduced-motion:no-preference) {
+        header { transition: opacity .15s ease-out; }
+      }
       [data-pip-caption] {
         flex: 1;
         display: flex;
@@ -30,20 +33,43 @@
         touch-action: none;
       }
       [data-pip-caption] > * { pointer-events: none; }
-      [data-pip-title] { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #e4e6ed; }
+      [data-pip-caption]:active { cursor: grabbing; }
+      [data-pip-title] {
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-weight: 600;
+        padding: 6px 11px;
+        border-radius: 9px;
+        background: #11141fde;
+        box-shadow: inset 0 0 0 1px #ffffff20;
+      }
+      [data-pip-title]:empty { display: none; }
+      [data-pip-title]::before {
+        content: "";
+        display: inline-block;
+        width: 13px;
+        height: 9px;
+        margin-inline-end: 8px;
+        border: 1.5px solid #d5c7ff;
+        border-radius: 3px;
+        box-shadow: 0 6px 0 -4px #d5c7ff;
+        vertical-align: 0;
+      }
       button {
         display: grid;
         place-items: center;
-        width: 28px;
-        height: 28px;
+        width: 30px;
+        height: 30px;
         padding: 0;
         border: 0;
-        border-radius: 6px;
-        background: #10111780;
+        border-radius: 50%;
+        background: #11141fde;
+        box-shadow: inset 0 0 0 1px #ffffff20;
         color: inherit;
         cursor: pointer;
       }
-      button:hover, button:focus-visible { background: #ffffff30; }
+      button:hover, button:focus-visible { background: #bc304b; }
       button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
     </style>
   </head>
@@ -51,7 +77,7 @@
     <video autoplay muted playsinline disablepictureinpicture></video>
     <header>
       <div data-pip-caption>
-        <span data-pip-title></span>
+        <span data-pip-title dir="auto"></span>
       </div>
       <button type="button" data-pip-close aria-label="Закрыть">
         <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">

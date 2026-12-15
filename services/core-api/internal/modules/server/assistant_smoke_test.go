@@ -65,9 +65,11 @@ func TestAssistantLifecycleOwnershipAndPublicStatus(t *testing.T) {
 	defer func() {
 		_, _ = db.Exec(context.Background(), `update server_settings
 			set assistant_enabled = $1, assistant_endpoint = $2, assistant_model = $3,
-			    assistant_provider = $4, assistant_models = $5::jsonb where id`,
+			    assistant_provider = $4, assistant_models = $5::jsonb, music_bot_name = $6,
+			    music_auto_save = $7, music_show_uploader = $8, music_bot_banner = $9 where id`,
 			original.AssistantEnabled, original.AssistantEndpoint, original.AssistantModel,
-			original.AssistantProvider, original.AssistantModels)
+			original.AssistantProvider, original.AssistantModels, original.MusicBotName,
+			original.MusicAutoSave, original.MusicShowUploader, original.MusicBotBanner)
 	}()
 	exec(`update server_settings set assistant_enabled = false, assistant_endpoint = '', assistant_model = '',
 		assistant_provider = 'chat_completions', assistant_models = '[]'::jsonb where id`)
@@ -123,6 +125,46 @@ func TestAssistantLifecycleOwnershipAndPublicStatus(t *testing.T) {
 	requireStatus(call(m.handleAssistantModels, *owner, http.MethodGet, "/?provider=ollama", nil), http.StatusOK)
 
 	next := original
+	botName := "  Кассета  "
+	enabled := true
+	t.Setenv("CIRVO_MUSIC_CONTROL_SOCKET", "")
+	next.MusicBotName = &botName
+	banner := "unknown"
+	next.MusicBotBanner = &banner
+	requireStatus(call(m.handleUpdateBots, *owner, http.MethodPut, "/", next), http.StatusBadRequest)
+	banner = "spectrum"
+	next.MusicAutoSave, next.MusicShowUploader = &enabled, &enabled
+	next.MusicCacheAvailable = true
+	requireStatus(call(m.handleUpdateBots, *owner, http.MethodPut, "/", next), http.StatusOK)
+	// Older clients can change unrelated settings without resetting the library.
+	next.MusicBotName = nil
+	next.MusicBotBanner = nil
+	next.MusicAutoSave, next.MusicShowUploader = nil, nil
+	requireStatus(call(m.handleUpdateBots, *owner, http.MethodPut, "/", next), http.StatusOK)
+	var saved serversettings.Bots
+	settings := call(m.handleGetBots, *owner, http.MethodGet, "/", nil)
+	requireStatus(settings, http.StatusOK)
+	if json.Unmarshal(settings.Body.Bytes(), &saved) != nil || saved.MusicBotName == nil || *saved.MusicBotName != "Кассета" {
+		t.Fatal("old client lost the customized music name")
+	}
+	if saved.MusicBotBanner == nil || *saved.MusicBotBanner != "spectrum" {
+		t.Fatal("old client lost the customized music banner")
+	}
+	if saved.MusicCacheAvailable || saved.MusicAutoSave == nil || !*saved.MusicAutoSave ||
+		saved.MusicShowUploader == nil || !*saved.MusicShowUploader {
+		t.Fatal("cache availability should be server-derived and preferences retained")
+	}
+	next.MusicBotName = new(string)
+	banner = "vinyl"
+	next.MusicBotBanner = &banner
+	next.MusicAutoSave, next.MusicShowUploader = new(bool), new(bool)
+	reset := call(m.handleUpdateBots, *owner, http.MethodPut, "/", next)
+	requireStatus(reset, http.StatusOK)
+	if json.Unmarshal(reset.Body.Bytes(), &saved) != nil || saved.MusicBotName == nil || *saved.MusicBotName != "Lyra" ||
+		saved.MusicBotBanner == nil || *saved.MusicBotBanner != banner ||
+		saved.MusicAutoSave == nil || *saved.MusicAutoSave || saved.MusicShowUploader == nil || *saved.MusicShowUploader {
+		t.Fatal("explicit reset failed")
+	}
 	next.AssistantEnabled = true
 	next.AssistantProvider = serversettings.AssistantOllama
 	next.AssistantModel = "private/qa:latest"

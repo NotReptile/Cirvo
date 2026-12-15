@@ -202,7 +202,7 @@ test("web fallback returns online on app input and preserves manual idle, DND an
   expect(writes.slice(2)).toEqual(manual.map(mode => ({ mode })));
 });
 
-test("status choices save instantly and the separate text field autosaves, submits and clears", async ({ page }) => {
+test("status stays in the self profile and keeps the timer grid stable, even online", async ({ page }) => {
   await page.evaluate(() => localStorage.setItem("cirvo:locale", "en"));
   await page.reload();
   await page.waitForFunction(() => "__CIRVO_QA__" in window);
@@ -213,54 +213,124 @@ test("status choices save instantly and the separate text field autosaves, submi
   });
   const writes = await mockStatus(page, { presenceMode: "idle" });
   await page.locator("#open-self-profile").click();
-  await page.getByRole("button", { name: "Change status (Idle)" }).hover();
+  const profile = page.locator(".self-profile");
+  const opener = profile.getByRole("button", { name: "Change status (Idle)" });
+  await opener.hover();
+  await expect(profile.locator(".status-menu")).toHaveCount(0);
+  await opener.click();
   const menu = page.getByRole("dialog", { name: "My status" });
-  await expect(menu.getByRole("radio", { name: "Idle" })).toBeChecked();
-  for (const size of [{ width: 1280, height: 800 }, { width: 800, height: 600 }]) {
+  await expect(page.getByRole("dialog")).toHaveCount(1);
+  await expect(menu.getByRole("radio", { name: "Idle" })).toBeFocused();
+  const durations = menu.locator(".status-duration-list button");
+  const mode = (value: string) => menu.locator('[data-status-mode="' + value + '"]');
+  const duration = (minutes: number) => menu.locator('[data-minutes="' + minutes + '"]');
+  await mode("invisible").click();
+  await duration(15).click();
+  for (const size of [{ width: 1280, height: 800 }, { width: 800, height: 600 }, { width: 360, height: 560 }]) {
     await page.setViewportSize(size);
     await expect.poll(async () => {
       const box = await menu.boundingBox();
       return box && Math.min(box.x, box.y, size.width - box.x - box.width, size.height - box.y - box.height);
     }).toBeGreaterThanOrEqual(7);
+    const layout = () => menu.evaluate(el => [el, ...el.querySelectorAll(".status-menu button, .status-menu input")].map(node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return { x, y, width, height };
+    }));
+    const before = await layout();
+    await mode("online").click();
+    await expect(durations).toHaveCount(6);
+    for (const button of await durations.all()) {
+      await expect(button).toBeVisible();
+      await expect(button).toBeDisabled();
+    }
+    expect(await layout()).toEqual(before);
+    await mode("invisible").click();
+    await expect(duration(15)).toBeChecked();
+    expect(await layout()).toEqual(before);
   }
   const statusText = menu.getByRole("textbox", { name: "Profile status" });
   await statusText.fill("Away for lunch");
-  await expect(menu.getByRole("status")).toHaveText("Saved");
-  expect(writes).toEqual([{ customStatus: "Away for lunch" }]);
-
+  await statusText.blur();
+  expect(writes).toEqual([]);
+  await menu.getByRole("button", { name: "Done" }).click();
+  await expect(menu).toHaveCount(0);
+  expect(writes).toEqual([{ mode: "invisible", durationMinutes: 15, customStatus: "Away for lunch" }]);
+  await expect(page.locator("#open-status")).toBeFocused();
+  await expect(page.locator("#open-status")).toHaveAccessibleDescription(/^until /);
+  await page.locator("#open-status").click();
+  await expect(menu.locator(".status-menu-auto")).toHaveText(/^until /);
   await statusText.fill("Back soon");
   await statusText.press("Enter");
-  await expect(menu.getByRole("status")).toHaveText("Saved");
+  await expect(menu).toHaveCount(0);
+  expect(writes.at(-1)).toEqual({ customStatus: "Back soon" });
+  await expect(page.locator("#open-status")).toHaveAccessibleDescription(/^until /);
+  await page.locator("#open-status").click();
   await menu.getByRole("button", { name: "Clear profile status" }).click();
   await expect(statusText).toHaveValue("");
-  await expect(menu.getByRole("status")).toHaveText("Saved");
-  await menu.getByRole("radio", { name: "Do not disturb" }).click();
-  await expect.poll(() => writes).toEqual([{ customStatus: "Away for lunch" }, { customStatus: "Back soon" }, { customStatus: "" }, { mode: "dnd" }]);
-  await expect(page.getByRole("button", { name: "Change status (Do not disturb)" })).toHaveAccessibleDescription("");
-  await menu.getByRole("radio", { name: "Invisible" }).hover();
-  const durations = menu.locator('[data-duration-mode="invisible"]');
-  const restingColor = await durations.first().evaluate(button => getComputedStyle(button).backgroundColor);
-  for (const duration of await durations.all()) {
-    await duration.hover();
-    await expect(duration).not.toHaveCSS("background-color", restingColor);
-  }
-  await expect(durations.first()).toHaveCSS("background-color", restingColor);
-  await durations.first().click();
-  await expect.poll(() => writes.at(-1)).toEqual({ mode: "invisible", durationMinutes: 15 });
-  await expect(page.getByRole("button", { name: "Change status (Invisible)" })).toHaveAccessibleDescription(/^until /);
-  await expect(menu.locator('[data-status-mode="invisible"] .status-menu-auto')).toHaveText(/^until /);
+  await duration(60).click();
+  await mode("online").click();
+  await menu.getByRole("button", { name: "Done" }).click();
+  await expect(menu).toHaveCount(0);
+  expect(writes.at(-1)).toEqual({ mode: "online", customStatus: "" });
+  await expect(page.locator("#profile-status-duration")).toHaveCount(0);
+  await expect(page.locator("#open-status")).toHaveAccessibleName("Change status (Online)");
+});
+
+test("back, Escape and dismissal discard the status draft, realtime does not steal focus or destroy it", async ({ page }) => {
+  const writes = await mockStatus(page, { presenceMode: "dnd", customStatus: "Исходная подпись" });
+  await page.locator("#open-self-profile").click();
+  const open = page.locator("#open-status");
+  await open.click();
+  const field = page.locator("#status-custom-input");
+  await field.fill("Я".repeat(31) + "🎧");
+  await expect(field).toHaveValue("Я".repeat(31));
   await page.evaluate(() => {
     const qa = (window as any).__CIRVO_QA__;
     qa.event({ event: "presence.self.updated", payload: {
-      userId: qa.state().me.id, mode: "invisible", presenceExpiresAt: null,
+      userId: qa.state().me.id, mode: "invisible", presenceExpiresAt: null, customStatus: "С телефона",
       updatedAt: new Date(Date.parse(qa.state().me.updatedAt) + 1).toISOString(),
     } });
+    qa.render();
   });
-  await expect(page.locator("#profile-status-duration")).toHaveCount(0);
-  await expect(menu.locator('[data-duration-mode="invisible"][data-minutes="0"]')).toHaveText("Forever");
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("Я".repeat(31));
+  await expect(page.locator('[data-status-mode="invisible"]')).toBeChecked();
+  await expect(page.locator('button[data-minutes="0"]')).toBeChecked();
   await page.keyboard.press("Escape");
-  await expect(menu).toHaveCount(0);
-  await expect(page.locator("#open-status")).toBeFocused();
+  await expect(open).toBeFocused();
+  await expect(open).toContainText("С телефона");
+  await open.click();
+  await page.keyboard.press("ArrowUp");
+  await expect(page.locator('[data-status-mode="idle"]')).toBeFocused();
+  await page.locator("[data-status-menu-close]").click();
+  await expect(open).toBeFocused();
+  await expect(open).toContainText("Невидимый");
+  await open.click();
+  await field.fill("Черновик");
+  await page.locator(".user-profile-close").click();
+  await page.locator("#open-self-profile").click();
+  await expect(open).toContainText("С телефона");
+  expect(writes).toEqual([]);
+});
+
+test("failed status submission preserves draft for a single retry", async ({ page }) => {
+  const writes = await mockStatus(page, { presenceMode: "online" });
+  await page.route("**/users/me/status", route => route.fulfill({ status: 400, json: { error: "test" } }), { times: 1 });
+  await page.locator("#open-self-profile").click();
+  await page.locator("#open-status").click();
+  await page.locator('[data-status-mode="dnd"]').click();
+  await page.locator('button[data-minutes="60"]').click();
+  await page.locator("#status-custom-input").fill("Работаю");
+  const done = page.locator(".status-menu-apply");
+  await done.click();
+  await expect(page.locator(".status-menu-error")).toHaveText("Не удалось сохранить статус");
+  await expect(page.locator("#region-status")).toBeEmpty();
+  await expect(page.locator("#status-custom-input")).toHaveValue("Работаю");
+  await expect(page.locator('button[data-minutes="60"]')).toBeChecked();
+  await done.click();
+  await expect(page.locator("#open-status")).toContainText("Работаю");
+  await expect(page.locator("#region-status")).toBeEmpty();
+  expect(writes).toEqual([{ mode: "dnd", durationMinutes: 60, customStatus: "Работаю" }]);
 });
 
 test("invisible public events stay private and a late member snapshot cannot replace realtime", async ({ page }) => {

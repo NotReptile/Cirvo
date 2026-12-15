@@ -86,10 +86,8 @@ export function attachMembersRegion(): void {
 
   // Клик или Enter по участнику открывает компактный профиль, включая свой.
   uiContext.rootEl
-    .querySelectorAll<HTMLElement>(".member-sidebar-item[data-member-user]")
+    .querySelectorAll<HTMLElement>(".member-sidebar-item[data-member-user]:not([data-assistant-profile])")
     .forEach((el) => {
-      el.tabIndex = 0;
-      el.setAttribute("role", "button");
       bindEvent(el, "keydown", (event) => {
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();

@@ -56,6 +56,7 @@ type Peer struct {
 	closed      bool
 	published   []*webrtc.TrackLocalStaticRTP
 	policy      atomic.Pointer[VoicePolicy]
+	screens     atomic.Pointer[screenSelection]
 }
 
 func newPeer(room *Room, userID, sessionID uuid.UUID, signal Signaler) (*Peer, error) {
@@ -295,13 +296,11 @@ func (p *Peer) pliLoop(kf *keyframeRequester, stop <-chan struct{}) {
 
 // addForward подключает чужой опубликованный трек к sub-PC этого peer'а.
 // Renegotiation НЕ делает — вызывающий батчит и зовёт negotiateSub().
-func (p *Peer) addForward(local webrtc.TrackLocal, keyframe *keyframeRequester, distinctTrack bool) {
-	if local.Kind() == webrtc.RTPCodecTypeAudio {
-		local = &audibleTrack{TrackLocal: local, peer: p}
-	}
+func (p *Peer) addForward(source *publishedTrack) {
+	local := &deliveryTrack{TrackLocal: source.local, peer: p, source: source}
 	var sender *webrtc.RTPSender
 	var err error
-	if distinctTrack {
+	if source.remote != nil {
 		// A recycled m-line can retain the previous remote track ID. The
 		// physical camera, screen and screen audio have their own m-lines.
 		var transceiver *webrtc.RTPTransceiver
@@ -331,19 +330,23 @@ func (p *Peer) addForward(local webrtc.TrackLocal, keyframe *keyframeRequester, 
 			for _, pkt := range pkts {
 				switch pkt.(type) {
 				case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
-					keyframe.Request()
+					if p.receives(source) {
+						source.keyframe.Request()
+					}
 				}
 			}
 		}
 	}()
 	// Новому зрителю нужен ключевой кадр сразу после подключения.
-	keyframe.Request()
+	if p.receives(source) {
+		source.keyframe.Request()
+	}
 }
 
 func (p *Peer) removeForward(local webrtc.TrackLocal) {
 	for _, sender := range p.sub.GetSenders() {
 		track := sender.Track()
-		if gated, ok := track.(*audibleTrack); ok {
+		if gated, ok := track.(*deliveryTrack); ok {
 			track = gated.TrackLocal
 		}
 		if track == local {

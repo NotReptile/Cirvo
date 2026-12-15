@@ -2,7 +2,7 @@ import { confirmDialog } from "../dialogs";
 
 import { delegate } from "../dom";
 
-import type { ActionDef, ActionId } from "../hotkeys";
+import type { ActionDef, ActionId, KeyChord } from "../hotkeys";
 
 import {
   chordFromEvent,
@@ -12,6 +12,9 @@ import {
   resetBinding as resetHotkeyBinding,
   setBindingChord as setHotkeyChord,
   setBindingEnabled as setHotkeyEnabled,
+  scopeOf,
+  setBindingScope,
+  unmodified,
 } from "../hotkeys";
 
 import { t } from "../i18n";
@@ -22,9 +25,7 @@ import { requestRender as render } from "../runtime";
 
 import { uiContext } from "../state";
 
-import type { GlobalStatus } from "../tauriHotkeys";
-
-import { syncGlobalShortcuts, globalRegistrationError, getGlobalStatus, isGlobalSupported } from "../tauriHotkeys";
+import { syncGlobalShortcuts, getGlobalStatus, isGlobalEligible, isGlobalSupported } from "../tauriHotkeys";
 
 import { escapeHtml } from "../util/html";
 
@@ -102,27 +103,26 @@ export function renderSettingsHotkeysTab(): string {
     return parts.join("");
   })();
   return `
-    <div class="settings-hint" style="margin-bottom: 16px;">
-      ${t("hk.intro")}
-    </div>
+    <p class="shortcut-tip">${icon("keyboard",{size:18})}${t("hk.intro")}</p>
     ${globalBanner}
     ${sections}
   `;
 }
 
-// #5c: бейдж статуса глобальной регистрации для voice-action'ов.
-export function globalStatusBadge(id: ActionId): string {
-  const st: GlobalStatus = getGlobalStatus(id);
-  if (st === "registered") {
-    return `<span class="hotkeys-global ok" data-tooltip="${t("hk.badge.ok")}">🌐</span>`;
-  }
-  if (st === "failed") {
-    return `<span class="hotkeys-global fail" data-tooltip="${escapeHtml(globalRegistrationError(id) || t("hk.badge.fail"))}">🌐✕</span>`;
-  }
-  if (st === "bare") {
-    return `<span class="hotkeys-global fail" data-tooltip="${t("hk.badge.bare")}">🌐✕</span>`;
-  }
-  return "";
+function scopePicker(def: ActionDef, label: string): string {
+  if (!isGlobalEligible(def.id) || !isGlobalSupported()) return "";
+  const b = getHotkeyBinding(def.id);
+  const scope = scopeOf(def.id, b);
+  const status = getGlobalStatus(def.id);
+  const failed = status === "failed" || status === "bare";
+  const tip = failed ? "hk.badge.fail" : b.chord && unmodified(b.chord) ? "hk.scope.single" : "hk.badge.ok";
+  return `<div class="hotkeys-scope" role="group" aria-label="${t("hk.scope.label", {action: label})}">
+    <button type="button" data-hotkey-scope="${def.id}" data-scope="app"
+      aria-pressed="${scope === "app"}" data-tooltip="${t("hk.scope.focus")}" ${!b.enabled ? "disabled" : ""}>${t("hk.scope.app")}</button>
+    <button type="button" data-hotkey-scope="${def.id}" data-scope="global"
+      class="${failed && scope === "global" ? "failed" : ""}"
+      aria-pressed="${scope === "global"}" data-tooltip="${t(tip)}" ${!b.enabled ? "disabled" : ""}>${icon("globe",{size:13})}${t("hk.scope.global")}</button>
+  </div>`;
 }
 
 export function renderHotkeyRow(
@@ -135,7 +135,7 @@ export function renderHotkeyRow(
   // K.3: ищем тех, кто тоже сидит на этом chord'е. Если список >1 —
   // подсвечиваем warning + tooltip с именами других.
   const sig = b.chord ? formatChord(b.chord) : "";
-  const others = sig
+  const others = b.enabled && sig
     ? (conflicts.get(sig) ?? []).filter((a) => a.id !== def.id)
     : [];
   const conflictBadge =
@@ -143,6 +143,9 @@ export function renderHotkeyRow(
       ? `<span class="hotkeys-conflict" data-tooltip="${t("hk.conflict", { list: escapeHtml(others.map(hkLabel).join(", ")) })}">⚠</span>`
       : "";
   const desc = hkDesc(def);
+  const label = escapeHtml(hkLabel(def));
+  const isDefault = b.enabled && formatChord(b.chord) === formatChord(def.defaultChord) &&
+    scopeOf(def.id, b) === scopeOf(def.id, { chord: def.defaultChord, enabled: true });
   return `
     <div class="hotkeys-row ${b.enabled ? "" : "disabled"} ${others.length > 0 ? "has-conflict" : ""}" data-hotkey-row="${def.id}">
       <label class="hotkeys-toggle" data-tooltip="${b.enabled ? t("hk.toggle.off") : t("hk.toggle.on")}">
@@ -150,20 +153,51 @@ export function renderHotkeyRow(
         <span class="hotkeys-toggle-track"></span>
       </label>
       <div class="hotkeys-info">
-        <div class="hotkeys-label">${escapeHtml(hkLabel(def))} ${conflictBadge} ${globalStatusBadge(def.id)}</div>
+        <div class="hotkeys-label">${label} ${conflictBadge}</div>
         ${desc ? `<div class="hotkeys-desc">${escapeHtml(desc)}</div>` : ""}
       </div>
-      <button class="hotkeys-chord ${isCapturing ? "capturing" : ""}" data-hotkey-capture="${def.id}">
+      ${scopePicker(def, label)}
+      <button class="hotkeys-chord ${isCapturing ? "capturing" : ""}" data-hotkey-capture="${def.id}"
+        aria-label="${label} · ${escapeHtml(chordLabel)}" aria-pressed="${isCapturing}">
         ${escapeHtml(chordLabel)}
       </button>
-      <button class="ghost hotkeys-reset" data-hotkey-reset="${def.id}" data-tooltip="${t("hk.reset")}">
-        ${icon("x", { size: 14 })}
+      <button class="ghost hotkeys-reset" data-hotkey-reset="${def.id}" data-tooltip="${t("hk.reset")}"
+        aria-label="${t("hk.reset")} · ${label}" ${isDefault ? "disabled" : ""}>
+        ${icon("retry", { size: 15 })}
       </button>
-      <button class="ghost hotkeys-clear" data-hotkey-clear="${def.id}" data-tooltip="${t("hk.clear")}" ${b.chord ? "" : "disabled"}>
-        ${icon("trash", { size: 14 })}
+      <button class="ghost hotkeys-clear" data-hotkey-clear="${def.id}" data-tooltip="${t("hk.clear")}" aria-label="${t("hk.clear")} · ${label}" ${b.chord ? "" : "disabled"}>
+        ${icon("x", { size: 15 })}
       </button>
     </div>
   `;
+}
+
+function focusShortcut(id: ActionId, part: "capture" | "toggle" = "capture"): void {
+  render();
+  uiContext.rootEl.querySelector<HTMLElement>(`[data-hotkey-${part}="${id}"]`)?.focus({preventScroll:true});
+}
+
+// Reset and re-enable may also reuse a shortcut assigned to another action.
+async function assignShortcut(id: ActionId, chord: KeyChord | null, apply: () => void, toggle = false): Promise<void> {
+  uiContext._capturingActionId = null;
+  const conflicts = !chord ? [] : getHotkeyActions().filter(other => {
+    const b = getHotkeyBinding(other.id);
+    return id !== other.id && b.enabled && b.chord && formatChord(b.chord) === formatChord(chord);
+  });
+  const part = toggle ? "toggle" : "capture";
+  if (conflicts.length) {
+    focusShortcut(id, part);
+    const ok = await confirmDialog({
+      title: t("hk.inUse"),
+      body: t("hk.replaceConflict", {chord:formatChord(chord), actions:conflicts.map(hkLabel).join(", ")}),
+      confirmLabel: t("hk.replace"),
+      danger: true,
+    });
+    if (!ok) return;
+    for (const other of conflicts) setHotkeyChord(other.id, null);
+  }
+  apply();
+  focusShortcut(id, part);
 }
 
 export function attachSettingsHotkeysHandlers(): void {
@@ -182,6 +216,23 @@ export function attachSettingsHotkeysHandlers(): void {
   }
   delegate<HTMLButtonElement, "click">(
     uiContext.rootEl,
+    "[data-hotkey-scope]",
+    "click",
+    (_event, btn) => {
+      const id = btn.dataset.hotkeyScope as ActionId | undefined;
+      const scope = btn.dataset.scope;
+      if (!id || !isGlobalEligible(id) || (scope !== "app" && scope !== "global")) return;
+      uiContext._capturingActionId = null;
+      if (scopeOf(id, getHotkeyBinding(id)) !== scope) setBindingScope(id, scope);
+      render();
+      uiContext.rootEl.querySelector<HTMLElement>(
+        `[data-hotkey-scope="${id}"][data-scope="${scope}"]`,
+      )?.focus({ preventScroll: true });
+    },
+    "hotkey-scope",
+  );
+  delegate<HTMLButtonElement, "click">(
+    uiContext.rootEl,
     "[data-hotkey-capture]",
     "click",
     (_event, btn) => {
@@ -189,7 +240,7 @@ export function attachSettingsHotkeysHandlers(): void {
       if (!id) return;
       uiContext._capturingActionId =
         uiContext._capturingActionId === id ? null : id;
-      render();
+      focusShortcut(id);
     },
     "delegate-348175",
   );
@@ -200,8 +251,8 @@ export function attachSettingsHotkeysHandlers(): void {
     (_event, btn) => {
       const id = btn.dataset.hotkeyReset as ActionId | undefined;
       if (!id) return;
-      resetHotkeyBinding(id);
-      render();
+      const def = getHotkeyActions().find(a => a.id === id);
+      if (def) void assignShortcut(id, def.defaultChord, () => resetHotkeyBinding(id));
     },
     "delegate-348493",
   );
@@ -213,8 +264,7 @@ export function attachSettingsHotkeysHandlers(): void {
     (_event, btn) => {
       const id = btn.dataset.hotkeyClear as ActionId | undefined;
       if (!id) return;
-      setHotkeyChord(id, null);
-      render();
+      void assignShortcut(id, null, () => setHotkeyChord(id, null));
     },
     "delegate-348845",
   );
@@ -225,8 +275,8 @@ export function attachSettingsHotkeysHandlers(): void {
     (_event, cb) => {
       const id = cb.dataset.hotkeyToggle as ActionId | undefined;
       if (!id) return;
-      setHotkeyEnabled(id, cb.checked);
-      render();
+      const enabled = cb.checked;
+      void assignShortcut(id, enabled ? getHotkeyBinding(id).chord : null, () => setHotkeyEnabled(id, enabled), true);
     },
     "delegate-349125",
   );
@@ -236,53 +286,18 @@ export function attachSettingsHotkeysHandlers(): void {
 // время capture'а ДО основного dispatcher'а — иначе нажатие, например,
 // Ctrl+K в capture-режиме открыло бы Quick Switcher вместо привязки.
 export function maybeCaptureKey(ev: KeyboardEvent): boolean {
-  if (!uiContext._capturingActionId) return false;
+  const id = uiContext._capturingActionId;
+  if (!id) return false;
   if (ev.key === "Escape") {
     uiContext._capturingActionId = null;
     ev.preventDefault();
-    render();
+    focusShortcut(id);
     return true;
   }
-  // K.1: Delete / Backspace в capture-режиме = «Не назначено».
-  if (ev.code === "Delete" || ev.code === "Backspace") {
-    ev.preventDefault();
-    setHotkeyChord(uiContext._capturingActionId, null);
-    uiContext._capturingActionId = null;
-    render();
-    return true;
-  }
-  const chord = chordFromEvent(ev);
-  if (!chord) return true; // ждём не-модификаторную клавишу
+  const clear = ev.code === "Delete" || ev.code === "Backspace";
+  const chord = clear ? null : chordFromEvent(ev);
+  if (!clear && !chord) return true;
   ev.preventDefault();
-  const targetId = uiContext._capturingActionId;
-  uiContext._capturingActionId = null;
-  // I.4(4): если этот chord уже занят другим action'ом — спросим, заменить ли.
-  // Без подтверждения молча перепривяжем, юзер потом удивится почему
-  // оба action'а срабатывают.
-  const sig = formatChord(chord);
-  const conflicts = getHotkeyActions().filter((a) => {
-    if (a.id === targetId) return false;
-    const b = getHotkeyBinding(a.id);
-    return b.enabled && b.chord && formatChord(b.chord) === sig;
-  });
-  if (conflicts.length > 0) {
-    const names = conflicts.map(hkLabel).join(", ");
-    render();
-    void (async () => {
-      const ok = await confirmDialog({
-        title: t("hk.inUse"),
-        body: t("hk.replaceConflict", {chord: sig, actions: names}),
-        confirmLabel: t("hk.replace"),
-        danger: true,
-      });
-      if (!ok) return;
-      for (const c of conflicts) setHotkeyChord(c.id, null);
-      setHotkeyChord(targetId, chord);
-      render();
-    })();
-    return true;
-  }
-  setHotkeyChord(targetId, chord);
-  render();
+  void assignShortcut(id, getHotkeyBinding(id).enabled ? chord : null, () => setHotkeyChord(id, chord));
   return true;
 }

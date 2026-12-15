@@ -23,10 +23,12 @@ test("role permission changes enable Save immediately and reverting disables it"
   const save = page.locator("#role-save");
   const permission = page.locator('[data-role-action="message.write"]');
   await expect(save).toBeDisabled();
+  await page.locator('[data-role-group="messages"]').click();
   await permission.uncheck();
   await expect(save).toBeEnabled();
   await permission.check();
   await expect(save).toBeDisabled();
+  await page.locator("#role-appearance").click();
   await page.locator("#role-name").fill("Changed");
   await expect(save).toBeEnabled();
   await page.locator("#role-name").fill("Member");
@@ -84,6 +86,7 @@ test("saving one role preserves an unsaved draft in another selected role", asyn
     await gate;
     await route.fulfill({ json: { id: "first", code: "first", memberUserIds: [], ...body } });
   });
+  await page.locator("#role-appearance").click();
   await page.locator("#role-name").fill("Saved first");
   await page.locator("#role-save").click();
   await page.locator('[data-select-role="second"]').click();

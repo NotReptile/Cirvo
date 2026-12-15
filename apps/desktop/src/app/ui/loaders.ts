@@ -1,4 +1,8 @@
-import { systemMessageText } from "../systemMessage";
+import { refreshSearchResults } from "./activity";
+import {
+  acknowledgeRead, firstMissedMessage, openHistory, readRevision,
+  recoverMissedMessages, unreadFromSnapshot, viewingConversation,
+} from "./conversationRead";
 import { remoteAudioRouter } from "../../call/remoteAudio";
 import { toggleCameraFromUI } from "./cameraPreview";
 import { getVoiceSettings } from "../../call/voiceSettings";
@@ -24,14 +28,18 @@ import {
   playVoiceSound,
 } from "../notificationSettings";
 import { queueRender, requestRender as render } from "../runtime";
+import { rememberChannel, workspaceTarget } from "./workspaceNavigation";
 import { uiContext } from "../state";
 import { toggleScreenShare } from "./screenQuality";
 import {
   setHandlers as setGlobalHandlers,
   setStatusChangeListener,
   syncGlobalShortcuts,
+  globalHandles,
+  type VoiceAction,
 } from "../tauriHotkeys";
-import { checkForUpdate, relaunchApp } from "../tauriUpdater";
+import { relaunchApp } from "../tauriUpdater";
+import { startClientUpdates } from "./clientUpdates";
 import type {
   AuditEntry,
   Channel,
@@ -48,18 +56,20 @@ import type {
   PresenceMode,
   SearchHit,
 } from "../types";
-import { formatTimeSmart } from "../util/format";
 import { escapeHtml } from "../util/html";
 import { assistantActivity } from "./assistantActivity";
 import { assistantEnabled, assistantProfileOpen } from "./assistantProfile";
 import { dismissAssistantProfile } from "./profile";
-import { authorColorStyle, describePeer } from "./callView";
-import { setTransientStatus } from "./helpers";
-import { abandonInitialHistory, beginInitialHistory, finishInitialHistory, isCurrentInitialHistory, mergeHistory } from "./history";
+import { describePeer } from "./callView";
+import { announceAction, setTransientStatus } from "./helpers";
+import { abandonInitialHistory, beginInitialHistory, finishInitialHistory, isCurrentInitialHistory, mergeHistory, visibleRange } from "./history";
+import { reconcileThreadSnapshot, wasThreadDeleted, withoutDeletedThread } from "./threadState";
 import { jumpToMessage, updateMessageList } from "./messageList";
-import { renderBody } from "./messageView";
 import { loadAllVoicePeeks, loadWorkspaces, selectWorkspace } from "./session";
 import { maybeCaptureKey } from "./settingsHotkeys";
+import { leaveProfileCatalog } from "./profileSettings";
+import { leaveThemeCatalog } from "./settingsAppearance";
+import { guardSettingsExit } from "./settingsExit";
 import { loadWsRoles } from "./shell";
 import { loadMembers } from "./loadMembers";
 import { applyAppearanceSnapshot, profileAppearanceRevision } from "./profileAppearance";
@@ -68,8 +78,24 @@ import { channelCapabilities, loadChannelCapabilities, loadWorkspaceCapabilities
 import { loadVoicePeek } from "./voicePeeks";
 import { needsChannelAgeConfirmation } from "./channelAge";
 
+// A jump from a preview or notification should not visit and mark the first
+// text channel as read on the way to the requested channel.
+export async function openWorkspaceChannel(workspaceId: string, channelId?: string): Promise<void> {
+  uiContext.state.dmMode = false;
+  if (uiContext.state.selectedWorkspaceId !== workspaceId) {
+    await selectWorkspace(workspaceId, false, channelId);
+  } else if (channelId && channelId !== uiContext.state.selectedChannelId &&
+             uiContext.state.channels.some(channel => channel.id === channelId)) {
+    await selectChannel(channelId);
+  } else {
+    render();
+  }
+}
+
 export async function selectChannel(id: string): Promise<void> {
+  if (wasThreadDeleted(id)) return;
   const history = beginInitialHistory(id);
+  rememberChannel(id);
   uiContext.state.selectedChannelId = id;
   uiContext.state.windowStart = null;
   uiContext.state.messages = [];
@@ -81,7 +107,7 @@ export async function selectChannel(id: string): Promise<void> {
   uiContext.state.messagesLoadingOlder = false;
   uiContext.state.stickToBottom = true;
   uiContext.state.restoreScrollBottom = null;
-  uiContext.state.selectedChannelLastReadAt = null;
+  uiContext.state.firstUnreadId = null;
   render();
   const ch = uiContext.state.channels.find((c) => c.id === id);
   if (needsChannelAgeConfirmation(ch)) {
@@ -110,43 +136,43 @@ export async function selectChannel(id: string): Promise<void> {
     return;
   }
   // Параллельно: read-receipt (для divider'а) и сами сообщения.
-  // lastReadAt фризим ДО mark-as-read, чтобы divider остался виден.
+  type ReadCursor = { lastReadAt?: string; lastMessageId?: string };
   const [readState, data] = await Promise.all([
     uiContext.httpClient
-      .get<{ lastReadAt?: string }>(`/api/v1/channels/${id}/read`)
-      .catch(() => ({}) as { lastReadAt?: string }),
+      .get<ReadCursor>(`/api/v1/channels/${id}/read`)
+      .catch((): ReadCursor => ({})),
     uiContext.httpClient.get<{ items: Message[]; nextCursor?: string }>(
       `/api/v1/channels/${id}/messages?limit=50`,
     ),
   ]).catch((error: unknown) => {
+    const current = isCurrentInitialHistory(history);
     abandonInitialHistory(history);
+    if (current) render();
     throw error;
   });
+  if (!isCurrentInitialHistory(history)) return;
+  // A busy background channel can have its first missed message outside the
+  // latest page. Fetch that exact page, keeping the existing history gaps.
+  const first = firstMissedMessage(id);
+  let around: Message[] = [];
+  if (data.nextCursor && first && !data.items.some(item => item.id === first) &&
+      !uiContext.state.messages.some(item => item.id === first)) {
+    around = await uiContext.httpClient.get<{ items: Message[] }>(
+      `/api/v1/channels/${id}/messages?limit=100&around=${encodeURIComponent(first)}`,
+    ).then(page => page.items ?? [], () => []);
+  }
+  const live = new Set(uiContext.state.messages.map(m => m.id));
   if (!finishInitialHistory(history, (data.items ?? []).slice().reverse())) return;
-  readOpenChannelNotifications();
   uiContext.state.messagesCursor = data.nextCursor || null;
   uiContext.state.messagesHasMore = !!data.nextCursor;
+  if (around.length) {
+    mergeHistory(around);
+    const earliest = uiContext.state.messages[0];
+    if (earliest) uiContext.state.messagesCursor = `${earliest.createdAt}|${earliest.id}`;
+  }
   uiContext.state.stickToBottom = true;
-  uiContext.state.selectedChannelLastReadAt = readState.lastReadAt ?? null;
-  uiContext.state.unread[id] = 0;
-  // G.8: если это DM — обнулим unread на айтеме и пересчитаем total для badge.
-  const dmIdx = uiContext.state.dms.findIndex((d) => d.channelId === id);
-  if (dmIdx >= 0) {
-    const next = uiContext.state.dms.slice();
-    next[dmIdx] = { ...next[dmIdx], unreadCount: 0 };
-    uiContext.state.dms = next;
-    uiContext.state.dmUnreadTotal = uiContext.state.dms.reduce(
-      (acc, d) => acc + (d.unreadCount ?? 0),
-      0,
-    );
-  }
+  openHistory(id, live, readState.lastReadAt, readState.lastMessageId);
   render();
-  // Авто-отметка прочитанным: последнее сообщение текущей выборки
-  // (если оно не моё — иначе незачем). Не ждём ответа.
-  const last = uiContext.state.messages[uiContext.state.messages.length - 1];
-  if (last && last.authorId !== uiContext.state.me?.id) {
-    void markChannelRead(id, last.id);
-  }
 }
 
 export async function joinVoiceChannel(id: string): Promise<boolean> {
@@ -198,6 +224,7 @@ export async function loadUnread(
   workspaceId: string,
   generation?: number,
 ): Promise<void> {
+  const started = readRevision();
   try {
     const data = await uiContext.httpClient.get<{
       items: { channelId: string; unreadCount: number }[];
@@ -209,9 +236,13 @@ export async function loadUnread(
       return;
     const map: Record<string, number> = {};
     for (const it of data.items ?? []) {
-      // Активный канал считается прочитанным, не надо мигать badge'м на нём.
-      map[it.channelId] =
-        it.channelId === uiContext.state.selectedChannelId ? 0 : it.unreadCount;
+      if (wasThreadDeleted(it.channelId)) continue;
+      map[it.channelId] = unreadFromSnapshot(it.channelId, it.unreadCount, started);
+    }
+    for (const channel of uiContext.state.channels) {
+      if (!(channel.id in map) && firstMissedMessage(channel.id)) {
+        map[channel.id] = unreadFromSnapshot(channel.id, 0, started);
+      }
     }
     uiContext.state.unread = map;
     queueRender("all");
@@ -220,12 +251,9 @@ export async function loadUnread(
   }
 }
 
-// F.8: проверка обновлений на старте сессии + раз в 6 часов. На web/mobile
-// checkForUpdate() отдаёт null — баннер не появляется. Сначала показываем
+// Проверка обновлений на старте сессии + раз в 6 часов. Сначала показываем
 // «Что нового», если прошлый запуск завершился установкой обновления.
 export async function initUpdateCheck(): Promise<void> {
-  if (uiContext.updateCheckStarted) return; // re-login не должен плодить интервалы
-  uiContext.updateCheckStarted = true;
   try {
     const raw = localStorage.getItem("cirvo:pending-changelog");
     if (raw) {
@@ -240,19 +268,7 @@ export async function initUpdateCheck(): Promise<void> {
   } catch {
     /* битый JSON в localStorage — просто пропускаем */
   }
-  const recheck = async () => {
-    if (uiContext.updatePhase !== "idle") return; // уже нашли/качаем
-    const upd = await checkForUpdate(
-      uiContext.httpClient.baseUrl,
-      uiContext.httpClient.getTokens()?.accessToken ?? null,
-    );
-    if (!upd || uiContext.updatePhase !== "idle") return;
-    uiContext.updateHandle = upd;
-    uiContext.updatePhase = "available";
-    render();
-  };
-  void recheck();
-  window.setInterval(() => void recheck(), 6 * 3600 * 1000);
+  startClientUpdates();
 }
 
 export async function startUpdateInstall(): Promise<void> {
@@ -263,10 +279,12 @@ export async function startUpdateInstall(): Promise<void> {
   )
     return;
   uiContext.updatePhase = "downloading";
+  const handle = uiContext.updateHandle;
   uiContext.updatePct = null;
   render();
   try {
-    await uiContext.updateHandle.install((pct) => {
+    await handle.install((pct) => {
+      if (uiContext.updateHandle !== handle) return;
       // Прогресс — прямой DOM-mutate: render() на каждый chunk дёргал бы
       // фокус и пересоздавал message-list.
       uiContext.updatePct = pct;
@@ -279,19 +297,23 @@ export async function startUpdateInstall(): Promise<void> {
             ? t("chat.ui.downloading")
             : t("chat.ui.downloadProgress", { percent: pct });
     });
+    if (uiContext.updateHandle !== handle) return;
     // «Что нового» покажем после перезапуска уже новой версией.
     localStorage.setItem(
       "cirvo:pending-changelog",
       JSON.stringify({
-        version: uiContext.updateHandle.version,
-        notes: uiContext.updateHandle.notes ?? "",
+        version: handle.version,
+        notes: handle.notes ?? "",
       }),
     );
     uiContext.updatePhase = "ready";
     render();
     await relaunchApp();
   } catch (err) {
-    uiContext.updatePhase = "available";
+    if (uiContext.updateHandle !== handle) return;
+    // The native installer consumes the pending update even on failure.
+    uiContext.updateHandle = null;
+    uiContext.updatePhase = "unavailable";
     uiContext.state.status = describeError(err);
     render();
   }
@@ -345,6 +367,7 @@ export async function resyncAfterReconnect(
 
 async function loadSnapshot(generation: number): Promise<boolean> {
   const previousWorkspace = uiContext.state.selectedWorkspaceId;
+  let survivingParent: string | undefined;
   await loadWorkspaces(generation);
   if (generation !== uiContext.syncGeneration) return false;
 
@@ -369,7 +392,9 @@ async function loadSnapshot(generation: number): Promise<boolean> {
     ) {
       return false;
     }
-    uiContext.state.channels = channelsResp.items ?? [];
+    const next = (channelsResp.items ?? []).filter(c => !wasThreadDeleted(c.id));
+    survivingParent = reconcileThreadSnapshot(uiContext.state, next);
+    uiContext.state.channels = next;
     for (const channel of uiContext.state.channels) {
       if (channel.actions) channelCapabilities.set(channel.id, { mode: "known", actions: channel.actions });
       else channelCapabilities.delete(channel.id);
@@ -400,15 +425,16 @@ async function loadSnapshot(generation: number): Promise<boolean> {
     loadNotifications(generation),
     loadDMs(generation),
     loadFriends(generation),
-    backfillSelectedChannel(generation),
+    survivingParent && generation === uiContext.syncGeneration && !uiContext.state.selectedChannelId && !uiContext.state.dmMode
+      ? selectChannel(survivingParent)
+      : backfillSelectedChannel(generation),
   ]);
   return generation === uiContext.syncGeneration;
 }
 
 // Догружает сообщения активного канала, пришедшие пока сокет лежал.
 // Если разрыв был коротким — дописываем хвост (по id-дедупу), скролл не
-// дёргается. Если за время разрыва пришло >50 сообщений (нет пересечения
-// с локальным списком) — заменяем окно целиком, как при входе в канал.
+// дёргается. При длинном разрыве сохраняем открытый фрагмент истории.
 export async function backfillSelectedChannel(
   generation?: number,
 ): Promise<void> {
@@ -426,29 +452,31 @@ export async function backfillSelectedChannel(
       (generation !== undefined && generation !== uiContext.syncGeneration)
     )
       return;
-    const fresh = (data.items ?? []).slice().reverse();
-    if (fresh.length === 0) return;
-    const known = new Set(uiContext.state.messages.map((m) => m.id));
-    const overlap = fresh.some((m) => known.has(m.id));
-    if (!overlap && uiContext.state.messages.length > 0) {
-      uiContext.state.messages = fresh;
-      readOpenChannelNotifications();
-  uiContext.state.messagesCursor = data.nextCursor || null;
-      uiContext.state.messagesHasMore = !!data.nextCursor;
-      uiContext.state.stickToBottom = true;
+    const state = uiContext.state;
+    const fresh = (data.items ?? []).map(withoutDeletedThread).reverse();
+    if (!fresh.length) return;
+    const known = new Set(state.messages.map(m => m.id));
+    const previous = state.messages.at(-1);
+    const appended = fresh.filter(m => !known.has(m.id) &&
+      (!previous || Date.parse(m.createdAt) >= Date.parse(previous.createdAt)));
+    if (!appended.length) return;
+    if (!state.stickToBottom && state.windowStart === null) state.windowStart = visibleRange().start;
+    if (previous && !fresh.some(m => known.has(m.id))) {
+      if (!state.stickToBottom || firstMissedMessage(id)) {
+        // Leave the displayed history in place. mergeHistory records the gap.
+        mergeHistory(fresh);
+      } else {
+        state.messages = fresh;
+        state.windowStart = null;
+        state.messagesCursor = data.nextCursor || null;
+        state.messagesHasMore = !!data.nextCursor;
+      }
     } else {
-      const lastTs =
-        uiContext.state.messages.length > 0
-          ? uiContext.state.messages[uiContext.state.messages.length - 1]
-              .createdAt
-          : "";
-      const appended = fresh.filter(
-        (m) => !known.has(m.id) && m.createdAt > lastTs,
-      );
-      if (appended.length === 0) return;
-      uiContext.state.messages = [...uiContext.state.messages, ...appended];
+      state.messages = [...state.messages, ...appended];
     }
-    render();
+    recoverMissedMessages(id, appended);
+    render(new Set(["messages", "channels"]));
+    if (state.dmMode) queueRender("all");
   } catch {
     /* тихо — следующий reconnect повторит */
   }
@@ -458,6 +486,7 @@ export async function backfillSelectedChannel(
 // (чтобы освежить lastMessageAt/unread, если что-то пришло пока юзер был в ws).
 export async function loadDMs(generation?: number): Promise<void> {
   const started = presenceRevision();
+  const readStarted = readRevision();
   const appearanceStarted = profileAppearanceRevision();
   uiContext.state.dmsLoading = true;
   try {
@@ -469,8 +498,7 @@ export async function loadDMs(generation?: number): Promise<void> {
     uiContext.state.dms = (data.items ?? []).map((d) => ({
       ...d,
       peer: applyAppearanceSnapshot(d.peer.userId, applyPresenceSnapshot(d.peer.userId, d.peer, started), appearanceStarted),
-      unreadCount:
-        d.channelId === uiContext.state.selectedChannelId ? 0 : d.unreadCount,
+      unreadCount: unreadFromSnapshot(d.channelId, d.unreadCount, readStarted),
     }));
     uiContext.state.dmUnreadTotal = uiContext.state.dms.reduce(
       (acc, d) => acc + (d.unreadCount ?? 0),
@@ -542,6 +570,7 @@ export async function sendProfileMessage(userId: string, body: string, clientMes
 // selectedChannelId — он может указывать на DM-канал (тогда сразу его
 // откроем). Иначе остаёмся на home-экране со списком DM.
 export function enterDMMode(): void {
+  rememberChannel();
   uiContext.state.dmMode = true;
   uiContext.state.dmFindError = null;
   uiContext.state.selectedChannelId = null;
@@ -552,9 +581,17 @@ export function enterDMMode(): void {
 }
 
 export function exitDMMode(workspaceId: string): void {
-  uiContext.state.dmMode = false;
-  uiContext.state.dmFindError = null;
-  void selectWorkspace(workspaceId);
+  const state = uiContext.state;
+  state.dmMode = false;
+  state.dmFindError = null;
+  // The current workspace keeps receiving channel, permission and member
+  // events while viewing DMs. Refresh just the selected conversation.
+  const target = state.selectedWorkspaceId === workspaceId && workspaceTarget(workspaceId);
+  const pending = target ? selectChannel(target.id) : selectWorkspace(workspaceId);
+  void pending.catch(error => {
+    if (!state.dmMode && state.selectedWorkspaceId === workspaceId &&
+        (!target || target.id === state.selectedChannelId)) setTransientStatus(describeError(error));
+  });
 }
 
 export function isNotifLevel(v: string | undefined): v is NotifLevel {
@@ -656,22 +693,35 @@ export async function loadFriends(generation?: number): Promise<void> {
   }
 }
 
-export async function sendFriendRequest(username: string): Promise<void> {
-  uiContext.state.friendAddError = null;
-  uiContext.state.friendAddOk = null;
+export async function sendFriendRequest(username: string): Promise<boolean> {
+  const state = uiContext.state;
+  if (state.friendAddPending) return false;
+  const client = uiContext.httpClient;
+  const sessionId = client.getTokens()?.sessionId;
+  const current = () => client === uiContext.httpClient && client.getTokens()?.sessionId === sessionId;
+  state.friendAddPending = true;
+  state.friendAddError = state.friendAddOk = null;
+  render();
   try {
-    const res = await uiContext.httpClient.post<{ status: string }>(
+    const res = await client.post<{ status: string }>(
       "/api/v1/friends/requests",
       { username },
     );
-    uiContext.state.friendAddOk =
+    if (!current()) return false;
+    state.friendAddOk =
       res.status === "accepted"
         ? t("chat.ui.nowFriends", { name: username })
         : t("chat.ui.sentFriendRequest", { name: username });
-    await loadFriends();
+    void loadFriends(uiContext.syncGeneration);
+    return true;
   } catch (err) {
-    uiContext.state.friendAddError = describeError(err);
-    render();
+    if (current()) state.friendAddError = describeError(err);
+    return false;
+  } finally {
+    if (current()) {
+      state.friendAddPending = false;
+      render();
+    }
   }
 }
 
@@ -750,36 +800,57 @@ export async function loadOlderMessages(
   }
 }
 
-export async function runSearch(query: string): Promise<void> {
-  const wsId = uiContext.state.selectedWorkspaceId;
+let searchDelay: ReturnType<typeof setTimeout> | undefined;
+
+export function openMessageSearch(): void {
+  const state = uiContext.state;
+  const workspaceId = state.selectedWorkspaceId;
+  if (!workspaceId) return;
+  if (state.search.workspaceId !== workspaceId) {
+    state.search = { workspaceId, query: "", hits: [], error: null, loading: false };
+  }
+  state.pinsPopupOpen = false;
+  state.modal = "search";
+  render(new Set(["modal", "pins"]));
+  const input = uiContext.rootEl.querySelector<HTMLInputElement>("#search-input");
+  if (input) {
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+  if (state.search.loading) void runSearch(state.search.query);
+}
+
+export async function runSearch(query: string, debounce = false): Promise<void> {
+  // Invalidate an old response even if the new query is empty or still debouncing.
+  clearTimeout(searchDelay);
+  const token = ++uiContext.searchToken;
+  const { search, selectedWorkspaceId: wsId } = uiContext.state;
   const q = query.trim();
-  uiContext.state.search.query = q;
-  if (!wsId || q.length < 2) {
-    uiContext.state.search.loading = false;
-    uiContext.state.search.hits = [];
-    uiContext.state.search.error = null;
-    render();
-    return;
-  }
-  const myToken = ++uiContext.searchToken;
-  uiContext.state.search.loading = true;
-  uiContext.state.search.error = null;
-  render();
-  try {
-    const data = await uiContext.httpClient.get<{ items: SearchHit[] }>(
-      `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=25`,
-    );
-    if (myToken !== uiContext.searchToken) return;
-    uiContext.state.search.hits = data.items ?? [];
-    uiContext.state.search.loading = false;
-    render();
-  } catch (err) {
-    if (myToken !== uiContext.searchToken) return;
-    uiContext.state.search.loading = false;
-    uiContext.state.search.error = describeError(err);
-    uiContext.state.search.hits = [];
-    render();
-  }
+  search.query = query;
+  search.loading = !!wsId && [...q].length >= 2;
+  search.hits = [];
+  search.error = null;
+  refreshSearchResults();
+  if (!wsId || !search.loading) return;
+  const current = () => token === uiContext.searchToken && uiContext.state.search === search
+    && uiContext.state.selectedWorkspaceId === wsId && uiContext.state.modal === "search";
+  const request = async () => {
+    if (!current()) return;
+    try {
+      const data = await uiContext.httpClient.get<{ items: SearchHit[] }>(
+        `/api/v1/workspaces/${wsId}/search?q=${encodeURIComponent(q)}&limit=25`,
+      );
+      if (!current()) return;
+      search.hits = (data.items ?? []).filter(hit => !wasThreadDeleted(hit.channelId));
+    } catch (err) {
+      if (!current()) return;
+      search.error = describeError(err);
+    }
+    search.loading = false;
+    refreshSearchResults();
+  };
+  if (debounce) searchDelay = setTimeout(() => void request(), 200);
+  else await request();
 }
 
 // Прыжок к сообщению из результатов: переключиться на канал, дождаться
@@ -818,7 +889,8 @@ export async function loadNotifications(generation?: number): Promise<void> {
     for (const n of uiContext.state.notifications) {
       if (!previous.has(n.id) || previous.get(n.id) !== n.readAt) items.set(n.id, n);
     }
-    uiContext.state.notifications = [...items.values()].sort((a,b) => b.createdAt.localeCompare(a.createdAt));
+    uiContext.state.notifications = [...items.values()].filter(n => !wasThreadDeleted(n.payload.channelId))
+      .sort((a,b) => b.createdAt.localeCompare(a.createdAt));
     readAcceptedRequests();
   } catch (error) {
     if (account === uiContext.state.me?.id) uiContext.state.status = describeError(error);
@@ -838,7 +910,7 @@ export function handleIncomingNotification(p: {
   payload: NotificationPayload;
 }): void {
   // Дедуп: если уже видели (мульти-сессия одного юзера) — игнорируем.
-  if (uiContext.state.notifications.some((n) => n.id === p.id)) return;
+  if (wasThreadDeleted(p.payload.channelId) || uiContext.state.notifications.some((n) => n.id === p.id)) return;
   const item: NotificationItem = {
     id: p.id,
     kind: p.kind,
@@ -849,8 +921,7 @@ export function handleIncomingNotification(p: {
   // не надо вешать badge и держать notification «unread». Звонкам
   // (call_incoming) приходит без channelId — их не глушим.
   const inActiveChannel =
-    document.visibilityState === "visible" && !!item.payload.channelId &&
-    item.payload.channelId === uiContext.state.selectedChannelId &&
+    !!item.payload.channelId && viewingConversation(item.payload.channelId) &&
     item.kind !== "call_incoming";
   uiContext.state.notifications = [item, ...uiContext.state.notifications];
   if (inActiveChannel) void markNotificationRead(item);
@@ -858,6 +929,19 @@ export function handleIncomingNotification(p: {
   if (!inActiveChannel) {
     maybeShowBrowserNotification(item);
   }
+}
+
+// Ordinary posts have no notification.created event. Pings and replies use
+// the server's event exclusively, including its @here eligibility checks.
+export function maybePlayIncomingMessage(channelId: string, message: Message): void {
+  const {me, dms} = uiContext.state;
+  if (typeof document === "undefined" || document.visibilityState !== "hidden" ||
+      !me || me.presenceMode === "dnd" || message.authorId === me.id ||
+      message.kind && message.kind !== "user" || message.mentions?.includes(me.id) ||
+      message.mentionEveryone || message.replyTo?.authorId === me.id ||
+      channelNotifLevel(channelId) !== "all") return;
+  const event = dms.some(dm => dm.channelId === channelId) ? "direct" : "message";
+  playNotificationSound(undefined, event, channelId, message.id);
 }
 
 // Браузерное уведомление показываем ТОЛЬКО когда окно неактивно
@@ -879,7 +963,10 @@ export function maybeShowBrowserNotification(item: NotificationItem): void {
   const settings = getNotificationSettings();
   // Wave 4: серверный kind вместо эвристики по snippet'у.
   if (settings.muteEveryone && item.kind === "mention_everyone") return;
-  if (item.kind !== "call_incoming") playNotificationSound();
+  if (item.kind !== "call_incoming") {
+    const event = item.kind === "friend_accept" || item.kind === "friend_request" ? "friend" : "mention";
+    playNotificationSound(undefined, event, chId, item.payload.messageId ?? item.id);
+  }
   if (!settings.desktopEnabled) return;
   const title = notificationTitle(item);
   const body = notificationBody(item);
@@ -978,16 +1065,20 @@ export async function refreshSelfPresence(): Promise<void> {
 }
 
 export function saveStatus(mode: PresenceMode, automatic = false, durationMinutes = 0): Promise<boolean> {
-  return savePresence(durationMinutes ? { mode, durationMinutes } : { mode }, automatic);
+  return savePresence(durationMinutes ? { mode, durationMinutes } : { mode }, automatic ? "automatic" : "manual");
 }
 
 export function saveCustomStatus(customStatus: string): Promise<boolean> {
   return savePresence({ customStatus });
 }
 
-function savePresence(patch: { mode?: PresenceMode; customStatus?: string; durationMinutes?: number }, automatic = false): Promise<boolean> {
+export type PresencePatch = { mode?: PresenceMode; customStatus?: string; durationMinutes?: number };
+
+export function savePresence(patch: PresencePatch, source: "manual" | "editor" | "automatic" = "manual"): Promise<boolean> {
   const me = uiContext.state.me;
   if (!me) return Promise.resolve(false);
+  const automatic = source === "automatic";
+  const editor = source === "editor" ? uiContext.state.statusMenu : null;
   const userId = me.id;
   const client = uiContext.httpClient;
   const sessionId = client.getTokens()?.sessionId;
@@ -1030,7 +1121,7 @@ function savePresence(patch: { mode?: PresenceMode; customStatus?: string; durat
       }
       return true;
     } catch (error) {
-      if (currentUser()) {
+      if (currentUser() && (!editor || uiContext.state.statusMenu !== editor)) {
         uiContext.state.status = describeError(error);
         render(new Set(["presence", "status"]));
       }
@@ -1043,19 +1134,8 @@ function savePresence(patch: { mode?: PresenceMode; customStatus?: string; durat
   return statusWrites;
 }
 
-// I.9(b): ручной toggleMute должен отменить отложенный PTT-mute. Иначе
-// сценарий «отпустил клавишу → manual unmute → через N мс PTT delay
-// сработает и снова замьютит» оставляет UI и реальное состояние
-// рассинхронизированными. Вызывается из всех точек toggleMute (hotkey,
-// strip-кнопка, call-bar-кнопка, Tauri-global).
 export function manualToggleMute(): void {
-  if (uiContext._deafened) return;
-  if (uiContext._pttReleaseTimer) {
-    clearTimeout(uiContext._pttReleaseTimer);
-    uiContext._pttReleaseTimer = null;
-    uiContext._pttHeld = false;
-    updatePttIndicator();
-  }
+  if (isDeafened()) return;
   const muted = !(uiContext.callMgr.isActive() ? uiContext.state.callSnapshot?.muted
     : uiContext.state.voiceSnapshot?.muted ?? uiContext.voiceMgr.getSnapshot()?.muted ?? false);
   uiContext.voiceMgr.setMute(muted);
@@ -1069,17 +1149,33 @@ export function manualToggleMute(): void {
 // call-bar. Глушит все удалённые аудиопотоки
 // и сам микрофон, чтобы «глухой» юзер физически не говорил.
 export function toggleDeafen(): void {
+  if (monitoringMic) return;
   uiContext._deafened = !uiContext._deafened;
-  remoteAudioRouter.setOutput({ deafened: uiContext._deafened });
-  uiContext.voiceMgr.setDeafened(uiContext._deafened);
-  uiContext.callMgr.setDeafened(uiContext._deafened);
+  syncDeafen();
   playVoiceSound(uiContext._deafened ? "deafen" : "undeafen");
   applyPttModeToActiveSessions();
   render();
 }
 
+// Isolation is temporary. Never overwrite manual mute/deafen or moderation.
+let monitoringMic = false;
+
+function syncDeafen(): void {
+  const deafened = isDeafened();
+  remoteAudioRouter.setOutput({ deafened });
+  uiContext.voiceMgr.setDeafened(deafened, monitoringMic);
+  uiContext.callMgr.setDeafened(deafened, monitoringMic);
+}
+
+export function setMicTestIsolation(active: boolean): void {
+  if (monitoringMic === active) return;
+  monitoringMic = active;
+  applyPttModeToActiveSessions();
+  syncDeafen();
+}
+
 export function isDeafened(): boolean {
-  return uiContext._deafened;
+  return monitoringMic || uiContext._deafened;
 }
 
 export function updatePttIndicator(): void {
@@ -1095,56 +1191,64 @@ export function updatePttIndicator(): void {
   }
 }
 
-// I.9: применить PTT-mode к активным сессиям. Вызывается из join/leave-flow'ов
-// (selectChannel для voice, placeCall, acceptCall) и из voice-settings, когда
-// юзер переключил флаг. PTT гейтит передачу звука через setPttGate, НЕ трогая
-// видимый mute — микрофон в PTT-режиме остаётся «включённым» (Discord-стиль).
-export function applyPttModeToActiveSessions(): void {
-  const pt = getVoiceSettings().pushToTalk;
-  if (!pt) {
-    // PTT выключили — гейт открываем (звук течёт по обычному mute-флагу).
-    if (uiContext.voiceMgr.isActive()) uiContext.voiceMgr.setPttGate(true);
-    if (uiContext.callMgr.isActive()) uiContext.callMgr.setPttGate(true);
-    updatePttIndicator();
-    return;
-  }
-  // PTT включён: пока клавиша не зажата — гейт закрыт.
+let conversation: string | null = null;
+let pttTarget: "voice" | "call" | null = null;
+
+function applyPttGate(): void {
+  // Устанавливаем до захвата микрофона, в том числе при входящем вызове.
+  // Ручное отключение и модерация обрабатываются самими менеджерами.
+  const enabled = getVoiceSettings().pushToTalk;
   const open = uiContext._pttHeld;
-  if (uiContext.voiceMgr.isActive()) uiContext.voiceMgr.setPttGate(open);
-  if (uiContext.callMgr.isActive()) uiContext.callMgr.setPttGate(open);
+  uiContext.voiceMgr.setPttGate(!enabled || (open && pttTarget === "voice"));
+  uiContext.callMgr.setPttGate(!enabled || (open && pttTarget === "call"));
   updatePttIndicator();
 }
 
-// PTT keydown: открываем гейт (звук пошёл). Общая функция для window- и
-// global-хендлеров — раньше код дублировался дважды.
-export function pttDown(): void {
-  if (uiContext._pttReleaseTimer) {
-    clearTimeout(uiContext._pttReleaseTimer);
-    uiContext._pttReleaseTimer = null;
-  }
-  uiContext._pttHeld = true;
-  if (uiContext._deafened) return; // deafen перебивает PTT — глухой не говорит
-  if (uiContext.voiceMgr.isActive()) uiContext.voiceMgr.setPttGate(true);
-  if (uiContext.callMgr.isActive()) uiContext.callMgr.setPttGate(true);
-  updatePttIndicator();
+function clearPttDelay(): void {
+  if (uiContext._pttReleaseTimer !== null) clearTimeout(uiContext._pttReleaseTimer);
+  uiContext._pttReleaseTimer = null;
 }
 
-// PTT keyup: закрываем гейт (с опциональным release-delay, чтобы хвост фразы
-// не обрезался). Видимый mute не трогаем.
-export function pttUp(): void {
-  const delay = Math.max(0, getVoiceSettings().pttReleaseDelay | 0);
-  const finish = (): void => {
-    uiContext._pttHeld = false;
-    uiContext._pttReleaseTimer = null;
-    if (uiContext.voiceMgr.isActive()) uiContext.voiceMgr.setPttGate(false);
-    if (uiContext.callMgr.isActive()) uiContext.callMgr.setPttGate(false);
-    updatePttIndicator();
-  };
-  if (delay > 0) {
-    uiContext._pttReleaseTimer = setTimeout(finish, delay);
+function stopPtt(): void {
+  clearPttDelay();
+  uiContext._pttHeld = false;
+  applyPttGate();
+}
+
+export function applyPttModeToActiveSessions(bindingsChanged = false): void {
+  const b = getHotkeyBinding("push-to-talk");
+  const { me, callSnapshot: call, voiceSnapshot: voice } = uiContext.state;
+  const direct = call?.state === "active";
+  const next = !me ? null : direct ? "call/" + call.callId :
+    voice?.state === "active" ? "voice/" + voice.selfSessionId : null;
+  const canTalk = next && b.enabled && b.chord && !isDeafened() &&
+    !(direct ? call.muted : voice?.muted) && getVoiceSettings().pushToTalk;
+  const target = canTalk ? (direct ? "call" : "voice") : null;
+  if (bindingsChanged || next !== conversation || pttTarget !== target) {
+    // Клавиша или разговор сменились. Для передачи нужно новое нажатие.
+    conversation = next;
+    pttTarget = target;
+    releaseAllHold();
+    stopPtt();
+    void syncGlobalShortcuts(getHotkeyBinding, { conversation, ptt: !!pttTarget });
   } else {
-    finish();
+    applyPttGate();
   }
+}
+
+export function pttDown(): void {
+  if (!pttTarget || uiContext._capturingActionId || isDeafened()) return;
+  if (document.hasFocus() && document.activeElement?.matches("input[type=password]")) return;
+  clearPttDelay();
+  uiContext._pttHeld = true;
+  applyPttGate();
+}
+
+export function pttUp(): void {
+  if (!uiContext._pttHeld || uiContext._pttReleaseTimer !== null) return;
+  const delay = Math.min(2000, Math.max(0, getVoiceSettings().pttReleaseDelay | 0));
+  if (delay > 0) uiContext._pttReleaseTimer = setTimeout(stopPtt, delay);
+  else stopPtt();
 }
 
 export function installGlobalKeyboardShortcuts(): void {
@@ -1181,8 +1285,7 @@ export function installGlobalKeyboardShortcuts(): void {
           return;
         }
         if (uiContext.state.pinsPopupOpen) {
-          uiContext.state.pinsPopupOpen = false;
-          render();
+          closePinsPopup();
           return;
         }
         if (assistantProfileOpen()) {
@@ -1190,15 +1293,20 @@ export function installGlobalKeyboardShortcuts(): void {
           return;
         }
         if (uiContext.state.modal) {
-          uiContext.state.modal = null;
-          uiContext.state.userProfileTarget = null;
-          uiContext.state.userProfileData = null;
-          render();
+          const close = () => {
+            uiContext.state.modal = null;
+            uiContext.state.userProfileTarget = null;
+            uiContext.state.userProfileData = null;
+            render();
+          };
+          ev.preventDefault();
+          if (uiContext.state.modal === "settings" && (leaveProfileCatalog() || leaveThemeCatalog())) return;
+          guardSettingsExit(close);
           return;
         }
       }
       if (!uiContext.state.me) return;
-      dispatchHotkeyDown(ev);
+      dispatchHotkeyDown(ev, globalHandles);
     },
     "bind-75902",
   );
@@ -1210,13 +1318,14 @@ export function installGlobalKeyboardShortcuts(): void {
     },
     "bind-76940",
   );
-  // Alt+Tab / window blur — отпускаем все hold'ы (PTT), иначе микрофон
-  // мог бы залипнуть «включённым» когда юзер ушёл в другое окно.
+  // У локальной клавиши после Alt+Tab можно пропустить keyup. Глобальную
+  // по-прежнему держим до отпускания, в том числе в другой программе.
   bindEvent(
     window,
     "blur",
     () => {
       releaseAllHold();
+      if (!globalHandles("push-to-talk") && uiContext._pttHeld) stopPtt();
     },
     "bind-77155",
   );
@@ -1232,9 +1341,15 @@ export function registerHotkeyActions(): void {
       render();
     }
   };
-  registerHotkey("toggle-mute", () => manualToggleMute());
-  registerHotkey("toggle-deafen", () => toggleDeafen());
-  registerHotkey("toggle-camera", toggleCameraWithFeedback);
+  function voiceShortcut(id: VoiceAction, action: () => void | Promise<void>) {
+    registerHotkey(id, action);
+    setGlobalHandlers(id, { tap: () => {
+      if (!uiContext._capturingActionId) void action();
+    } });
+  }
+  voiceShortcut("toggle-mute", manualToggleMute);
+  voiceShortcut("toggle-deafen", toggleDeafen);
+  voiceShortcut("toggle-camera", toggleCameraWithFeedback);
   const toggleScreenWithFeedback = async () => {
     try {
       if (uiContext.voiceMgr.isActive())
@@ -1244,34 +1359,26 @@ export function registerHotkeyActions(): void {
       setTransientStatus(describeError(err));
     }
   };
-  registerHotkey("toggle-screen-share", toggleScreenWithFeedback);
-  registerHotkey("voice-disconnect", async () => {
+  voiceShortcut("toggle-screen-share", toggleScreenWithFeedback);
+  voiceShortcut("voice-disconnect", async () => {
     if (uiContext.voiceMgr.isActive()) await uiContext.voiceMgr.leave();
   });
   registerHotkey("push-to-talk", {
+    available: () => !!pttTarget,
     down: () => pttDown(),
     up: () => pttUp(),
   });
-  registerHotkey("quick-switcher", () => {
-    if (!uiContext.state.selectedWorkspaceId) return;
-    uiContext.state.modal = "search";
-    render();
-    setTimeout(() => {
-      uiContext.rootEl
-        .querySelector<HTMLInputElement>("#search-input")
-        ?.focus();
-    }, 0);
-  });
-  registerHotkey("search", () => {
-    if (!uiContext.state.selectedWorkspaceId) return;
-    uiContext.state.modal = "search";
-    render();
-    setTimeout(() => {
-      uiContext.rootEl
-        .querySelector<HTMLInputElement>("#search-input")
-        ?.focus();
-    }, 0);
-  });
+  const search = () => {
+    if (uiContext.state.modal === "settings") {
+      const input = uiContext.rootEl.querySelector<HTMLInputElement>("#settings-search");
+      input?.focus();
+      input?.select();
+      return;
+    }
+    openMessageSearch();
+  };
+  registerHotkey("quick-switcher", search);
+  registerHotkey("search", search);
   registerHotkey("next-channel-unread", () => navigateUnreadChannel(1));
   registerHotkey("prev-channel-unread", () => navigateUnreadChannel(-1));
   registerHotkey("mark-server-read", () => markServerRead());
@@ -1282,37 +1389,18 @@ export function registerHotkeyActions(): void {
     if (tryEditLastOwnMessage()) focusComposer();
   });
 
-  // K.2: те же handler'ы пробрасываем в `tauriHotkeys`-канал, чтобы
-  // глобальный shortcut дёргал ровно ту же логику. Window-listener тоже
-  // остаётся активен — это покрывает web-сборку и аварийный fallback
-  // если global-shortcut не дал accelerator (например, занят другой
-  // программой). isGlobalEligible(...) фильтрует — нет смысла дублировать
-  // search/switcher в глобал.
-  setGlobalHandlers("toggle-mute", { tap: () => manualToggleMute() });
-  setGlobalHandlers("toggle-deafen", { tap: () => toggleDeafen() });
-  setGlobalHandlers("toggle-camera", {
-    tap: toggleCameraWithFeedback,
-  });
-  setGlobalHandlers("toggle-screen-share", {
-    tap: toggleScreenWithFeedback,
-  });
-  setGlobalHandlers("voice-disconnect", {
-    tap: async () => {
-      if (uiContext.voiceMgr.isActive()) await uiContext.voiceMgr.leave();
-    },
-  });
   setGlobalHandlers("push-to-talk", {
-    down: () => pttDown(),
-    up: () => pttUp(),
+    down: pttDown,
+    up: pttUp,
+    cancel: () => { releaseAllHold(); stopPtt(); },
   });
 
   // Первичная синхронизация + подписка на rebind-события.
-  void syncGlobalShortcuts(getHotkeyBinding);
+  applyPttModeToActiveSessions(true);
   onBindingChange(() => {
-    void syncGlobalShortcuts(getHotkeyBinding);
+    applyPttModeToActiveSessions(true);
   });
-  // #5c: после async-регистрации перерисовываем hotkeys-таб, чтобы индикатор
-  // «глобально» показал актуальный статус (registered/failed/unsupported).
+  // Когда ОС сообщит об ошибке, обновить подсказку на открытой вкладке.
   setStatusChangeListener(() => {
     if (
       uiContext.state.modal === "settings" &&
@@ -1382,15 +1470,15 @@ export function markServerRead(): void {
     void uiContext.httpClient
       .post(
         `/api/v1/channels/${c.id}/read`,
-        last ? { lastMessageId: last.id } : {},
+        last ? { messageId: last.id } : {},
       )
       .catch(() => {
         /* idempotent */
       });
-    uiContext.state.unread[c.id] = 0;
+    acknowledgeRead(c.id);
   }
   render();
-  setTransientStatus(t("chat.ui.markedRead", { count: channels.length }));
+  announceAction(t("chat.ui.markedRead", { count: channels.length }));
 }
 
 let readingSystemIdle = false;
@@ -1478,9 +1566,8 @@ function isAcceptedRequest(item: NotificationItem): boolean {
 }
 
 export function readOpenChannelNotifications(): void {
-  if (document.visibilityState !== "visible") return;
   const channel = uiContext.state.selectedChannelId;
-  if (!channel) return;
+  if (!channel || !viewingConversation(channel)) return;
   for (const item of uiContext.state.notifications) {
     if (!item.readAt && item.payload.channelId === channel) void markNotificationRead(item);
   }
@@ -1537,137 +1624,126 @@ export async function openNotification(item: NotificationItem): Promise<void> {
   // selectChannel сработает, но имена peer'ов покажутся как uuid и
   // renderDMChannelView не найдёт peer-инфо).
   const isDM = !targetWorkspace && !!targetChannel;
-  if (isDM) {
-    uiContext.state.dmMode = true;
-    if (uiContext.state.dms.length === 0) await loadDMs();
-  } else if (targetWorkspace) {
-    uiContext.state.dmMode = false;
-    if (targetWorkspace !== uiContext.state.selectedWorkspaceId) {
-      await selectWorkspace(targetWorkspace);
-    }
-  }
-  if (targetChannel && targetChannel !== uiContext.state.selectedChannelId) {
-    await selectChannel(targetChannel);
+  if (targetWorkspace) {
+    await openWorkspaceChannel(targetWorkspace, targetChannel);
   } else {
-    render();
+    if (isDM) {
+      uiContext.state.dmMode = true;
+      if (uiContext.state.dms.length === 0) await loadDMs();
+    }
+    if (targetChannel && targetChannel !== uiContext.state.selectedChannelId) await selectChannel(targetChannel);
+    else render();
   }
   const messageID = item.payload.messageId;
-  if (messageID) await jumpToMessage(messageID);
+  if (messageID && targetChannel === uiContext.state.selectedChannelId) await jumpToMessage(messageID);
 }
 
+let invitesRevision = 0;
+
 export async function loadInvites(): Promise<void> {
-  if (!uiContext.state.selectedWorkspaceId) return;
-  uiContext.state.invitesLoading = true;
+  const { state, httpClient } = uiContext;
+  const wsId = state.selectedWorkspaceId;
+  if (!wsId) return;
+  const revision = ++invitesRevision;
+  const snapshot = state.invites;
+  const current = () => revision === invitesRevision && state === uiContext.state &&
+    state.selectedWorkspaceId === wsId && httpClient === uiContext.httpClient;
+  state.invitesLoading = true;
+  state.invitesError = undefined;
   render();
   try {
-    const data = await uiContext.httpClient.get<{ items: Invite[] }>(
-      `/api/v1/workspaces/${uiContext.state.selectedWorkspaceId}/invites`,
+    const data = await httpClient.get<{ items: Invite[] }>(
+      `/api/v1/workspaces/${wsId}/invites`,
     );
-    uiContext.state.invites = data.items ?? [];
+    // A create/revoke operation or a workspace switch replaces the array.
+    // Do not restore an older list over the newer local result.
+    if (current() && state.invites === snapshot) state.invites = data.items ?? [];
   } catch (err) {
-    uiContext.state.status = describeError(err);
+    if (current() && state.invites === snapshot) state.invitesError = describeError(err);
   } finally {
-    uiContext.state.invitesLoading = false;
-    render();
+    if (current()) {
+      state.invitesLoading = false;
+      render();
+    }
   }
 }
 
+let auditRevision = 0;
+
 export async function loadAudit(): Promise<void> {
-  if (!uiContext.state.selectedWorkspaceId) return;
-  uiContext.state.auditLoading = true;
-  uiContext.state.auditEntries = [];
-  render();
+  const { state } = uiContext;
+  const wsId = state.selectedWorkspaceId;
+  if (!wsId) return;
+  const revision = ++auditRevision;
+  const current = () => revision === auditRevision && state === uiContext.state && state.selectedWorkspaceId === wsId;
+  state.auditLoading = true;
+  state.auditEntries = [];
+  state.auditError = undefined;
+  state.auditExport = undefined;
+  render(new Set(["modal", "pins"]));
   try {
     const data = await uiContext.httpClient.get<{ items: AuditEntry[] }>(
-      `/api/v1/workspaces/${uiContext.state.selectedWorkspaceId}/audit?limit=100`,
+      `/api/v1/workspaces/${wsId}/audit?limit=100`,
     );
-    uiContext.state.auditEntries = data.items ?? [];
+    if (current()) state.auditEntries = data.items ?? [];
   } catch (err) {
-    uiContext.state.status = describeError(err);
+    if (current()) state.auditError = describeError(err);
   } finally {
-    uiContext.state.auditLoading = false;
-    render();
+    if (current()) {
+      state.auditLoading = false;
+      if (state.modal === "audit") render(new Set(["modal"]));
+    }
   }
 }
 
 // Pinned messages: лениво грузим список при открытии popup'а. Realtime
 // `message.pinned`/`unpinned` обновляет state.channelPins на месте,
 // перезагружать не нужно.
+let pinsRevision = 0;
+
 export async function loadChannelPins(channelId: string): Promise<void> {
-  uiContext.state.channelPinsLoading = true;
-  uiContext.state.channelPinsChannelId = channelId;
-  uiContext.state.channelPins = [];
-  render();
+  const { state } = uiContext;
+  const revision = ++pinsRevision;
+  const current = () => revision === pinsRevision && state === uiContext.state && state.channelPinsChannelId === channelId;
+  state.channelPinsLoading = true;
+  state.channelPinsChannelId = channelId;
+  state.channelPins = [];
+  state.channelPinsError = undefined;
+  render(new Set(["pins"]));
   try {
     const data = await uiContext.httpClient.get<{ items: Message[] }>(
       `/api/v1/channels/${channelId}/pins`,
     );
-    if (uiContext.state.channelPinsChannelId !== channelId) return; // race-guard
-    uiContext.state.channelPins = data.items ?? [];
+    if (current()) state.channelPins = (data.items ?? []).map(withoutDeletedThread);
   } catch (err) {
-    uiContext.state.status = describeError(err);
+    if (current()) state.channelPinsError = describeError(err);
   } finally {
-    uiContext.state.channelPinsLoading = false;
-    render();
+    if (current()) {
+      state.channelPinsLoading = false;
+      if (state.pinsPopupOpen) render(new Set(["pins"]));
+    }
   }
+}
+
+export function closePinsPopup(restoreFocus = true): void {
+  uiContext.state.pinsPopupOpen = false;
+  render(new Set(["pins"]));
+  if (restoreFocus) uiContext.rootEl.querySelector<HTMLElement>("#open-pins")?.focus({ preventScroll: true });
 }
 
 export function togglePinsPopup(channelId: string): void {
-  if (uiContext.state.pinsPopupOpen) {
-    uiContext.state.pinsPopupOpen = false;
-    render();
-    return;
-  }
-  uiContext.state.pinsPopupOpen = true;
-  if (uiContext.state.channelPinsChannelId !== channelId) {
+  const state = uiContext.state;
+  if (state.pinsPopupOpen) return closePinsPopup();
+  state.pinsPopupOpen = true;
+  if (state.channelPinsChannelId !== channelId || state.channelPinsError) {
     void loadChannelPins(channelId);
   } else {
-    render();
+    render(new Set(["pins"]));
   }
+  uiContext.rootEl.querySelector<HTMLElement>("#pins-close")?.focus({ preventScroll: true });
 }
 
-export function renderPinsPopup(): string {
-  const heading = `<div class="pins-popup-header">${icon("pin",{size:16})}<strong>${t("header.pins")}</strong>${uiContext.state.channelPins.length ? `<span>${uiContext.state.channelPins.length}</span>` : ""}</div>`;
-  if (uiContext.state.channelPinsLoading) {
-    return `<div class="pins-popup">${heading}<div class="pins-empty">${t("common.loading")}</div></div>`;
-  }
-  if (uiContext.state.channelPins.length === 0) {
-    return `<div class="pins-popup">
-      ${heading}
-      <div class="pins-empty">${t("pins.empty")}</div>
-    </div>`;
-  }
-  const items = uiContext.state.channelPins
-    .map((m) => {
-      const author = describePeer(m.authorId);
-      const when = formatTimeSmart(m.pinnedAt ?? m.createdAt);
-      const body = systemMessageText(m);
-      const preview = body
-        ? renderBody(
-            body.length > 180 ? body.slice(0, 180) + "…" : body,
-            m.mentionEveryone,
-          )
-        : m.attachments && m.attachments.length > 0
-          ? `<em>${t("chat.ui.filesCount", { count: m.attachments.length })}</em>`
-          : `<em>${t("chat.ui.empty")}</em>`;
-      return `
-      <div class="pin-row" data-pin-jump="${escapeHtml(m.id)}" tabindex="0" role="button">
-        <div class="pin-row-head">
-          <span class="pin-row-author"${authorColorStyle(m.authorId)}>${escapeHtml(author)}</span>
-          <span class="pin-row-time">${when}</span>
-        </div>
-        <div class="pin-row-body">${preview}</div>
-      </div>
-    `;
-    })
-    .join("");
-  return `
-    <div class="pins-popup">
-      ${heading}
-      <div class="pins-popup-list">${items}</div>
-    </div>
-  `;
-}
+export { renderPinsPopup } from "./activity";
 
 export function slugify(value: string): string {
   return value

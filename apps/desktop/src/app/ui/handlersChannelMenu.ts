@@ -1,11 +1,14 @@
 import { t } from "../i18n";
-import { confirmDialog, promptDialog } from "../dialogs";
+import { promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
+import { announceAction } from "./helpers";
 import type { Channel, NotifLevel } from "../types";
 import { openChannelSettings } from "./channelSettings";
+import { insertCreatedChannel } from "./channelCollection";
+import { acknowledgeRead, readRevision } from "./conversationRead";
 import { setChannelNotifLevel, startUpdateInstall } from "./loaders";
 
 export function attachChannelMenuRegion(): void {
@@ -26,7 +29,7 @@ export function attachChannelMenuRegion(): void {
       if (action === "copy-id") {
         try {
           await navigator.clipboard.writeText(id);
-          uiContext.state.status = t("chat.ui.channelIdCopied", { name: ch.name });
+          announceAction(t("chat.ui.channelIdCopied", { name: ch.name }));
         } catch {
           uiContext.state.status = t("chat.ui.copyFailed");
         }
@@ -34,6 +37,7 @@ export function attachChannelMenuRegion(): void {
         return;
       }
       if (action === "mark-read") {
+        const started = readRevision(id);
         // Берём последнее сообщение канала, если оно загружено — иначе
         // просто шлём read без курсора (бэк интерпретирует как «текущий момент»
         // — см. message-module/handleRead). Безопасно: повторный POST идемпотентен.
@@ -47,7 +51,7 @@ export function attachChannelMenuRegion(): void {
             `/api/v1/channels/${id}/read`,
             last ? { messageId: last } : {},
           );
-          uiContext.state.unread[id] = 0;
+          if (started === readRevision(id)) acknowledgeRead(id);
         } catch (err) {
           uiContext.state.status = describeError(err);
         }
@@ -78,12 +82,7 @@ export function attachChannelMenuRegion(): void {
               isPrivate: ch.isPrivate,
             },
           );
-          if (
-            created &&
-            !uiContext.state.channels.some((c) => c.id === created.id)
-          ) {
-            uiContext.state.channels = [...uiContext.state.channels, created];
-          }
+          insertCreatedChannel(uiContext.state, created);
         } catch (err) {
           uiContext.state.status = describeError(err);
         }
@@ -137,33 +136,7 @@ export function attachChannelMenuRegion(): void {
         render();
         return;
       }
-      if (action === "delete") {
-        const ok = await confirmDialog({
-          title: t("menu.delete_channel"),
-          body: t("chat.ui.deleteChannelBody", { name: ch.name }),
-          confirmText: ch.name,
-          confirmLabel: t("common.delete"),
-          danger: true,
-        });
-        if (!ok) {
-          render();
-          return;
-        }
-        try {
-          await uiContext.httpClient.del(`/api/v1/channels/${id}`);
-          uiContext.state.channels = uiContext.state.channels.filter(
-            (c) => c.id !== id,
-          );
-          if (uiContext.state.selectedChannelId === id) {
-            uiContext.state.selectedChannelId = null;
-            uiContext.state.messages = [];
-          }
-        } catch (err) {
-          uiContext.state.status = describeError(err);
-        }
-        render();
-        return;
-      }
+      if (action === "delete") openChannelSettings(ch, "delete");
     },
     "delegate-469863",
   );

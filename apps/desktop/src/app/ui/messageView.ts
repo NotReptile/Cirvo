@@ -196,22 +196,9 @@ export function renderReplyBar(): string {
   </div>`;
 }
 
-// C.5: pill "↓ N новых" — показываем когда юзер не у низа и есть
-// новые сообщения в этом канале (есть divider). Клик скроллит к
-// divider'у, в крайнем случае — к низу. Реализовано через
-// stickToBottom: если юзер пин'нут к низу, скрываем.
+// The control stays mounted as the list updates without a shell render.
 export function renderJumpToUnread(): string {
-  if (uiContext.state.stickToBottom) return "";
-  const cutoff = uiContext.state.selectedChannelLastReadAt
-    ? Date.parse(uiContext.state.selectedChannelLastReadAt)
-    : NaN;
-  if (Number.isNaN(cutoff)) return "";
-  const newCount = uiContext.state.messages.filter(
-    (m) =>
-      Date.parse(m.createdAt) > cutoff && m.authorId !== uiContext.state.me?.id,
-  ).length;
-  if (newCount === 0) return "";
-  return `<button id="jump-to-unread" class="jump-to-unread">↓ ${newCount} ${pluralizeNew(newCount)}</button>`;
+  return `<button type="button" id="jump-to-unread" class="jump-to-unread" hidden></button>`;
 }
 
 export function pluralizeNew(n: number): string {
@@ -256,7 +243,7 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
     ? ` data-tooltip="${escapeHtml(appearance.customStatus)}"`
     : "";
   const avatarHtml = assistant
-    ? `<button class="message-avatar assistant-avatar" type="button" data-assistant-profile aria-haspopup="dialog" aria-label="${t("assistant.author")}">${icon("assistant", {size:20})}</button>`
+    ? `<button class="message-avatar assistant-avatar" type="button" data-assistant-profile aria-haspopup="dialog" aria-label="${t("assistant.author")}"></button>`
     : `<button class="profile-avatar-button" data-profile-user="${escapeHtml(m.authorId)}" aria-label="${t("chat.ui.profileOf", { name: escapeHtml(authorName) })}">${renderAvatar({
     avatarMediaId: appearance.avatarMediaId,
     fallbackText: authorName,

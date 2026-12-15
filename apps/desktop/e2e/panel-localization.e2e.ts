@@ -13,7 +13,9 @@ test("English labels are used throughout settings and in audit entries and expor
   await expect(channel.locator("[data-cs-tab]")).toHaveText(["Overview", "Permissions", "Invites", "Delete channel"]);
   await expect(channel.locator("#cs-topic")).toHaveAttribute("placeholder", "What is this channel about?");
   await expect(channel.locator("#cs-slowmode option").last()).toHaveText("1 hour");
-  await expect(channel.locator("h3").first()).toContainText("общий");
+  await expect(channel.locator("#cs-title .community-title-name")).toHaveText("общий");
+  await expect(channel.locator(".management-tabs [aria-current=page]")).toHaveText("Overview");
+  await expect(channel.locator(".management-overview")).toContainText("Text channel");
 
   await page.evaluate(() => {
     const qa = (window as any).__CIRVO_QA__;

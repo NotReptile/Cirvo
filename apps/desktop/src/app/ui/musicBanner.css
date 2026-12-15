@@ -1,0 +1,41 @@
+.music-banner:not([hidden]) { display: block; }
+.music-banner {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+  background: #343158 url("./musicLyraBanner.svg") center/cover no-repeat;
+}
+.music-tile .voice-tile-placeholder > .music-banner {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+}
+.music-banner[data-music-banner=orbit] {
+  background: #153d48 url("./musicLyraOrbit.svg") center/cover no-repeat;
+}
+.music-banner[data-music-banner=spectrum] {
+  background: #142838;
+  color: #85e1cc;
+}
+.music-banner[data-music-banner=wave] {
+  background: #352349;
+  color: #ffb6b1;
+}
+.music-banner .music-scope {
+  display: block;
+  width: 100%;
+  height: 100%;
+  stroke: currentColor;
+  stroke-width: 9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+}
+.music-banner[data-music-banner=wave] .music-scope { stroke-width: 6; }
+.music-banner .music-echo { stroke: #b19cf9; }
+.music-banner[data-motion-playing][data-playing] .music-scope path {
+  d: var(--music-path);
+  transition: d 100ms linear;
+}

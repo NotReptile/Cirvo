@@ -115,8 +115,8 @@ test("the author's preset updates older messages and preserves edit, grouping an
   await page.locator('[data-open-catalog="message-card"]').click();
   await page.locator('label:has(input[name="ps-message-card"][value="glass"])').click();
   await expect(page.locator(".profile-message-card-preview .message-card-glass")).toBeVisible();
-  await page.locator("#ps-style-save").click();
-  await expect(page.locator(".profile-style-section .profile-save-feedback")).toHaveText("Стиль сохранён");
+  await page.locator("#profile-save").click();
+  await expect(page.locator(".profile-save-feedback")).toHaveText("Профиль сохранён");
   expect(saves).toEqual(["glass"]);
   await page.locator(".settings-close").click();
   await expect(first.locator(".message-card-glass")).toBeVisible();

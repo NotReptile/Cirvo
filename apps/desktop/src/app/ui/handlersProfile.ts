@@ -1,12 +1,7 @@
-import { t } from "../i18n";
-import { sessionMediaCache } from "../mediaCache";
-import {chooseImageFile, chooseAvatarCrop} from "../imageCrop";
 import { bindEvent, delegate } from "../dom";
-import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import type { Me, PendingUpload } from "../types";
-import { attachProfileEditHandlers } from "./workspaceSettings";
+import { guardSettingsExit } from "./settingsExit";
 import { dismissAssistantProfile, openUserProfile } from "./profile";
 import { assistantId } from "./assistantProfile";
 
@@ -42,97 +37,12 @@ export function attachProfileRegion(): void {
         dismissAssistantProfile(true);
         return;
       }
-      uiContext.state.modal = null;
-      render();
+      const close = () => {
+        uiContext.state.modal = null;
+        render();
+      };
+      guardSettingsExit(close);
     },
     "delegate-439736",
   );
-
-  attachProfileEditHandlers();
-
-  // G.10: кнопка «карандаш» поверх аватара триггерит hidden file-input.
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#profile-avatar-upload")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#profile-avatar-upload",
-        ),
-        "click",
-        async () => {
-          const clientAtOpen = uiContext.httpClient;
-          const sessionAtOpen = clientAtOpen.getTokens()?.sessionId;
-          const editState = uiContext.state.profileEdit;
-          try {
-            const file = await chooseImageFile();
-            if (!file || clientAtOpen !== uiContext.httpClient || clientAtOpen.getTokens()?.sessionId !== sessionAtOpen) return;
-            editState.mediaStatus = undefined;
-            const client = uiContext.httpClient;
-            const session = client.getTokens()?.sessionId;
-            const currentSession = () => client === uiContext.httpClient && client.getTokens()?.sessionId === session;
-            const cropped = await chooseAvatarCrop(file);
-            if (!cropped || !currentSession()) return;
-            editState.mediaStatus = { key: "profile.avatarUploading" };
-            render();
-            const uploaded =
-              await client.uploadFile<PendingUpload>(
-                "/api/v1/uploads",
-                cropped,
-              );
-            if (!currentSession()) return;
-            const updated = await client.put<
-              Me & { updatedAt: string }
-            >("/api/v1/users/me/avatar", { mediaId: uploaded.id });
-            if (!currentSession()) return;
-            const images = sessionMediaCache(client);
-            await images.load(`/api/v1/media/${uploaded.id}`, "avatar", cropped).catch(() => undefined);
-            if (!currentSession() || !images.isActive) return;
-            if (uiContext.state.me) {
-              uiContext.state.me = {
-                ...uiContext.state.me,
-                avatarMediaId: updated.avatarMediaId,
-                displayName:
-                  updated.displayName ?? uiContext.state.me.displayName,
-              };
-            }
-            editState.mediaStatus = { key: "profile.avatarUpdated" };
-            render();
-          } catch (err) {
-            editState.mediaStatus = { error: describeError(err) };
-            render();
-
-          }
-        },
-        "bind-440169",
-      )
-    : undefined;
-
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#profile-avatar-remove")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#profile-avatar-remove",
-        ),
-        "click",
-        async (e) => {
-          e.preventDefault();
-          try {
-            const updated = await uiContext.httpClient.del<
-              Me & { updatedAt: string }
-            >("/api/v1/users/me/avatar");
-            if (uiContext.state.me) {
-              uiContext.state.me = {
-                ...uiContext.state.me,
-                avatarMediaId: undefined,
-                displayName:
-                  updated.displayName ?? uiContext.state.me.displayName,
-              };
-            }
-            uiContext.state.status = t("profile.avatarDeleted");
-            render();
-          } catch (err) {
-            uiContext.state.status = describeError(err);
-            render();
-          }
-        },
-        "bind-441207",
-      )
-    : undefined;
 }

@@ -1,107 +1,22 @@
-import { t } from "../i18n";
-import { promptDialog } from "../dialogs";
 import { bindEvent, delegate } from "../dom";
-import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import type { Workspace } from "../types";
+import { loadAdminTab } from "./admin";
+import { newAdminCreate, newAdminState } from "./adminDraft";
 import { attachCreateChannelHandlers } from "./channelCreate";
 import { createCategoryFlow, isArchiveCollapsed } from "./channelView";
-import { setTransientStatus } from "./helpers";
-import { loadInvites, selectChannel, slugify } from "./loaders";
+import { loadInvites } from "./loaders";
 import { openWorkspaceSettings } from "./profile";
-import {
-  loadWorkspaces,
-  saveCollapsedCategories,
-  selectWorkspace,
-} from "./session";
+import { saveCollapsedCategories } from "./session";
+import { openWorkspaceEntry } from "./workspaceEntry";
 import {
   attachWorkspaceSettingsHandlers,
   openCreateChannelModal,
 } from "./workspaceSettings";
 
-const workspaceSlugPattern = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/;
-
-import { loadAdminTab, newAdminCreate } from "./admin";
-
 export function attachWorkspaceCreateRegion(): void {
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-rail-create")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-rail-create"),
-        "click",
-        async () => {
-          const raw = await promptDialog({
-            title: t("chat.ui.newServer"),
-            label: t("pw.name.ph"),
-            placeholder: t("chat.ui.communityExample"),
-          });
-          const name = raw?.trim();
-          if (!name) return;
-          let slug = slugify(name);
-          if (!workspaceSlugPattern.test(slug)) {
-            const address = await promptDialog({
-              title: t("chat.ui.serverSlug"),
-              label: t("chat.ui.slugFor", { name }),
-              initial: slug,
-              placeholder: "my-community",
-              validate: (value) => workspaceSlugPattern.test(value.trim())
-                ? null
-                : t("chat.ui.slugHint"),
-            });
-            if (address === null) return;
-            slug = address.trim();
-          }
-          try {
-            const ws = await uiContext.httpClient.post<Workspace>(
-              "/api/v1/workspaces",
-              { name, slug },
-            );
-            uiContext.state.workspaces = [...uiContext.state.workspaces, ws];
-            uiContext.realtimeClient.refreshSubscriptions();
-            await selectWorkspace(ws.id);
-          } catch (err) {
-            uiContext.state.status = describeError(err);
-            render();
-          }
-        },
-        "bind-474082",
-      )
-    : undefined;
-
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-rail-invite")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-rail-invite"),
-        "click",
-        async () => {
-          const raw = await promptDialog({
-            title: t("rail.accept"),
-            label: t("chat.ui.inviteCode"),
-            placeholder: "abc123…",
-          });
-          const code = raw?.trim();
-          if (!code) return;
-          try {
-            const res = await uiContext.httpClient.post<{
-              workspaceId: string;
-              role: string;
-              channelId?: string;
-            }>(`/api/v1/invites/${encodeURIComponent(code)}/accept`);
-            await loadWorkspaces();
-            uiContext.realtimeClient.refreshSubscriptions();
-            await selectWorkspace(res.workspaceId);
-            // J.3(a): если инвайт был channel-scoped — открываем сразу нужный канал.
-            if (res.channelId) {
-              await selectChannel(res.channelId);
-            }
-            setTransientStatus(t("chat.ui.joinedServer"));
-          } catch (err) {
-            uiContext.state.status = describeError(err);
-            render();
-          }
-        },
-        "bind-474881",
-      )
-    : undefined;
+  bindEvent(uiContext.rootEl.querySelector("#ws-rail-create"), "click", () => openWorkspaceEntry("create"), "ws-create");
+  bindEvent(uiContext.rootEl.querySelector("#ws-rail-invite"), "click", () => openWorkspaceEntry("join"), "ws-join");
 
   // J.5: «+ канал» внутри категории / orphan-блока. Открывает createChannel-
   // модалку с предзаполненным categoryId — пользователь сам выбирает kind
@@ -168,8 +83,7 @@ export function attachWorkspaceCreateRegion(): void {
       uiContext.state.workspaceMenuOpen = false;
       if (action === "admin" && uiContext.state.me?.isRoot) {
         uiContext.state.modal = "admin";
-        uiContext.state.admin.tab = "settings";
-        uiContext.state.admin.error = null;
+        uiContext.state.admin = newAdminState();
         uiContext._adminCreate = newAdminCreate();
         render();
         await loadAdminTab("settings");

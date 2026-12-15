@@ -7,14 +7,53 @@ let animatedImage = false;
 let revision = 0;
 let pauseForShare = false;
 let lastState = "";
-const previewFrames = new WeakMap<HTMLCanvasElement, Element>();
+const previewFrames = new WeakMap<HTMLCanvasElement, Element | number>();
 
-// Reuse a decoded frame so the settings preview never starts a second video player.
+// Sample stills on load and on a change of text polarity. A bright sky or a
+// single reflection needs local contrast, not a dark film over both sidebars.
+// The small canvas follows the image crop in CSS. No work on focus or resize.
+function measureBackdrop(source: EventTarget | null): void {
+  if (!(source instanceof HTMLImageElement) || source.src !== currentUrl ||
+      !source.naturalWidth || animatedImage || !source.isConnected) return;
+  const root = document.documentElement;
+  const light = root.hasAttribute("data-light-palette");
+  const sample = source.parentElement!.querySelector("canvas") ?? document.createElement("canvas");
+  const scale = Math.min(1, 160 / Math.max(source.naturalWidth, source.naturalHeight));
+  sample.width = Math.max(1, Math.round(source.naturalWidth * scale));
+  sample.height = Math.max(1, Math.round(source.naturalHeight * scale));
+  const ctx = sample.getContext("2d");
+  if (!ctx) return;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(source, 0, 0, sample.width, sample.height);
+  const frame = ctx.getImageData(0, 0, sample.width, sample.height);
+  const { data } = frame;
+  const compression = light ? .9 : .85;
+  for (let i = 0; i < data.length; i += 4) {
+    const level = .213 * data[i] + .715 * data[i + 1] + .072 * data[i + 2];
+    const distance = light ? 255 - level : level;
+    // Leave low-contrast areas alone and retain detail even in highlights.
+    if (distance <= 58) data[i + 3] = 0;
+    else data[i + 3] *= compression * (1 - 58 / distance);
+    data[i] = data[i + 1] = data[i + 2] = light ? 255 : 0;
+  }
+  ctx.putImageData(frame, 0, 0);
+  sample.className = "wallpaper-contrast";
+  if (!sample.isConnected) source.after(sample);
+  root.dataset.wallpaperSample = light ? "light" : "dark";
+}
+
+// Settings and management dialogs are mutually exclusive. Copy a single
+// decoded frame, even for video/GIF. Never start a second player on a panel.
 export function syncWallpaperPreview(): void {
-  const canvas = document.querySelector<HTMLCanvasElement>("#wallpaper-preview-frame");
+  const canvas = document.querySelector<HTMLCanvasElement>("#wallpaper-preview-frame, .management-wallpaper");
   if (!canvas) return;
-  const media = document.querySelector("#cirvo-wallpaper")?.firstElementChild;
-  if (media && media === previewFrames.get(canvas)) { canvas.hidden = false; return; }
+  const host = document.querySelector("#cirvo-wallpaper");
+  const media = host?.firstElementChild;
+  const panel = canvas.classList.contains("management-wallpaper");
+  // Pausing a GIF swaps its image for a canvas. Keep the dialog's still until
+  // the file or palette actually changes so moving the window never flashes it.
+  const key = panel ? revision * 2 + Number(document.documentElement.hasAttribute("data-light-palette")) : media;
+  if (media && key === previewFrames.get(canvas)) { canvas.hidden = false; return; }
   canvas.hidden = true;
   if (!(media instanceof HTMLImageElement || media instanceof HTMLVideoElement || media instanceof HTMLCanvasElement)) return;
   const [width, height] = media instanceof HTMLVideoElement ? [media.videoWidth, media.videoHeight]
@@ -26,7 +65,12 @@ export function syncWallpaperPreview(): void {
   const context = canvas.getContext("2d");
   if (context) {
     context.drawImage(media, 0, 0, canvas.width, canvas.height);
-    previewFrames.set(canvas, media);
+    const contrast = panel && host?.querySelector<HTMLCanvasElement>(".wallpaper-contrast");
+    if (contrast) {
+      context.globalAlpha = .58;
+      context.drawImage(contrast, 0, 0, canvas.width, canvas.height);
+    }
+    previewFrames.set(canvas, key ?? media);
     canvas.hidden = false;
   }
 }
@@ -47,15 +91,19 @@ export function refreshWallpaper(sharing = pauseForShare): void {
   root.toggleAttribute("data-capture-active", sharing);
   const host = document.querySelector<HTMLElement>("#cirvo-wallpaper");
   if (!host) return;
-  const show = root.hasAttribute("data-layered-theme");
+  const custom = !!file && !root.hasAttribute("data-use-theme-wallpaper");
+  const show = custom || root.hasAttribute("data-native-backdrop");
+  root.toggleAttribute("data-layered-theme", show);
   const paused = document.hidden || !show || sharing || root.hasAttribute("data-motion-paused");
   root.toggleAttribute("data-wallpaper-paused", paused);
-  root.toggleAttribute("data-custom-wallpaper", !!file);
-  const state = [revision, show, paused].join("-");
+  root.toggleAttribute("data-stored-wallpaper", !!file);
+  root.toggleAttribute("data-custom-wallpaper", custom);
+  const light = root.hasAttribute("data-light-palette");
+  const state = [revision, custom, show, paused, light].join("-");
   if (state === lastState) return;
   lastState = state;
   queueMicrotask(syncWallpaperPreview);
-  if (!file || !show) { host.replaceChildren(); return; }
+  if (!file || !custom) { host.replaceChildren(); return; }
   if (file.type.startsWith("video/")) {
     let v = host.querySelector("video");
     if (!v || v.src !== currentUrl) {
@@ -65,7 +113,11 @@ export function refreshWallpaper(sharing = pauseForShare): void {
     if (paused) v.pause(); else void v.play().catch(() => {});
     return;
   }
-  if (host.querySelector("img") && !animatedImage) return;
+  const stillImage = host.querySelector("img");
+  if (stillImage && !animatedImage) {
+    if (root.dataset.wallpaperSample !== (light ? "light" : "dark")) measureBackdrop(stillImage);
+    return;
+  }
   if (paused && animatedImage) {
     const image = host.querySelector("img");
     if (image?.complete && image.naturalWidth) {
@@ -93,6 +145,7 @@ async function showFile(next: Blob | null): Promise<void> {
   const animated = next && (next.type === "image/avif" || await isAnimated(next).catch(() => true));
   if (version !== revision) return;
   animatedImage = !!animated;
+  delete document.documentElement.dataset.wallpaperSample;
   if (currentUrl) URL.revokeObjectURL(currentUrl);
   file = next; currentUrl = next ? URL.createObjectURL(next) : "";
   document.querySelector("#cirvo-wallpaper")?.replaceChildren();
@@ -116,6 +169,7 @@ export async function setWallpaper(next: File | null): Promise<void> {
 export async function installWallpaper(): Promise<void> {
   const host = document.createElement("div");
   host.className = "wallpaper-backdrop";
+  host.addEventListener("load", event => measureBackdrop(event.target), true);
   host.addEventListener("load", syncWallpaperPreview, true);
   host.addEventListener("loadeddata", syncWallpaperPreview, true);
   host.id = "cirvo-wallpaper"; host.setAttribute("aria-hidden", "true"); document.body.prepend(host);

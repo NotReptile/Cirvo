@@ -1,13 +1,101 @@
-.camera-preview-dialog { box-sizing:border-box; width:min(480px,94vw); max-height:93vh; overflow:auto; padding:20px; border:1px solid var(--border); border-radius:17px; color:var(--text); background:var(--bg-elev); box-shadow:0 12px 54px #0007; }
-.camera-preview-dialog::backdrop {background:#080b147a;}
-.camera-preview-dialog header,.camera-preview-dialog footer {display:flex; align-items:center; gap:8px;}
-.camera-preview-dialog h2 {margin:0; flex:1; font-size:1.15rem;}
-.camera-preview-dialog .camera-close {display:grid; place-items:center; width:32px; height:32px; padding:0; background:transparent; color:inherit;}
-.camera-preview-frame {display:grid; place-items:center; position:relative; overflow:hidden; margin:16px 0; aspect-ratio:16/9; border-radius:10px; background:#10121a; color:#e4e6f4;}
-.camera-preview-frame video {width:100%;height:100%;object-fit:contain; transform:scaleX(-1);}
-.camera-preview-frame [role=status] {position:absolute; padding:20px; text-align:center; pointer-events:none;}
-.camera-preview-options {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr)); gap:12px;}
-.camera-preview-options label {display:grid; gap:6px; min-width:0;}
-.camera-preview-options select {width:100%; min-width:0; max-width:100%;}
-.camera-preview-dialog footer {margin-top:20px; justify-content:flex-end; flex-wrap:wrap;}
-.camera-preview-dialog [data-retry] {margin-right:auto;}
+.camera-preview-dialog {
+  box-sizing: border-box;
+  width: min(558px,94vw);
+  max-height: 93dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: clamp(14px, 2vw, 22px);
+  border: 1px solid var(--ui-outline);
+  border-radius: calc(var(--ui-radius) + 4px);
+  color: var(--text);
+  background: var(--surface-popup);
+  box-shadow: var(--ui-shadow);
+}
+.camera-preview-dialog::backdrop { background: #07091473; }
+.camera-preview-dialog header, .camera-preview-dialog footer {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.camera-preview-dialog header > svg { color: var(--accent-ink); }
+.camera-preview-dialog h2 { margin: 0; flex: 1; font-size: 17px; }
+.camera-preview-dialog .camera-close {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  background: transparent;
+  color: var(--text-channel);
+  border: 0;
+  border-radius: var(--control-radius);
+}
+.camera-preview-dialog .camera-close:hover { background: var(--ui-hover); color: var(--text); }
+.camera-preview-frame {
+  display: grid;
+  place-items: center;
+  position: relative;
+  overflow: hidden;
+  margin: 14px 0 18px;
+  width: 100%;
+  aspect-ratio: 16/9;
+  max-height: 46vh;
+  border-radius: var(--ui-radius);
+  background: radial-gradient(ellipse at 70% 12%,#2b334b,#101219);
+  color: #e4e6f4;
+}
+.camera-preview-frame video {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  transform: scaleX(-1);
+}
+.camera-preview-frame [role=status] {
+  position: absolute;
+  margin: 14px;
+  padding: 8px 14px;
+  text-align: center;
+  pointer-events: none;
+  background: #101117ab;
+  border-radius: var(--control-radius);
+}
+.camera-preview-frame [role=status]:empty { display: none; }
+.camera-preview-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(158px,100%),1fr));
+  gap: 13px;
+}
+.camera-preview-options label {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--text-channel);
+}
+.camera-preview-options select {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  background-color: var(--surface-input);
+  border: 1px solid var(--ui-outline);
+  border-radius: var(--control-radius);
+  color: var(--text);
+  cursor: pointer;
+  font-size: 13px;
+  padding-inline: 8px;
+  text-overflow: ellipsis;
+}
+.camera-preview-options select:hover { border-color: var(--accent-ink); }
+.camera-preview-options select option { background: var(--bg-elev); color: var(--text); }
+.camera-preview-dialog footer { margin-top: 21px; justify-content: flex-end; flex-wrap: wrap; }
+.camera-preview-dialog footer button {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding-inline: 15px;
+}
+.camera-preview-dialog [hidden] { display: none !important; }
+.camera-preview-dialog [data-retry] { margin-inline-end: auto; }

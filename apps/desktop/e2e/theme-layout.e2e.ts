@@ -26,7 +26,7 @@ test("dark themes preserve rail controls, wallpaper choice and reduced motion", 
   });
   await expect(page.locator('input[name="ap-theme"]')).toHaveCount(3);
   await page.getByRole("button", {name: "Все темы"}).click();
-  await expect(page.locator('input[name="ap-theme"]')).toHaveCount(12);
+  await expect(page.locator('input[name="ap-theme"]')).toHaveCount(22);
   for (const name of ["contour","eclipse","nightfall"]) {
     await page.locator(".theme-"+name).click();
     await expect(page.locator("html")).toHaveAttribute("data-theme",name);
@@ -45,7 +45,7 @@ test("dark themes preserve rail controls, wallpaper choice and reduced motion", 
   await expect(page.locator(".locale-clock output")).not.toBeEmpty();
 });
 
-test("workspace settings are opaque and welcome is saved from Overview", async ({page}) => {
+test("workspace settings use a legible theme surface and welcome is saved from Overview", async ({page}) => {
   let welcomeChannel: string | null = null;
   await page.route("**/api/v1/workspaces/qa-ws/welcome-channel", (route) => {
     welcomeChannel = route.request().postDataJSON().channelId;
@@ -62,14 +62,44 @@ test("workspace settings are opaque and welcome is saved from Overview", async (
   await expect(settings).toBeVisible();
   await expect(settings.locator("nav")).not.toContainText("Канал приветствия");
   const main = await settings.getByRole("heading", {name: "Основное"}).boundingBox();
-  const welcome = await settings.getByRole("heading", {name: "Приветствие"}).boundingBox();
+  const welcome = await settings.getByRole("heading", {name: "Приветствие", exact: true}).boundingBox();
+  await expect(settings.locator('label[for="ws-settings-welcome"] .cc-field-label')).toHaveText("Канал приветствия");
   expect(welcome!.y).toBeGreaterThan(main!.y);
-  expect(await settings.evaluate((element) => getComputedStyle(element).backgroundColor)).toMatch(/^rgb\(/);
+  const opacity = await settings.evaluate(element => {
+    const ctx = document.createElement('canvas').getContext('2d')!;
+    ctx.fillStyle = getComputedStyle(element).backgroundColor;
+    ctx.fillRect(0,0,1,1);
+    return ctx.getImageData(0,0,1,1).data[3] / 255;
+  });
+  expect(opacity).toBe(1);
   await settings.locator("#ws-settings-welcome").selectOption("qa-chat");
   expect(welcomeChannel).toBeNull();
   await settings.locator("#ws-settings-save").click();
   await expect.poll(() => welcomeChannel).toBe("qa-chat");
   await expect(settings.locator("#ws-settings-welcome")).toHaveValue("qa-chat");
+});
+
+test("returning to voice opens the requested room without reading the first text channel", async ({page}) => {
+  const unrelated: string[] = [];
+  page.on("request", r=>{
+    const url = new URL(r.url());
+    if (url.pathname.includes("/channels/first-chat/")) unrelated.push(url.pathname);
+  });
+  await page.route("**/api/v1/workspaces/other/channels",route=>route.fulfill({ json:{items:[
+    {workspaceId:"other",id:"first-chat",kind:"text",name:"unread",actions:[]},
+    {workspaceId:"other",id:"target-room",kind:"voice",name:"destination",actions:["channel.view","voice.connect"]},
+  ]}}));
+  const selected = await page.evaluate(async () => {
+    const path = "/src/app/ui/loaders.ts";
+    const {openWorkspaceChannel} = await import(path);
+    const qa = (window as any).__CIRVO_QA__;
+    const state = qa.state();
+    state.workspaces.push({...state.workspaces[0],id:"other",name:"Other"});
+    await openWorkspaceChannel("other","target-room");
+    return state.selectedChannelId;
+  });
+  expect(selected).toBe("target-room");
+  expect(unrelated).toEqual([]);
 });
 
 test("Prism keeps profile hover and both voice join surfaces translucent", async ({page}) => {
@@ -85,6 +115,10 @@ test("Prism keeps profile hover and both voice join surfaces translucent", async
   await page.locator(".settings-close").click();
   const action = page.locator(".user-strip-actions button.ghost").last();
   await action.hover();
+  await action.evaluate(async el => {
+    getComputedStyle(el).backgroundColor;
+    await Promise.all(el.getAnimations().map(anim => anim.finished));
+  });
   const rollover = await action.evaluate(el => getComputedStyle(el).backgroundColor);
   for (const profile of [page.locator("#open-self-profile"), page.locator(".member-sidebar-item").first()]) {
     await profile.hover();

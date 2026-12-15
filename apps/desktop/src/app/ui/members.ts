@@ -1,13 +1,28 @@
 import { roleDisplayName } from "../roleName";
 import { bindEvent } from "../dom";
 import { describeError } from "../errors";
-import { t } from "../i18n";
+import { intlLocale, t } from "../i18n";
 import { icon } from "../icons";
-import { requestRender as render } from "../runtime";
+import { queueRender } from "../runtime";
 import { uiContext } from "../state";
 import type { Channel, ChannelCategory, Member } from "../types";
 import { escapeHtml } from "../util/html";
 import { canWorkspace } from "./capabilities";
+import { compareCategories } from "./channelCollection";
+
+export function memberCountLabel(count: number): string {
+  const form = new Intl.PluralRules(intlLocale()).select(count);
+  return t("workspace.people." + form, { count });
+}
+
+const roleOptions = ["admin", "moderator", "member"];
+
+export function memberRoleLabel(code: string): string {
+  const role = uiContext.state.wsRoles.find(item => item.code === code);
+  if (role) return roleDisplayName(role);
+  if (roleOptions.includes(code) || code === "owner") return t("profile.role." + code);
+  return code === "bot.assistant" ? t("profile.role.assistant") : code;
+}
 
 export function renderMembersModal(): string {
   const ws = uiContext.state.workspaces.find(
@@ -49,44 +64,44 @@ export function renderMemberRow(
   ownerId: string,
   canManageRole: boolean,
   canKick: boolean,
+  avatar = "",
 ): string {
   const isOwner = m.userId === ownerId;
   const isSelf = m.userId === uiContext.state.me?.id;
   const isBot = Boolean(m.bot);
-  const roleOptions = ["admin", "moderator", "member"];
-  const displayRole = (code: string) => {
-    const role = uiContext.state.wsRoles.find((item) => item.code === code);
-    if (role) return roleDisplayName(role);
-    if (roleOptions.includes(code) || code === "owner") return t("profile.role." + code);
-    return code === "bot.assistant" ? t("profile.role.assistant") : code;
-  };
+  const tint = uiContext.state.wsRoles.find(item => item.code === m.role)?.color;
+  const color = tint && /^#[\da-f]{6}$/i.test(tint) ? tint : "var(--text-mute)";
   const showRoleSelect = canManageRole && !isOwner && !isSelf && !isBot;
   const showKick = canKick && !isOwner && !isSelf && !isBot;
   const showCall = !isSelf && !isBot && uiContext.state.callSnapshot === null;
+  const name = escapeHtml(m.displayName || m.username);
+  const handle = "@" + escapeHtml(m.username);
   return `
-    <tr data-member="${m.userId}">
+    <tr data-member="${escapeHtml(m.userId)}" data-member-role="${escapeHtml(m.role)}">
       <td>
-        <div class="member-name">${escapeHtml(m.displayName || m.username)}</div>
-        <div class="member-sub">@${escapeHtml(m.username)}</div>
+        ${avatar ? `<span class="management-member-avatar" aria-hidden="true">${avatar}</span>` : ""}
+        <div class="member-name" ${avatar ? `data-tooltip="${name}"` : ""}>${name}</div>
+        <div class="member-sub" ${avatar ? `data-tooltip="${handle}"` : ""}>${handle}</div>
       </td>
       <td>
+        ${avatar ? `<span class="ws-member-dot" style="--role-tint:${color}" aria-hidden="true"></span>` : ""}
         ${
           showRoleSelect
-            ? `<select class="member-role" data-user-id="${m.userId}">
+            ? `<select class="member-role" data-user-id="${m.userId}" aria-label="${t("members.table.role")} · ${name}">
                 ${roleOptions
                   .map(
                     (r) =>
-                      `<option value="${r}"${r === m.role ? " selected" : ""}>${escapeHtml(displayRole(r))}</option>`,
+                      `<option value="${r}"${r === m.role ? " selected" : ""}>${escapeHtml(memberRoleLabel(r))}</option>`,
                   )
                   .join("")}
               </select>`
-            : `<span class="role-badge role-${escapeHtml(m.role)}">${escapeHtml(displayRole(m.role))}</span>`
+            : `<span class="role-badge role-${escapeHtml(m.role)}">${escapeHtml(memberRoleLabel(m.role))}${avatar && isOwner ? icon("lock", {size: 13}) : ""}</span>`
         }
       </td>
       <td>
-        ${!isSelf && !isBot ? `<button class="ghost member-dm" data-user-id="${m.userId}" data-tooltip="${t("chat.ui.directMessage")}">${icon("reply")}</button>` : ""}
-        ${showCall ? `<button class="ghost member-call" data-user-id="${m.userId}" data-tooltip="${t("menu.call")}">${icon("phone")}</button>` : ""}
-        ${showKick ? `<button class="ghost member-kick" data-user-id="${m.userId}" data-tooltip="${t("common.delete")}">${icon("trash")}</button>` : ""}
+        ${!isSelf && !isBot ? `<button class="ghost member-dm" data-user-id="${m.userId}" aria-label="${t("chat.ui.directMessage")}" data-tooltip="${t("chat.ui.directMessage")}">${icon("reply")}</button>` : ""}
+        ${showCall ? `<button class="ghost member-call" data-user-id="${m.userId}" aria-label="${t("menu.call")}" data-tooltip="${t("menu.call")}">${icon("phone")}</button>` : ""}
+        ${showKick ? `<button class="ghost member-kick" data-user-id="${m.userId}" aria-label="${t("chat.ui.removeMember")}" data-tooltip="${t("chat.ui.removeMember")}">${icon("trash")}</button>` : ""}
       </td>
     </tr>
   `;
@@ -141,7 +156,8 @@ export function attachDragReorderHandlers(): void {
       bindEvent(
         li,
         "dragleave",
-        () => {
+        (e) => {
+          if (e.relatedTarget instanceof Node && li.contains(e.relatedTarget)) return;
           li.classList.remove("drop-before", "drop-after");
         },
         "bind-422848",
@@ -218,7 +234,8 @@ export function attachDragReorderHandlers(): void {
       bindEvent(
         header,
         "dragleave",
-        () => {
+        (e) => {
+          if (e.relatedTarget instanceof Node && header.contains(e.relatedTarget)) return;
           header.classList.remove("drop-before", "drop-after");
         },
         "bind-424810",
@@ -247,82 +264,70 @@ export function attachDragReorderHandlers(): void {
     });
 }
 
+// Input order matches the sidebar. Use the gap between neighbours and only
+// renumber the visible group when adjacent integer positions leave no room.
+function reorder<T extends { id: string; position: number }>(
+  items: T[], moved: T, targetId: string | null, after: boolean,
+): Map<string, number> {
+  const changes = new Map<string, number>();
+  const rest = items.filter(item => item.id !== moved.id);
+  const target = targetId === null ? 0 : rest.findIndex(item => item.id === targetId);
+  if (target < 0) return changes;
+  const index = target + (after ? 1 : 0);
+  if (items.indexOf(moved) === index) return changes;
+  const left = rest[index - 1]?.position, right = rest[index]?.position;
+  const position = left == null ? (right ?? 200) - 100
+    : right == null ? left + 100 : Math.floor((left + right) / 2);
+  if (position >= -2147483648 && position <= 2147483647 &&
+      (left == null || position > left) && (right == null || position < right)) {
+    changes.set(moved.id, position);
+    return changes;
+  }
+  rest.splice(index, 0, moved);
+  rest.forEach((item, i) => {
+    const next = (i + 1) * 100;
+    if (item === moved || item.position !== next) changes.set(item.id, next);
+  });
+  return changes;
+}
+
 export async function moveChannelTo(
   channelId: string,
   newCategoryId: string | null,
   beforeChannelId: string | null,
   insertAfter: boolean,
 ): Promise<void> {
-  const ch = uiContext.state.channels.find((c) => c.id === channelId);
-  if (!ch) return;
-  // Сначала optimistic: уберём из старого места, вставим в новое, renumber'нём
-  // позиции в затронутых категориях. PATCH'и шлём в фоне.
-  const oldCategoryId = ch.categoryId ?? null;
-  // Все каналы целевой категории в текущем порядке.
-  const targetSiblings = uiContext.state.channels
-    .filter(
-      (c) => (c.categoryId ?? null) === newCategoryId && c.id !== channelId,
-    )
-    .sort((a, b) => a.position - b.position);
-  let insertIdx: number;
-  if (beforeChannelId) {
-    insertIdx = targetSiblings.findIndex((c) => c.id === beforeChannelId);
-    if (insertIdx < 0) insertIdx = targetSiblings.length;
-    else if (insertAfter) insertIdx += 1;
-  } else {
-    insertIdx = 0;
-  }
-  const newOrder = [
-    ...targetSiblings.slice(0, insertIdx),
-    ch,
-    ...targetSiblings.slice(insertIdx),
-  ];
-  // Renumber: position = (idx + 1) * 100.
-  const updates: {
-    id: string;
-    position: number;
-    categoryId?: string | null;
-  }[] = [];
-  newOrder.forEach((c, idx) => {
-    const newPos = (idx + 1) * 100;
-    const needsUpdate =
-      c.id === channelId
-        ? c.position !== newPos || (c.categoryId ?? null) !== newCategoryId
-        : c.position !== newPos;
-    if (needsUpdate) {
-      updates.push({
-        id: c.id,
-        position: newPos,
-        categoryId: c.id === channelId ? newCategoryId : undefined,
-      });
-    }
+  const { channels } = uiContext.state;
+  const ch = channels.find(c => c.id === channelId);
+  if (!ch || ch.archivedAt || ch.kind === "thread") return;
+  const siblings = channels
+    .filter(c => !c.archivedAt && c.kind !== "thread" && (c.categoryId ?? null) === newCategoryId)
+    .sort((a, b) => a.position - b.position || a.name.localeCompare(b.name));
+  const changes = reorder(siblings, ch, beforeChannelId, insertAfter);
+  if (!changes.size) return;
+  const crossCategory = (ch.categoryId ?? null) !== newCategoryId;
+  uiContext.state.channels = channels.map(c => {
+    const position = changes.get(c.id);
+    if (position === undefined) return c;
+    return c === ch && crossCategory ? { ...c, position, categoryId: newCategoryId } : { ...c, position };
   });
-  // Optimistic local update.
-  uiContext.state.channels = uiContext.state.channels.map((c) => {
-    if (c.id === channelId) {
-      const newPos = (newOrder.indexOf(ch) + 1) * 100;
-      return { ...c, categoryId: newCategoryId, position: newPos };
-    }
-    const u = updates.find((x) => x.id === c.id);
-    if (u) return { ...c, position: u.position };
-    return c;
-  });
-  // Если канал ушёл из старой категории, та категория тоже может потребовать renumber'а
-  // (между бывшими соседями появилась "дыра", но позиции остаются монотонными — не страшно).
-  void oldCategoryId;
-  render();
-  // PATCH-flush в фоне.
-  for (const u of updates) {
-    const body: Record<string, unknown> = { position: u.position };
-    if (u.categoryId !== undefined) body.categoryId = u.categoryId ?? "";
+  queueRender("channels");
+  for (const [id, position] of changes) {
+    // categoryId can change inherited permissions. Omit it for a pure reorder.
+    const body = id === channelId && crossCategory
+      ? { position, categoryId: newCategoryId ?? "" } : { position };
     try {
-      await uiContext.httpClient.patch<Channel>(
-        `/api/v1/channels/${u.id}`,
-        body,
-      );
+      await uiContext.httpClient.patch<Channel>(`/api/v1/channels/${id}`, body);
+      changes.delete(id);
     } catch (err) {
+      if (uiContext.state.selectedWorkspaceId !== ch.workspaceId) return;
+      uiContext.state.channels = uiContext.state.channels.map(current => {
+        if (changes.get(current.id) !== current.position) return current;
+        const old = channels.find(c => c.id === current.id);
+        return old ? { ...current, position: old.position, categoryId: old.categoryId } : current;
+      });
       uiContext.state.status = describeError(err);
-      render();
+      queueRender("channels", "status");
       return;
     }
   }
@@ -333,35 +338,27 @@ export async function moveCategoryTo(
   targetCategoryId: string,
   insertAfter: boolean,
 ): Promise<void> {
-  const cats = [...uiContext.state.categories].sort(
-    (a, b) => a.position - b.position,
-  );
-  const fromIdx = cats.findIndex((c) => c.id === categoryId);
-  if (fromIdx < 0) return;
-  const [moved] = cats.splice(fromIdx, 1);
-  let toIdx = cats.findIndex((c) => c.id === targetCategoryId);
-  if (toIdx < 0) toIdx = cats.length;
-  else if (insertAfter) toIdx += 1;
-  cats.splice(toIdx, 0, moved);
-  const updates: { id: string; position: number }[] = [];
-  cats.forEach((c, idx) => {
-    const newPos = (idx + 1) * 100;
-    if (c.position !== newPos) updates.push({ id: c.id, position: newPos });
-  });
-  uiContext.state.categories = cats.map((c, idx) => ({
-    ...c,
-    position: (idx + 1) * 100,
-  }));
-  render();
-  for (const u of updates) {
+  const cats = [...uiContext.state.categories].sort(compareCategories);
+  const moved = cats.find(c => c.id === categoryId);
+  if (!moved) return;
+  const changes = reorder(cats, moved, targetCategoryId, insertAfter);
+  if (!changes.size) return;
+  uiContext.state.categories = cats.map(c =>
+    changes.has(c.id) ? { ...c, position: changes.get(c.id)! } : c);
+  queueRender("channels");
+  for (const [id, position] of changes) {
     try {
-      await uiContext.httpClient.patch<ChannelCategory>(
-        `/api/v1/categories/${u.id}`,
-        { position: u.position },
-      );
+      await uiContext.httpClient.patch<ChannelCategory>(`/api/v1/categories/${id}`, { position });
+      changes.delete(id);
     } catch (err) {
+      if (uiContext.state.selectedWorkspaceId !== moved.workspaceId) return;
+      uiContext.state.categories = uiContext.state.categories.map(current => {
+        if (changes.get(current.id) !== current.position) return current;
+        const old = cats.find(c => c.id === current.id);
+        return old ? { ...current, position: old.position } : current;
+      });
       uiContext.state.status = describeError(err);
-      render();
+      queueRender("channels", "status");
       return;
     }
   }

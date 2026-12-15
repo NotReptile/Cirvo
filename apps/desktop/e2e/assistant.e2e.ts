@@ -85,12 +85,24 @@ test("one assistant profile survives a model switch; disabling removes the chat 
   });
   await page.locator("[data-admin-tab=bots]").click();
   const model = page.locator("select[name=managedModel]");
-  await expect(page.getByRole("combobox", { name: "Модель Ollama", exact: true })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "Модель для ответов", exact: true })).toBeVisible();
   const provider = page.locator("select[name=assistantProvider]");
   await expect(model.locator("option")).toHaveCount(2);
   await expect(model).toHaveValue("local-small");
   await expect(provider.locator('option[value="ollama"]')).toHaveText("Модели сервера (Ollama)");
   await model.selectOption("local-medium", {force:true});
+  await expect(page.locator("[data-model-choice]")).toContainText("После сохранения");
+  await expect(page.locator("[data-model-action=load]")).toBeDisabled();
+  expect(settings.assistantModel).toBe("local-small");
+  await page.locator("#admin-save").click();
+  await expect(page.locator("#admin-save")).toBeHidden();
+  await expect(page.locator("[data-model-action=load]")).toBeEnabled();
+  expect(settings.assistantModel).toBe("local-medium");
+  expect(operations).toEqual([]);
+  await page.locator("[data-admin-tab=settings]").click();
+  await page.locator("[data-admin-tab=bots]").click();
+  await expect(model).toHaveValue("local-medium");
+  expect(operations).toEqual([]);
   await page.locator("[data-model-action=load]").click();
   await expect(page.locator(".assistant-runtime progress")).toBeVisible();
   expect(operations).toEqual(["local-medium"]);
@@ -102,6 +114,8 @@ test("one assistant profile survives a model switch; disabling removes the chat 
   state = "ready"; activeModel = "";
   await expect(page.locator(".assistant-runtime progress")).toBeHidden();
   expect(operations).toEqual(["local-medium","unload"]);
+  await expect(model).toHaveValue("local-medium");
+  expect(settings.assistantModel).toBe("local-medium");
 
   await provider.selectOption("chat_completions", {force:true});
   const apiModel = page.getByLabel("Идентификатор модели");
@@ -130,7 +144,8 @@ test("one assistant profile survives a model switch; disabling removes the chat 
   expect(catalogQueries.length).toBeGreaterThanOrEqual(4);
   expect(new Set(catalogQueries)).toEqual(new Set(["ollama"]));
 
-  await page.locator('[name=assistantEnabled]').uncheck({force:true});
+  await expect(page.locator("#admin-bots-form [type=submit]")).toBeHidden();
+  await page.locator('[name=assistantEnabled]').uncheck();
   await page.locator("#admin-bots-form [type=submit]").click();
   await expect(row).toHaveCount(0);
   await expect(page.locator("#composer-assistant")).toBeHidden();

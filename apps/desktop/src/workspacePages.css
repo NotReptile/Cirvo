@@ -1,0 +1,660 @@
+/* Workspace page content. The surrounding dialog and navigation live in management-panel.css. */
+
+/* Community overview */
+.ws-settings-modal .ws-summary.community-fields { gap: 0; }
+.ws-summary .ws-cover {
+  --cover-tone: color-mix(in srgb, var(--accent) 23%, var(--bg-elev));
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  display: flex;
+  align-items: flex-end;
+  gap: 16px;
+  min-height: clamp(111px, 18vh, 156px);
+  padding: clamp(15px, 2.2cqw, 23px);
+  background:
+    linear-gradient(80deg, var(--bg-elev) 3%, color-mix(in srgb, var(--bg-elev) 70%, transparent) 40%, transparent),
+    radial-gradient(ellipse at 92% -45%, color-mix(in srgb, var(--accent-ink) 48%, transparent), transparent 78%),
+    var(--cover-tone);
+  border: 1px solid var(--ui-rule);
+  border-radius: calc(var(--ui-radius) + 2px);
+}
+.ws-summary .ws-cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: repeating-radial-gradient(ellipse 52% 145% at 91% 110%, transparent 0 15px,
+    color-mix(in srgb, var(--accent-ink) 17%, transparent) 16px, transparent 17px 19px);
+  mask-image: linear-gradient(90deg, transparent, #000 65%);
+}
+:root[data-scene]:not([data-custom-wallpaper]) .ws-summary .ws-cover {
+  background:
+    linear-gradient(65deg, var(--bg-elev), color-mix(in srgb, var(--bg-elev) 76%, transparent) 40%, transparent 85%),
+    var(--scene) center 49% / cover no-repeat;
+}
+:root[data-scene]:not([data-custom-wallpaper]) .ws-summary .ws-cover::after { content: none; }
+:root[data-custom-wallpaper] .ws-summary .ws-cover {
+  background: linear-gradient(80deg, var(--bg-elev), var(--manage-card) 46%, transparent);
+}
+.ws-cover .ws-cover-copy { min-width: 0; margin-block: auto 5px; }
+.ws-summary .ws-cover h3.ws-server-name,
+.workspace-roles .ws-role-heading h3,
+.ws-invite-author :is(strong,small) {
+  display: block;
+  margin: 0;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  color: var(--text-strong);
+}
+.ws-summary .ws-cover h3.ws-server-name { font-size: 22px; line-height: 1.3; letter-spacing: -.025em; }
+.ws-cover .ws-cover-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 16px;
+  margin-top: 6px;
+  align-items: center;
+}
+.ws-cover .ws-cover-meta,
+.ws-cover .management-context { font-size: 12px; font-weight: 530; color: var(--manager-subtle); }
+.ws-summary .ws-cover .management-context { max-width: min(320px,100%); margin: 0; }
+.ws-photo-actions { margin-inline-start: auto; display: flex; gap: 7px; }
+.ws-cover .ws-photo-actions .ghost,
+.workspace-roles #role-create {
+  width: 35px;
+  min-height: 35px;
+  padding: 0;
+  border-radius: var(--control-radius);
+  background: color-mix(in srgb, var(--bg-elev) 79%, transparent);
+  color: var(--text);
+  border: 1px solid var(--ui-outline);
+}
+.ws-cover .ws-photo-actions button:hover:enabled,
+.workspace-roles #role-create:hover:enabled { color: var(--accent-ink); background: var(--bg-elev-2); }
+.ws-summary .ws-overview-row {
+  display: grid;
+  grid-template-columns: minmax(0, .35fr) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(16px,3cqw,34px);
+  padding: clamp(16px,2.4cqw,24px) 0;
+}
+.ws-summary .ws-overview-row + .ws-overview-row { border-top: 1px solid var(--ui-rule); }
+.ws-summary .ws-overview-row h3,
+.ws-members .ws-member-tools h3,
+.modal .ws-invite-panel .new-invite h3 {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 1.3;
+  color: var(--text-strong);
+  margin: 0;
+  letter-spacing: -.015em;
+  text-transform: none;
+}
+.ws-overview-row svg, .ws-invite-panel h3 svg { color: var(--accent-ink); }
+.ws-overview-row p {
+  margin: 8px 0 0;
+  color: var(--text-channel);
+  font-size: 13px;
+  line-height: 1.45;
+}
+.ws-summary .ws-overview-pair { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 15px; }
+.ws-summary .ws-overview-row .cc-field,
+.ws-invite-panel .new-invite .cc-field { min-width: 0; gap: 6px; margin: 0; }
+.ws-summary .ws-overview-row .cc-field-label,
+.ws-invite-panel .new-invite .cc-field-label,
+.workspace-roles .role-editor-fields .cc-field-label {
+  color: var(--text-channel);
+  font-size: 12px;
+  font-weight: 570;
+}
+.ws-summary .listbox-wrapper,
+.ws-members .listbox-wrapper,
+.ws-invite-panel .listbox-wrapper { min-width: 0; max-width: 100%; }
+.ws-shortcuts { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(158px,100%),1fr)); gap: 12px; }
+.ws-summary .ws-shortcuts button {
+  min-height: 55px;
+  padding: 11px 15px;
+  display: flex;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 10px;
+  border: 1px solid var(--ui-rule);
+  background: var(--ui-hover);
+  color: var(--text-channel);
+  border-radius: var(--ui-radius);
+  font-size: 13px;
+}
+.ws-summary .ws-shortcuts button:hover:enabled { color: var(--text-strong); background: var(--ui-selected); }
+.ws-shortcuts svg:first-child { color: var(--accent-ink); }
+.ws-shortcuts svg:last-child { transform: rotate(-90deg); }
+.ws-shortcuts button span { margin-right: auto; }
+.ws-shortcuts b { font-size: 15px; color: var(--text-strong); font-variant-numeric: tabular-nums; }
+@container (max-width: 830px) {
+  .ws-summary .ws-overview-row { gap: 14px; padding-block: 15px; grid-template-columns: minmax(0, .44fr) minmax(0,1fr); }
+  .ws-summary .ws-overview-row p { font-size: 12px; margin-top: 6px; }
+  .ws-summary .ws-shortcuts button { min-height: 43px; padding: 8px 12px; }
+}
+@container (max-width: 670px) {
+  .ws-summary .ws-overview-row { grid-template-columns: minmax(0,1fr); gap: 10px; }
+  .ws-summary .ws-overview-row p { display: none; }
+  .ws-summary .ws-cover { min-height: 106px; padding: 16px; }
+  .ws-summary .ws-cover h3.ws-server-name { font-size: 18px; }
+  .ws-shortcuts { grid-template-columns: minmax(0,1fr); gap: 6px; }
+}
+@container (max-width: 460px) {
+  .ws-summary .ws-cover { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 10px; }
+  .ws-cover .ws-cover-copy { grid-area: 2 / 1 / 3 / -1; margin: 0; }
+  .ws-cover .ws-photo-actions { align-self: start; }
+  .ws-summary .ws-overview-pair { grid-template-columns: minmax(0,1fr); gap: 9px; }
+}
+
+/* Roles. The standalone role dialog uses the same content as the full editor. */
+.modal .workspace-roles.roles-modal-body {
+  grid-template-columns: minmax(0,24.3%) minmax(0,1fr);
+  gap: clamp(16px,2.5vw,26px);
+}
+.workspace-roles .roles-list {
+  gap: 18px;
+  max-height: 100%;
+  padding: 0 clamp(12px,2vw,21px) 13px 0;
+  align-self: start;
+  border-color: var(--ui-rule);
+  overflow: hidden;
+}
+.workspace-roles .roles-list-header {
+  padding: 0 6px;
+  margin: 0;
+  font-size: 18px;
+  letter-spacing: -.025em;
+}
+.workspace-roles #role-create { background: var(--ui-hover); color: var(--text-channel); }
+.workspace-roles .roles-list ul { min-height: 0; gap: 5px; overflow-y: auto; overscroll-behavior: contain; }
+.workspace-roles .roles-list .roles-list-item {
+  min-height: 45px;
+  flex: none;
+  gap: 10px;
+  padding: 8px 11px;
+  color: var(--text-channel);
+  font-weight: 560;
+  border: 1px solid transparent;
+}
+.workspace-roles .roles-list .roles-list-item:hover { background: var(--ui-hover); color: var(--text-strong); }
+.workspace-roles .roles-list .roles-list-item.active {
+  color: var(--text-strong);
+  border-color: color-mix(in srgb, var(--role-tint) 35%, var(--ui-rule));
+  background: color-mix(in srgb, var(--role-tint) 11%, transparent);
+}
+.workspace-roles .roles-list .roles-list-item:focus-visible { outline-offset: -2px; }
+.workspace-roles .roles-list .role-color-dot,
+.ws-members .ws-member-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--role-tint);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-channel) 24%, transparent);
+}
+.workspace-roles .roles-list .role-count {
+  min-width: 20px;
+  padding: 3px 5px;
+  border-radius: 7px;
+  text-align: center;
+  font-size: 11px;
+  background: var(--ui-hover);
+  color: var(--text-channel);
+}
+.workspace-roles .roles-list .role-name { min-width: 0; }
+.workspace-roles .roles-detail { container: role-editor / inline-size; padding-inline-end: 8px; gap: 20px; }
+.workspace-roles .ws-role-hero {
+  isolation: isolate;
+  position: relative;
+  overflow: clip;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 18px 20px;
+  border-radius: calc(var(--ui-radius) + 2px);
+  border: 1px solid var(--ui-rule);
+  background: linear-gradient(115deg, color-mix(in srgb, var(--role-tint) 13%, var(--manage-card,var(--surface-card))),
+    var(--manage-card,var(--surface-card)) 96%);
+}
+.ws-role-hero::before {
+  content: "";
+  position: absolute;
+  right: -51px;
+  top: -138px;
+  height: 295px;
+  width: 330px;
+  transform: rotate(-25deg);
+  border-radius: 49%;
+  z-index: -1;
+  background: repeating-radial-gradient(ellipse at 42% 52%, transparent 0 13px,
+    color-mix(in srgb,var(--role-tint) 10%, transparent) 14px 14.5px, transparent 15.5px 16px);
+}
+.ws-role-hero .ws-role-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 48px;
+  height: 48px;
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--role-tint) 11%, var(--bg));
+  color: color-mix(in srgb, var(--role-tint) 70%, var(--text-strong));
+}
+.ws-role-hero .ws-role-heading { flex: 1; min-width: 0; }
+.workspace-roles .ws-role-heading h3 { font-size: 18px; font-weight: 680; letter-spacing: -.02em; }
+.ws-role-hero .ws-role-heading > span {
+  display: block;
+  margin-top: 5px;
+  color: var(--manager-subtle,var(--text-channel));
+  font-size: 12px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+}
+.workspace-roles .ws-role-hero button {
+  min-height: 36px;
+  padding: 7px 13px;
+  background: var(--bg-elev);
+  color: var(--text);
+  border: 1px solid var(--ui-outline);
+  border-radius: var(--control-radius);
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 570;
+}
+.workspace-roles .ws-role-hero button:is(:hover,[aria-expanded=true]) {
+  background: color-mix(in srgb,var(--accent) 10%,var(--bg-elev));
+  border-color: color-mix(in srgb,var(--accent-ink) 45%, transparent);
+}
+.workspace-roles .role-editor-fields[hidden],
+.workspace-roles .role-permission-fields [hidden],
+.workspace-roles .role-members-panel [hidden],
+.workspace-roles #role-position-hint[hidden] { display: none; }
+.workspace-roles .roles-detail .role-editor-fields {
+  grid-template-columns: minmax(0,1fr) max-content minmax(110px,.5fr);
+  gap: 12px 16px;
+  align-items: end;
+}
+.workspace-roles .role-editor-fields .role-field:not(.role-field-check),
+.workspace-roles .role-editor-fields .roles-detail-header {
+  display: grid;
+  min-width: 0;
+  margin: 0;
+  align-items: center;
+  gap: 6px;
+  grid-template-columns: minmax(0,1fr);
+}
+.workspace-roles .role-editor-fields .cc-field-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-direction: row;
+  justify-content: flex-start;
+  margin: 0;
+}
+.workspace-roles .role-editor-fields .role-field.role-color-field { grid-template-columns: auto 30px; gap: 6px 3px; }
+.workspace-roles .role-color-field .cc-field-label { grid-column: 1 / -1; }
+.workspace-roles .role-color-field .cirvo-input-control > input:disabled { opacity: 0; }
+.workspace-roles .roles-detail .role-position-field input[type=number] {
+  width: 100%;
+  min-width: 0;
+  min-height: 37px;
+  font-size: 14px;
+  padding-inline: 9px;
+}
+.workspace-roles .role-lock { display: inline-flex; }
+.workspace-roles .roles-detail .role-editor-fields :is(.role-name-input,input[type=number],.cirvo-input-trigger):disabled {
+  color: var(--manager-subtle,var(--text-channel));
+  opacity: 1;
+  cursor: not-allowed;
+}
+.workspace-roles .role-editor-fields .role-field-check { grid-column: 1 / -1; }
+.workspace-roles .ws-role-groups {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 11px;
+  margin: 0 0 14px;
+}
+.ws-role-groups h4 { margin: 0; font-size: 16px; font-weight: 650; color: var(--text-strong); }
+.ws-role-groups [role=tablist] {
+  display: flex;
+  flex-wrap: wrap;
+  max-width: 100%;
+  gap: 2px;
+  border-radius: 11px;
+  padding: 4px;
+  background: var(--surface-input);
+  border: 1px solid var(--ui-rule);
+}
+.workspace-roles .ws-role-groups button {
+  min-height: 33px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 7px 11px;
+  color: var(--text-channel);
+  font-size: 12px;
+  font-weight: 550;
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+.workspace-roles .ws-role-groups button:hover { color: var(--text-strong); background: var(--ui-hover); }
+.workspace-roles .ws-role-groups button[aria-selected=true] { color: var(--text-strong); background: var(--bg-elev-2); }
+.workspace-roles .ws-role-groups button[aria-selected=true] svg { color: var(--accent-ink); }
+.workspace-roles .roles-fieldset.ws-role-rights { gap: 0; }
+.workspace-roles .roles-detail .ws-role-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-direction: row;
+  min-height: 47px;
+  gap: 12px;
+  margin: 0;
+  padding: 8px 3px;
+  font-size: 13px;
+  font-weight: 540;
+  color: var(--text);
+  border-top: 1px solid var(--ui-rule);
+  overflow-wrap: anywhere;
+}
+.workspace-roles label.ws-role-switch:has(:enabled) { cursor: pointer; }
+.workspace-roles label.ws-role-switch:hover:has(:enabled) { background: var(--ui-hover); }
+.workspace-roles .ws-role-protected {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 9px;
+  color: var(--text-channel);
+  background: var(--ui-hover);
+  border: 1px solid var(--ui-rule);
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 540;
+  white-space: nowrap;
+}
+.modal .workspace-roles .roles-detail label.ws-role-switch input[type=checkbox][role=switch] {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: color-mix(in srgb, var(--text-channel) 36%, transparent);
+  border-radius: 99px;
+  cursor: pointer;
+}
+.modal .workspace-roles .roles-detail label.ws-role-switch input[type=checkbox][role=switch]:checked { background: var(--accent); }
+.modal .workspace-roles .roles-detail label.ws-role-switch input[type=checkbox][role=switch]::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  position: absolute;
+  inset: 3px auto auto 3px;
+  transform: translateX(0);
+  border: 0;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 20%);
+  transition: transform 140ms ease-out;
+}
+.modal .workspace-roles .roles-detail label.ws-role-switch input[type=checkbox][role=switch]:checked::before {
+  transform: translateX(14px);
+  background: var(--on-accent,white);
+}
+.modal .workspace-roles .roles-detail label.ws-role-switch input[type=checkbox][role=switch]:disabled {
+  cursor: not-allowed;
+  opacity: .63;
+}
+.workspace-roles .ws-role-switch:has(:disabled) { color: var(--text-channel); cursor: not-allowed; }
+.workspace-roles .roles-detail .role-members-panel {
+  background: transparent;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+.workspace-roles #role-members {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 39px;
+  gap: 9px;
+  justify-content: flex-start;
+  padding: 9px 11px;
+  border-radius: var(--control-radius);
+  background: var(--ui-hover);
+  color: var(--text);
+  border: 1px solid var(--ui-rule);
+  font-size: 13px;
+}
+.workspace-roles #role-members:hover { background: var(--ui-selected); }
+.workspace-roles #role-members svg:first-child { color: var(--accent-ink); }
+.workspace-roles #role-members svg:last-child { margin-left: auto; }
+.workspace-roles #role-members[aria-expanded=true] svg:last-child { transform: rotate(180deg); }
+.workspace-roles .ws-role-member-search { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 14px; margin: 12px 0; }
+.workspace-roles .ws-role-member-search .settings-hint { margin: 0; }
+.workspace-roles .role-member-row:not([hidden]) {
+  display: grid;
+  grid-template-columns: 18px minmax(0,1fr);
+  gap: 0 9px;
+  padding: 8px;
+  font-size: 13px;
+}
+.workspace-roles .role-member-row.locked { opacity: 1; color: var(--text-channel); }
+.workspace-roles .role-member-row > input { grid-row: 1 / span 2; }
+.workspace-roles .role-member-row > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.workspace-roles .role-member-row .role-member-sub { color: var(--text-channel); }
+.workspace-roles .role-member-row:hover { background: var(--ui-hover); }
+.workspace-roles .roles-detail .settings-change-bar { background-color: var(--bg-elev); }
+
+@media (max-width: 860px) {
+  .modal .workspace-roles.roles-modal-body {
+    grid-template-columns: minmax(0,1fr);
+    grid-template-rows: auto minmax(0,1fr);
+    gap: 12px;
+  }
+  .workspace-roles .roles-list {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    border: 0;
+  }
+  .workspace-roles .roles-list .roles-list-header { padding: 0; }
+  .workspace-roles .roles-list-header > span { display: none; }
+  .workspace-roles .roles-list ul { min-width: 0; flex: 1; flex-direction: row; overflow-x: auto; }
+  .workspace-roles .roles-list-item.drop-before { box-shadow: inset 2px 0 0 var(--accent); }
+  .workspace-roles .roles-list-item.drop-after { box-shadow: inset -2px 0 0 var(--accent); }
+  .workspace-roles .roles-list .roles-list-item { min-height: 36px; gap: 7px; padding: 5px 9px; }
+  .workspace-roles .roles-list .role-name { max-width: 126px; }
+  .workspace-roles .roles-detail { gap: 14px; padding-inline-end: 4px; }
+  .workspace-roles .ws-role-hero { padding: 11px 15px; }
+  .workspace-roles .ws-role-groups { margin-bottom: 8px; }
+  .workspace-roles .roles-detail .ws-role-switch { min-height: 40px; }
+}
+@media (max-height: 680px) and (min-width: 650px) {
+  .workspace-roles .roles-detail { gap: 12px; }
+  .workspace-roles .ws-role-hero { padding-block: 9px; }
+  .ws-role-hero .ws-role-icon { width: 40px; height: 40px; }
+  .workspace-roles .roles-detail .ws-role-switch { min-height: 37px; padding-block: 6px; }
+  .workspace-roles .ws-role-protected { padding-block: 4px; }
+  .workspace-roles .ws-role-groups { margin-bottom: 6px; }
+  .workspace-roles .ws-role-groups button { min-height: 31px; }
+}
+@container role-editor (max-width: 555px) {
+  .workspace-roles .ws-role-groups { gap: 7px; }
+  .ws-role-groups [role=tablist] { width: 100%; }
+  .workspace-roles .ws-role-groups button { flex: 1; gap: 4px; padding-inline: 5px; }
+  .workspace-roles .ws-role-hero { padding: 11px; gap: 10px; }
+  .ws-role-hero .ws-role-icon { width: 39px; height: 39px; border-radius: 12px; }
+  .ws-role-hero .ws-role-icon svg { width: 20px; }
+  .workspace-roles .roles-detail .role-editor-fields { grid-template-columns: auto minmax(0,1fr); gap: 10px; }
+  .workspace-roles .roles-detail-header { grid-column: 1 / -1; }
+}
+@container role-editor (max-width: 425px) {
+  .workspace-roles .ws-role-groups button { font-size: 11px; }
+  .workspace-roles .ws-role-groups button svg, .ws-role-hero #role-appearance > span { display: none; }
+  .workspace-roles .ws-role-hero #role-appearance { width: 35px; min-height: 35px; padding: 0; justify-content: center; }
+  .workspace-roles .ws-role-heading h3 { font-size: 16px; }
+  .ws-role-hero .ws-role-heading > span { font-size: 11px; }
+  .workspace-roles .roles-detail .ws-role-switch { gap: 8px; }
+  .workspace-roles .ws-role-protected { font-size: 11px; padding: 5px; }
+}
+@container role-editor (max-width: 325px) {
+  .ws-role-groups [role=tablist] { display: grid; grid-template-columns: 1fr 1fr; }
+  .workspace-roles .roles-detail .role-editor-fields { grid-template-columns: minmax(0,1fr); }
+  .workspace-roles .ws-role-hero .ws-role-icon { display: none; }
+  .workspace-roles .ws-role-switch[data-role-locked] { flex-wrap: wrap; }
+}
+
+/* Roster and role filter */
+.ws-members .ws-member-tools {
+  display: grid;
+  grid-template-columns: minmax(max-content,1fr) minmax(0,300px) minmax(0,205px);
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 15px;
+}
+.ws-members .ws-member-tools h3 { font-size: 18px; }
+.ws-members .ws-member-tools .community-search { margin: 0; min-width: 0; }
+.ws-members .ws-member-tools .listbox-trigger { min-height: 37px; }
+.ws-members .ws-member-hint { display: inline-flex; vertical-align: middle; margin-left: 4px; cursor: help; }
+.ws-members .members-table .ws-member-dot { display: inline-block; vertical-align: middle; margin-right: 7px; }
+.ws-members .members-table td .ws-member-dot + .listbox-wrapper {
+  display: inline-block;
+  vertical-align: middle;
+  width: min(212px,calc(100% - 24px));
+}
+.ws-members .members-table td .role-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: calc(100% - 22px);
+  gap: 7px;
+  color: var(--text);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 570;
+  padding-left: 0;
+}
+.ws-members .members-table td .role-badge svg { color: var(--text-channel); flex: none; }
+.ws-members .members-table tbody tr:not([hidden]):hover td { background: transparent; }
+.ws-members .members-table td .member-name { color: var(--text-strong); font-size: 14px; font-weight: 585; }
+.ws-members .members-table td .management-member-avatar { margin-inline-end: 12px; }
+@container (max-width: 690px) {
+  .ws-members .ws-member-tools { gap: 10px; grid-template-columns: minmax(0,1fr) minmax(0,.78fr); }
+  .ws-members .ws-member-tools h3 { grid-column: 1 / -1; }
+}
+@container (max-width: 390px) {
+  .ws-members .ws-member-tools { grid-template-columns: minmax(0,1fr); }
+  .ws-members .members-table tbody tr:not([hidden]) { grid-template-columns: minmax(0,1fr) auto; }
+  .ws-members .members-table td:first-child { grid-column: 1 / -1; }
+  .ws-members .members-table td:nth-child(2) { grid-column: 1; grid-row: 2; }
+  .ws-members .members-table td:last-child { grid-column: 2; grid-row: 2; }
+}
+
+/* Shared by server and channel settings and the standalone invite dialog. */
+.management-dialog .ws-settings-body .settings-section.management-invites {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.modal .ws-invite-panel .new-invite {
+  display: grid;
+  grid-template-columns: minmax(0,1.05fr) minmax(0,1fr) minmax(0,1fr) auto;
+  align-items: end;
+  gap: 14px;
+  margin: 0;
+  padding: 16px;
+  background: var(--manage-card,var(--surface-card));
+  border: 1px solid var(--ui-rule);
+  border-radius: var(--ui-radius);
+}
+.modal .ws-invite-panel .new-invite > h3,
+.management-dialog .ws-settings-body .management-invites .new-invite > h3 { margin: 0; align-self: center; }
+.ws-invite-panel .new-invite button[type=submit] { min-height: 37px; gap: 7px; padding: 6px 15px; }
+.ws-invite-panel .invite-feedback:empty { margin: 0; }
+.ws-invite-panel .invites-empty,
+.ws-invite-panel .ws-invite-error {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  margin: 23px 0 0;
+  padding: 20px 10px;
+  color: var(--text-channel);
+  font-size: 14px;
+}
+.ws-invite-panel .ws-invite-error { color: var(--danger-text); overflow-wrap: anywhere; flex-wrap: wrap; }
+.modal .ws-invite-panel .invite-list { gap: 0; padding: 0; border-top: 0; }
+.modal .ws-invite-panel .invite-list > li {
+  grid-template-columns: minmax(0,1.15fr) minmax(0,.86fr) minmax(98px,.64fr) minmax(103px,.7fr) 32px 32px;
+  gap: 5px 10px;
+  padding: 11px 5px;
+  border: 0;
+  border-top: 1px solid var(--ui-rule);
+  border-radius: 0;
+  background: transparent;
+}
+.modal .ws-invite-panel .invite-list > li:first-child { border-top: 0; }
+.ws-invite-author { display: flex; gap: 11px; min-width: 0; align-items: center; }
+.ws-invite-author .ws-invite-glyph {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  color: var(--accent-ink);
+  background: var(--ui-selected);
+}
+.ws-invite-author > div { min-width: 0; }
+.ws-invite-author strong { font-size: 13px; font-weight: 600; }
+.ws-invite-author small { color: var(--text-channel); font-size: 12px; margin-top: 3px; }
+.modal .ws-invite-panel .invite-list .invite-meta { margin: 0; font-size: 12px; }
+.ws-invite-panel .ws-invite-uses { display: inline-flex; align-items: center; gap: 7px; }
+.ws-invite-panel .invite-list .invite-copy { color: var(--text-channel); }
+.ws-invite-panel .invite-list .invite-copy:hover { color: var(--accent-ink); }
+@container (max-width: 744px) {
+  .modal .ws-invite-panel .new-invite { grid-template-columns: repeat(2,minmax(0,1fr)) auto; gap: 12px; }
+  .modal .ws-invite-panel .new-invite h3 { grid-column: 1 / -1; }
+}
+@container (max-width: 640px) {
+  .modal .ws-invite-panel .invite-list > li {
+    grid-template-columns: minmax(0,1fr) minmax(0,1fr) 32px 32px;
+    gap: 5px;
+  }
+  .modal .ws-invite-panel .invite-list .ws-invite-uses { grid-area: 2 / 1; }
+  .modal .ws-invite-panel .invite-list .ws-invite-expiry { grid-area: 2 / 2; }
+  .modal .ws-invite-panel .invite-list .invite-copy { grid-area: 1 / 3 / span 2; }
+  .modal .ws-invite-panel .invite-list .invite-revoke { grid-area: 1 / 4 / span 2; }
+  .ws-invite-panel .ws-invite-author .avatar-pic,
+  .ws-invite-panel .ws-invite-author .ws-invite-glyph { display: none; }
+}
+@container (max-width: 525px) {
+  .modal .ws-invite-panel .new-invite { grid-template-columns: repeat(2,minmax(0,1fr)); padding: 12px; }
+  .modal .ws-invite-panel .new-invite button[type=submit] { grid-column: 1 / -1; }
+}
+@container (max-width: 330px) {
+  .modal .ws-invite-panel .new-invite { grid-template-columns: minmax(0,1fr); }
+  .modal .ws-invite-panel .invite-list > li { grid-template-columns: minmax(0,1fr) 32px 32px; }
+  .modal .ws-invite-panel .invite-list .ws-invite-author,
+  .modal .ws-invite-panel .invite-list .invite-code { grid-column: 1 / -1; }
+  .modal .ws-invite-panel .invite-list .ws-invite-uses { grid-area: 3 / 1; }
+  .modal .ws-invite-panel .invite-list .ws-invite-expiry { grid-area: 4 / 1; }
+  .modal .ws-invite-panel .invite-list .invite-copy { grid-area: 3 / 2 / span 2; }
+  .modal .ws-invite-panel .invite-list .invite-revoke { grid-area: 3 / 3 / span 2; }
+}

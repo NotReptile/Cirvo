@@ -1,8 +1,15 @@
 import { uiContext } from "../state";
 import { speakingState } from "./speakingState";
-import { refreshProfileMotion, watchForeground } from "../motion";
+import { refreshProfileMotion } from "../motion";
+import { isReactiveMusicBanner, paintMusicBanners, resetMusicBanners } from "./musicBanner";
+import { musicBotBanner } from "./musicIdentity";
+import "./speaking.css";
 
-let stopWatching: (() => void) | undefined;
+// An unfocused window can still be visible on a second monitor. Only a
+// hidden document can stop sampling; motion.ts pauses the decorations.
+function syncMeterVisibility(): void {
+  setSpeakingMeterActive(!document.hidden && speakingState.speakingNodes.size > 0);
+}
 
 function setSpeakingMeterActive(active: boolean): void {
   if (active && speakingState.speakingTimer === null) {
@@ -11,12 +18,25 @@ function setSpeakingMeterActive(active: boolean): void {
   } else if (!active && speakingState.speakingTimer !== null) {
     window.clearInterval(speakingState.speakingTimer);
     speakingState.speakingTimer = null;
+    for (const [key, node] of speakingState.speakingNodes) {
+      if (!node.isSpeaking) continue;
+      node.isSpeaking = false;
+      showSpeaking(key, false);
+    }
   }
 }
 
-// эмпирически: тишина ~3-6, разговор 20+
 const musicSamples = new Float32Array(512);
 const musicSilenceLevel = 0.004;
+let musicKey: string | undefined;
+let musicAudible = false;
+const mutedSources = new Set<string>();
+
+// Follow the local mix (including deafen and per-user volume) without
+// affecting playback or reading volume preferences on each sample.
+export function setMusicMeterAudible(audible: boolean): void {
+  musicAudible = audible;
+}
 
 export function ensureSpeakingContext(): AudioContext | null {
   if (speakingState.speakingCtx) return speakingState.speakingCtx;
@@ -38,13 +58,21 @@ export function isVoiceSpeaking(sessionId: string): boolean {
   return speakingState.speakingNodes.get(key)?.isSpeaking ?? false;
 }
 
+export function isCallSpeaking(who: "self" | "remote"): boolean {
+  return speakingState.speakingNodes.get(`call:${who}`)?.isSpeaking ?? false;
+}
+
 function showSpeaking(key: string, speaking: boolean): void {
-  if (key === "call-remote") {
-    uiContext.rootEl.querySelector(".call-video-tile")?.classList.toggle("speaking", speaking);
+  const motion = !document.documentElement.hasAttribute("data-motion-paused");
+  if (!speaking && key === musicKey) resetMusicBanners(uiContext.rootEl);
+  if (key === "call:self" || key === "call:remote") {
+    const self = key === "call:self";
+    uiContext.rootEl.querySelector(self ? ".call-video-tile.self" : ".call-video-tile.remote")?.classList.toggle("speaking", speaking);
+    if (self) return;
     const bar = uiContext.rootEl.querySelector(".call-bar .call-bar-info");
     if (bar) {
       bar.classList.toggle("speaking", speaking);
-      refreshProfileMotion(bar);
+      if (motion) refreshProfileMotion(bar);
     }
     return;
   }
@@ -58,31 +86,42 @@ function showSpeaking(key: string, speaking: boolean): void {
     `${channel}[data-voice-tile="${sid}"], ${channel}[data-voice-inline-session="${sid}"]`,
   )) {
     element.classList.toggle("speaking", speaking);
-    refreshProfileMotion(element);
+    if (motion) refreshProfileMotion(element);
   }
 }
 
 export function refreshSpeakingIndicators(
   voiceLocal: MediaStream | null,
   callRemote: MediaStream | null,
+  callLocal: MediaStream | null,
 ): void {
   // Map<key, stream> — key используется и для DOM-селектора, и для
   // удаления нод, когда участник ушёл.
   const targets = new Map<string, MediaStreamTrack>();
+  const room = uiContext.state.voiceSnapshot;
+  mutedSources.clear();
   const localTrack = voiceLocal?.getAudioTracks()[0];
-  if (localTrack) targets.set("self", localTrack);
-  for (const p of uiContext.state.voiceSnapshot?.participants ?? []) {
-    if (
-      uiContext.state.voiceSnapshot &&
-      p.sessionId === uiContext.state.voiceSnapshot.selfSessionId
-    )
-      continue;
+  if (localTrack && room?.selfSessionId) targets.set("self", localTrack);
+  for (const p of room?.participants ?? []) {
+    const self = p.sessionId === room?.selfSessionId;
+    const key = self ? "self" : `peer:${p.sessionId}`;
+    // Keep the analyser connected on mute; a quick toggle must not repeatedly
+    // close and recreate the shared context or wait for silence on the wire.
+    if (p.serverMuted || p.serverDeafened || (!self && (p.selfMuted || p.selfDeafened))) mutedSources.add(key);
+    if (self) continue;
     // Индикатор речи — только по голосу: звук демонстрации в нём не участвует.
     const voice = uiContext.voiceMgr.getRemoteAudioTracks(p.sessionId).voice;
-    if (voice) targets.set(`peer:${p.sessionId}`, voice);
+    if (voice) targets.set(key, voice);
   }
+  if (room?.muted) mutedSources.add("self");
   const callTrack = callRemote?.getAudioTracks()[0];
-  if (callTrack) targets.set("call-remote", callTrack);
+  if (callTrack) targets.set("call:remote", callTrack);
+  // The local tile only exists on screen when the camera or share is shown.
+  if (callLocal && callLocal.getVideoTracks().some(t => t.readyState === "live")) {
+    const mic = callLocal.getAudioTracks()[0];
+    if (mic) targets.set("call:self", mic);
+    if (uiContext.state.callSnapshot?.muted) mutedSources.add("call:self");
+  }
 
   // AudioContext без user-gesture блокируется браузером ("autoplay
   // policy"). Создаём только когда реально есть стрим для анализа —
@@ -139,11 +178,13 @@ export function refreshSpeakingIndicators(
       showSpeaking(key, false);
     }
   }
+  const music = room?.participants.find(p => p.bot === "music");
+  musicKey = music ? `peer:${music.sessionId}` : undefined;
   if (speakingState.speakingNodes.size > 0) {
-    stopWatching ??= watchForeground(setSpeakingMeterActive);
+    document.addEventListener("visibilitychange", syncMeterVisibility);
+    syncMeterVisibility();
   } else {
-    stopWatching?.();
-    stopWatching = undefined;
+    document.removeEventListener("visibilitychange", syncMeterVisibility);
     setSpeakingMeterActive(false);
     speakingState.speakingCtx = null;
     void ctx.close().catch(() => {});
@@ -152,12 +193,12 @@ export function refreshSpeakingIndicators(
 
 export function speakingLoop(): void {
   if (document.hidden) return;
-  const musicSessionId = uiContext.state.voiceSnapshot?.participants.find(p => p.bot === "music")?.sessionId;
   for (const [key, node] of speakingState.speakingNodes) {
     const track = node.source.mediaStream.getAudioTracks()[0];
     let speaking = false;
-    if (track?.readyState === "live" && track.enabled && !track.muted) {
-      if (musicSessionId && key === `peer:${musicSessionId}`) {
+    const muted = mutedSources.has(key) || (key === musicKey && !musicAudible);
+    if (!muted && track?.readyState === "live" && track.enabled && !track.muted && node.analyser.context.state === "running") {
+      if (key === musicKey) {
         node.analyser.getFloatTimeDomainData(musicSamples);
         let energy = 0;
         for (const sample of musicSamples) energy += sample * sample;
@@ -169,8 +210,12 @@ export function speakingLoop(): void {
         speaking = sum / node.buffer.length > uiContext.SPEAKING_THRESHOLD;
       }
     }
-    if (speaking === node.isSpeaking) continue;
-    node.isSpeaking = speaking;
-    showSpeaking(key, speaking);
+    if (speaking !== node.isSpeaking) {
+      node.isSpeaking = speaking;
+      showSpeaking(key, speaking);
+    }
+    if (speaking && key === musicKey && uiContext.state.voiceSnapshot?.channelId && isReactiveMusicBanner(musicBotBanner())) {
+      paintMusicBanners(uiContext.rootEl, uiContext.state.voiceSnapshot.channelId, node.analyser, musicSamples);
+    }
   }
 }

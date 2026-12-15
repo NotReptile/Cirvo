@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 
 	"github.com/google/uuid"
 	"github.com/pion/webrtc/v4"
@@ -33,6 +34,16 @@ func NewManager(logger *slog.Logger, engine *Engine) *Manager {
 // Join создаёт peer'а в комнате канала. Повторный join той же сессии
 // (reconnect после обрыва WS) выталкивает старого peer'а.
 func (m *Manager) Join(channelID, userID, sessionID uuid.UUID, signal Signaler) (*Peer, error) {
+	return m.JoinWithOptions(channelID, userID, sessionID, signal, JoinOptions{})
+}
+
+type JoinOptions struct {
+	ManualScreens bool
+}
+
+// JoinWithOptions installs the initial receive policy before the new peer
+// sees the room. No screen packets can race the first WS control message.
+func (m *Manager) JoinWithOptions(channelID, userID, sessionID uuid.UUID, signal Signaler, options JoinOptions) (*Peer, error) {
 	m.mu.Lock()
 	room, ok := m.rooms[channelID]
 	if !ok {
@@ -61,6 +72,9 @@ func (m *Manager) Join(channelID, userID, sessionID uuid.UUID, signal Signaler) 
 	peer, err := newPeer(room, userID, sessionID, signal)
 	if err != nil {
 		return nil, err
+	}
+	if options.ManualScreens {
+		peer.screens.Store(&screenSelection{})
 	}
 	room.addPeer(peer)
 	return peer, nil
@@ -116,6 +130,7 @@ type publishedTrack struct {
 	local    webrtc.TrackLocal
 	keyframe *keyframeRequester  // nil для аудио
 	remote   *webrtc.TrackRemote // nil для виртуального источника
+	screen   atomic.Bool         // screen video or screen audio from the latest slot snapshot
 }
 
 type Room struct {
@@ -153,7 +168,7 @@ func (r *Room) addPeer(p *Peer) {
 		states = append(states, state)
 	}
 	for _, t := range r.tracks {
-		p.addForward(t.local, t.keyframe, t.remote != nil)
+		p.addForward(t)
 	}
 	r.mu.Unlock()
 	for _, state := range states {
@@ -173,10 +188,11 @@ func (r *Room) addPublishedTrack(owner uuid.UUID, local webrtc.TrackLocal, keyfr
 }
 
 func (r *Room) addTrackLocked(track *publishedTrack) []*Peer {
+	track.screen.Store(r.slotStates[track.owner].Slots.isScreen(track.local))
 	r.tracks[trackKey(track.owner, track.local.ID())] = track
 	subscribers := r.othersLocked(track.owner)
 	for _, p := range subscribers {
-		p.addForward(track.local, track.keyframe, track.remote != nil)
+		p.addForward(track)
 	}
 	return subscribers
 }

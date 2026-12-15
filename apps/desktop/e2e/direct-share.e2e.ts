@@ -87,6 +87,17 @@ for (const mode of ["direct", "mesh"]) {
       const { player } = (window as any).pair;
       return [player.videoWidth, player.videoHeight];
     });
+    const watch = async () => {
+      if (mode !== "mesh") return;
+      // Share announcements don't opt a viewer in. A new broadcast, even
+      // from the same participant, needs a fresh choice in manual mode.
+      await expect.poll(() => page.evaluate(() => {
+        const { viewer } = (window as any).pair;
+        const source = viewer.getSnapshot().participants.find((p: {sessionId: string}) => p.sessionId === "a");
+        return [source?.screenSharing, source?.watchingScreen, !!viewer.getRemoteVideoStream("a", "screen")];
+      })).toEqual([true, false, false]);
+      await page.evaluate(() => (window as any).pair.viewer.setScreenSubscription("a", true));
+    };
     // Measure frames actually presented to the viewer. Synthetic local media
     // can't guarantee a particular FPS across machines and CI environments.
     const sample = async (label: string) => {
@@ -118,6 +129,7 @@ for (const mode of ["direct", "mesh"]) {
       console.log(mode, label, codec, "width, height, displayed fps, longest gap ms", result, "codec, received fps, dropped, freezes", stats);
     };
     expect(await toggle()).toBe(true);
+    await watch();
     await expect.poll(size, { timeout: 8000 }).toEqual(highSize);
     await sample("initial");
     const history = () => page.evaluate(async () => {
@@ -140,6 +152,7 @@ for (const mode of ["direct", "mesh"]) {
     await expect.poll(() => page.evaluate(() => (window as any).pair.remote().getVideoTracks()
       .filter((track: MediaStreamTrack) => track.readyState === "live" && !track.muted).length)).toBe(0);
     expect(await toggle()).toBe(true);
+    await watch();
     await expect.poll(() => page.evaluate(async () => {
       const { viewer } = (window as any).pair;
       return (await viewer.collectVideoStats()).inbound.map((video: any) => video.width);

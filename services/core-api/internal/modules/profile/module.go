@@ -86,6 +86,8 @@ type updateRequest struct {
 	AvatarDecoration *string `json:"avatarDecoration"`
 	ProfileEffect    *string `json:"profileEffect"`
 	MessageCard      *string `json:"messageCard"`
+	CallCard         *string `json:"callCard"`
+	CallCardMediaID  *string `json:"callCardMediaId"`
 }
 
 type avatarRequest struct {
@@ -118,6 +120,8 @@ type profileView struct {
 	AvatarDecoration string `json:"avatarDecoration,omitempty"`
 	ProfileEffect    string `json:"profileEffect,omitempty"`
 	MessageCard      string `json:"messageCard,omitempty"`
+	CallCard         string `json:"callCard"`
+	CallCardMediaID  string `json:"callCardMediaId,omitempty"`
 }
 
 type meView struct {
@@ -348,6 +352,10 @@ func (m *Module) publishUserUpdated(ctx context.Context, userID uuid.UUID, view 
 		"badgeEmoji":       view.BadgeEmoji,
 		"badgeLabel":       view.BadgeLabel,
 		"messageCard":      view.MessageCard,
+		"callCard":         view.CallCard,
+		"callCardMediaId":  view.CallCardMediaID,
+		"bannerMediaId":    view.BannerMediaID,
+		"bannerColor":      view.BannerColor,
 		"updatedAt":        view.UpdatedAt,
 	})
 	if err != nil {
@@ -401,7 +409,8 @@ func (m *Module) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.DisplayName == nil && req.Bio == nil && req.BannerColor == nil &&
 		req.ProfileTheme == nil && req.NameGradient == nil && req.BadgeEmoji == nil && req.BadgeLabel == nil &&
-		req.AvatarDecoration == nil && req.ProfileEffect == nil && req.MessageCard == nil {
+		req.AvatarDecoration == nil && req.ProfileEffect == nil && req.MessageCard == nil &&
+		req.CallCard == nil && req.CallCardMediaID == nil {
 		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "nothing to update")
 		return
 	}
@@ -505,7 +514,9 @@ func (m *Module) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	if req.MessageCard != nil {
 		preset := *req.MessageCard
 		switch preset {
-		case "", "outline", "glass", "ribbon", "paper":
+		case "", "outline", "glass", "ribbon", "paper",
+			"horizon", "singularity", "depth", "sakura", "storm",
+			"cyberpunk", "obsidian", "emerald", "cassette", "moonlight":
 		default:
 			sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "unknown message card preset")
 			return
@@ -514,14 +525,39 @@ func (m *Module) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 		args = append(args, preset)
 		idx++
 	}
+	// Change the mode and its public image together. A colour or preset must
+	// never leave a previous private upload accessible through the old URL.
+	card, mediaID, valid := parseCallCard(req.CallCard, req.CallCardMediaID)
+	if !valid {
+		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid call card")
+		return
+	}
+	var cardMediaParam string
+	if req.CallCard != nil {
+		cardMediaParam = "$" + strconv.Itoa(idx+1)
+		setParts = append(setParts, "call_card = $"+strconv.Itoa(idx), "call_card_media_id = "+cardMediaParam)
+		args = append(args, card, mediaID)
+		idx += 2
+	}
 	setParts = append(setParts, "updated_at = $"+strconv.Itoa(idx))
 	args = append(args, now)
 	idx++
 	args = append(args, userID)
 
 	q := "update users set " + strings.Join(setParts, ", ") + " where id = $" + strconv.Itoa(idx)
-	if _, err := m.db.Exec(r.Context(), q, args...); err != nil {
+	if mediaID != nil {
+		// The upload and account IDs are parameters in the same statement.
+		q += ` and exists (select 1 from media_objects mo
+			where mo.id = ` + cardMediaParam + ` and mo.uploaded_by_user_id = users.id
+			  and lower(mo.content_type) in ('image/png','image/jpeg','image/jpg','image/webp','image/gif','image/apng','image/avif'))`
+	}
+	tag, err := m.db.Exec(r.Context(), q, args...)
+	if err != nil {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not update profile")
+		return
+	}
+	if mediaID != nil && tag.RowsAffected() == 0 {
+		sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "call card image not found")
 		return
 	}
 
@@ -539,6 +575,32 @@ func (m *Module) handleUpdateMe(w http.ResponseWriter, r *http.Request) {
 	}
 	m.publishUserUpdated(r.Context(), userID, view)
 	sharedhttp.WriteJSON(w, http.StatusOK, view)
+}
+
+func parseCallCard(card, media *string) (string, *uuid.UUID, bool) {
+	if card == nil {
+		return "", nil, media == nil
+	}
+	if *card == "custom" {
+		if media == nil {
+			return "", nil, false
+		}
+		id, err := uuid.Parse(*media)
+		return *card, &id, err == nil && id != uuid.Nil
+	}
+	if media != nil && *media != "" {
+		return "", nil, false
+	}
+	switch *card {
+	case "":
+		return "glass", nil, true
+	case "glass", "profile", "banner",
+		"horizon", "singularity", "depth", "sakura", "storm",
+		"cyberpunk", "obsidian", "emerald", "cassette", "moonlight":
+		return *card, nil, true
+	default:
+		return strings.ToLower(*card), nil, gradientPattern.MatchString(*card)
+	}
 }
 
 // I.6: PUT /users/me/banner — привязывает уже загруженный media-объект
@@ -602,6 +664,7 @@ func (m *Module) handleUpdateBanner(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not reload profile")
 		return
 	}
+	m.publishUserUpdated(r.Context(), userID, view)
 	sharedhttp.WriteJSON(w, http.StatusOK, view)
 }
 
@@ -626,6 +689,7 @@ func (m *Module) handleRemoveBanner(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not reload profile")
 		return
 	}
+	m.publishUserUpdated(r.Context(), userID, view)
 	sharedhttp.WriteJSON(w, http.StatusOK, view)
 }
 
@@ -840,22 +904,27 @@ func (m *Module) loadMeView(ctx context.Context, userID uuid.UUID, _ time.Time) 
 		avatarDeco        *string
 		profEffect        *string
 		messageCard       string
+		callCard          string
+		callMedia         string
 	)
 	if err := m.db.QueryRow(ctx,
 		`select email, username, display_name, avatar_media_id, presence_mode, presence_auto_idle, presence_expires_at, custom_status,
 		        bio, banner_color, banner_media_id,
 		        profile_theme, name_gradient, badge_emoji, badge_label,
-		        avatar_decoration, profile_effect, message_card, updated_at
+		        avatar_decoration, profile_effect, message_card, call_card, coalesce(call_card_media_id::text, ''), updated_at
 		 from users where id = $1`,
 		userID,
 	).Scan(&email, &username, &display, &avatarID, &presenceMode, &autoIdle, &presenceExpiresAt, &customStatus,
 		&bio, &bannerColor, &bannerID,
 		&profileTheme, &nameGradient, &badgeEmoji, &badgeLabel,
-		&avatarDeco, &profEffect, &messageCard, &updatedAt); err != nil {
+		&avatarDeco, &profEffect, &messageCard, &callCard, &callMedia, &updatedAt); err != nil {
 		return meView{}, err
 	}
 	view := meView{
-		profileView:       profileView{ID: userID.String(), Username: username, PresenceMode: presenceMode, MessageCard: messageCard},
+		profileView: profileView{
+			ID: userID.String(), Username: username, PresenceMode: presenceMode, MessageCard: messageCard,
+			CallCard: callCard, CallCardMediaID: callMedia,
+		},
 		Email:             email,
 		UpdatedAt:         updatedAt,
 		AutoIdle:          autoIdle,
@@ -933,6 +1002,8 @@ func (m *Module) handleGetUser(w http.ResponseWriter, r *http.Request) {
 		avatarDeco   *string
 		profEffect   *string
 		messageCard  string
+		callCard     string
+		callMedia    string
 	)
 	err := m.db.QueryRow(r.Context(),
 		`select username, display_name, avatar_media_id,
@@ -940,13 +1011,13 @@ func (m *Module) handleGetUser(w http.ResponseWriter, r *http.Request) {
 		        `+effectiveCustomStatusExpr("u")+`,
 		        u.bio, u.banner_color, u.banner_media_id,
 		        u.profile_theme, u.name_gradient, u.badge_emoji, u.badge_label,
-		        u.avatar_decoration, u.profile_effect, u.message_card
+		        u.avatar_decoration, u.profile_effect, u.message_card, u.call_card, coalesce(u.call_card_media_id::text, '')
 		 from users u where u.id = $1`,
 		targetID,
 	).Scan(&username, &display, &avatarID, &presenceMode, &customStatus,
 		&bio, &bannerColor, &bannerID,
 		&profileTheme, &nameGradient, &badgeEmoji, &badgeLabel,
-		&avatarDeco, &profEffect, &messageCard)
+		&avatarDeco, &profEffect, &messageCard, &callCard, &callMedia)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "user not found")
@@ -955,7 +1026,10 @@ func (m *Module) handleGetUser(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
 		return
 	}
-	view := profileView{ID: targetID.String(), Username: username, PresenceMode: presenceMode, MessageCard: messageCard}
+	view := profileView{
+		ID: targetID.String(), Username: username, PresenceMode: presenceMode, MessageCard: messageCard,
+		CallCard: callCard, CallCardMediaID: callMedia,
+	}
 	applyOptionalStyle(&view, profileTheme, nameGradient, badgeEmoji, badgeLabel)
 	applyOptionalDeco(&view, avatarDeco, profEffect)
 	// Если запрашивают самого себя — это редкий путь (фронт обычно зовёт

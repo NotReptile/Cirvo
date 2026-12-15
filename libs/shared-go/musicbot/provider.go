@@ -110,6 +110,7 @@ func readOnlineAttribution(root *os.Root, track *Track) {
 		DurationMS int64  `json:"durationMs"`
 		Title      string `json:"title"`
 		MediaPath  string `json:"mediaPath"`
+		Artist     string `json:"artist"`
 		SourcePage string `json:"sourcePage"`
 		License    string `json:"license"`
 	}
@@ -124,6 +125,10 @@ func readOnlineAttribution(root *os.Root, track *Track) {
 		return
 	}
 	track.Title = infoFile.Title
+	if validTitle(infoFile.Artist) {
+		track.Artist = strings.TrimSpace(infoFile.Artist)
+	}
+	track.MediaPath = infoFile.MediaPath
 	track.Provider = provider
 	track.SourcePage = infoFile.SourcePage
 	track.License = infoFile.License
