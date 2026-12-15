@@ -108,7 +108,9 @@ func (m *Module) connectAuthenticated(w http.ResponseWriter, r *http.Request, cl
 	wsConn.SetReadLimit(maxReadBytes)
 
 	sig := &wsSignaler{conn: wsConn}
-	peer, err := m.manager.Join(channelID, userID, sessionID, sig)
+	peer, err := m.manager.JoinWithOptions(channelID, userID, sessionID, sig, rtc.JoinOptions{
+		ManualScreens: r.URL.Query().Get("screens") == "manual",
+	})
 	if err != nil {
 		m.logger.Error("sfu join failed", "error", err)
 		_ = wsConn.Close(websocket.StatusInternalError, "join failed")
@@ -135,13 +137,33 @@ func (m *Module) connectAuthenticated(w http.ResponseWriter, r *http.Request, cl
 	connectionCtx, stopConnection := context.WithCancel(r.Context())
 	defer stopConnection()
 	go m.pingLoop(connectionCtx, stopConnection, wsConn, peer, claims)
-	m.readLoop(connectionCtx, wsConn, peer)
+	m.readLoop(connectionCtx, sig, peer)
 }
 
-func (m *Module) readLoop(ctx context.Context, wsConn *websocket.Conn, peer *rtc.Peer) {
+type screenSelection struct {
+	All        *bool       `json:"all"`
+	SessionIDs []uuid.UUID `json:"sessionIds"`
+}
+
+func readScreenSelection(payload json.RawMessage) (screenSelection, bool) {
+	// Both fields are required. Malformed or partial snapshots must not act
+	// as subscriptions, and the reply echoes only IDs supplied by this viewer.
+	var selection screenSelection
+	if json.Unmarshal(payload, &selection) != nil || selection.All == nil || selection.SessionIDs == nil {
+		return screenSelection{}, false
+	}
+	for _, id := range selection.SessionIDs {
+		if id == uuid.Nil {
+			return screenSelection{}, false
+		}
+	}
+	return selection, true
+}
+
+func (m *Module) readLoop(ctx context.Context, sig *wsSignaler, peer *rtc.Peer) {
 	for {
 		// Pong frames are handled inside Read and don't satisfy a data-frame deadline.
-		msgType, data, err := wsConn.Read(ctx)
+		msgType, data, err := sig.conn.Read(ctx)
 		if err != nil {
 			if !errors.Is(err, context.Canceled) {
 				m.logger.Debug("sfu read loop ended", "error", err)
@@ -156,6 +178,13 @@ func (m *Module) readLoop(ctx context.Context, wsConn *websocket.Conn, peer *rtc
 			continue
 		}
 		switch env.Event {
+		case "sub.screens":
+			if selection, ok := readScreenSelection(env.Payload); ok &&
+				peer.SetScreenSubscriptions(*selection.All, selection.SessionIDs) {
+				if err := sig.Send("sub.screens.applied", selection); err != nil {
+					return
+				}
+			}
 		case "pub.offer":
 			var p rtc.SDPPayload
 			if json.Unmarshal(env.Payload, &p) == nil {

@@ -69,7 +69,7 @@ test("voice previews and the active stage share current profile appearance with 
   const strip = page.locator("#open-self-profile");
   const stripStyle = await strip.locator(".user-name > span:first-child").getAttribute("style");
   expect(stripStyle).toContain("linear-gradient");
-  const checkProfile = async (row: string, tile: string, name: string, nameStyle: string, media: string, badge: string) => {
+  const checkProfile = async (row: string, tile: string, name: string, nameStyle: string | RegExp, media: string, badge: string) => {
     const inline = page.locator(row);
     const stage = page.locator(tile);
     await expect(inline.locator(".voice-inline-name")).toHaveText(name);
@@ -84,7 +84,7 @@ test("voice previews and the active stage share current profile appearance with 
 
   const expectProfiles = async () => {
     await checkProfile(selfRow, selfTile, "Штурман", stripStyle!, "voice-fixture-self", "✨");
-    await checkProfile(peerRow, peerTile, "Пилот", "color:#fd8855;", "voice-fixture-peer", "🚀");
+    await checkProfile(peerRow, peerTile, "Пилот", /--role-ink:#fd8855;/, "voice-fixture-peer", "🚀");
     await expect(page.locator(`${selfTile} .voice-tile-custom-status`)).toHaveText("На связи");
     await expect(page.locator(`${peerTile} .voice-tile-custom-status`)).toHaveText("В полёте");
   };
@@ -96,7 +96,7 @@ test("voice previews and the active stage share current profile appearance with 
   await expectProfiles();
   await page.locator('[data-ch="qa-chat"]').click();
   const member = page.locator('.member-sidebar [data-member-user="qa-user-0"]');
-  await expect(member.locator(".member-sidebar-name")).toHaveAttribute("style", "color:#fd8855;");
+  await expect(member.locator(".member-sidebar-name")).toHaveAttribute("style", /--role-ink:#fd8855;/);
   await expect(member.locator(".avatar-deco-frost")).toHaveAttribute("data-avatar-media", "voice-fixture-peer");
   await expect(member.locator(".profile-badge")).toHaveText("🚀");
 });

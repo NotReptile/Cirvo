@@ -1,4 +1,6 @@
 import { t } from "../i18n";
+import { icon } from "../icons";
+import { changeBar, confirmChanges } from "./settingsChanges";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
@@ -20,7 +22,7 @@ import {
   roleLabel,
 } from "./channelSettings";
 import { renderInvitesModal } from "./channelView";
-import { setTransientStatus } from "./helpers";
+import { announceAction } from "./helpers";
 import { renderMembersModal } from "./members";
 import { renderUserProfilePopup } from "./profile";
 import { renderSettingsModal } from "./settings";
@@ -73,25 +75,56 @@ export function renderCategoryPermissionsModal(): string {
         cp.draft,
         "cat-perm-select",
       )}
-      <div class="admin-actions">
-        <button id="cat-perm-save" class="primary" ${cp.saving ? "disabled" : ""}>
-          ${cp.saving ? t("chat.ui.saving") : t("common.save")}
-        </button>
-        ${cp.error ? `<span class="roles-error">${escapeHtml(cp.error)}</span>` : ""}
-      </div>
     `;
   })();
   return `
     <div class="modal-backdrop" data-modal-close>
-      <div class="modal modal-wide" role="dialog">
+      <div class="modal modal-wide category-settings" role="dialog" aria-labelledby="category-title">
         <div class="modal-header">
-          <h3>${t("chat.ui.categoryPermissions", { name: escapeHtml(cat.name) })}</h3>
-          <button class="ghost modal-close-btn" data-modal-close>✕</button>
+          <h3 id="category-title">${t("chat.ui.categoryPermissions", { name: escapeHtml(cat.name) })}</h3>
+          <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">${icon("x", {size: 18})}</button>
         </div>
         <div class="modal-body">${body}</div>
+        ${cp.data && cp.error ? `<span class="modal-error" role="alert">${escapeHtml(cp.error)}</span>` : ""}
+        ${changeBar("cat-perm-save", categoryDirty(cp), cp.saving)}
       </div>
     </div>
   `;
+}
+
+function categoryDraft(data: CategoryPermsState["data"]): PermDraft {
+  const draft: PermDraft = Object.create(null);
+  if (!data) return draft;
+  for (const role of data.roles) {
+    draft[role] = Object.create(null);
+    for (const a of data.actions) draft[role][a] = "inherit";
+  }
+  for (const ov of data.overrides) {
+    if (!draft[ov.roleCode]) continue;
+    for (const a of ov.granted) draft[ov.roleCode][a] = "grant";
+    for (const a of ov.denied) draft[ov.roleCode][a] = "deny";
+  }
+  return draft;
+}
+
+export function categoryDirty(cp: CategoryPermsState): boolean {
+  return !!cp.data && JSON.stringify(categoryDraft(cp.data)) !== JSON.stringify(cp.draft);
+}
+
+export function resetCategoryDraft(): void {
+  const cp = uiContext.state.categoryPerms;
+  cp.draft = categoryDraft(cp.data);
+  cp.error = null;
+}
+
+export function guardCategoryExit(next: () => void): void {
+  const cp = uiContext.state.categoryPerms;
+  if (cp.saving) return;
+  if (!categoryDirty(cp)) { next(); return; }
+  confirmChanges({
+    current: () => uiContext.state.categoryPerms === cp && uiContext.state.modal === "categoryPermissions",
+    discard: resetCategoryDraft, save: saveCategoryPermissions, next,
+  });
 }
 
 export async function openCategoryPermissions(
@@ -114,19 +147,7 @@ export async function openCategoryPermissions(
     );
     if (uiContext.state.categoryPerms !== cp) return;
     uiContext.state.categoryPerms.data = data;
-    const draft: PermDraft = {};
-    if (data) {
-      for (const role of data.roles) {
-        draft[role] = {};
-        for (const a of data.actions) draft[role][a] = "inherit";
-      }
-      for (const ov of data.overrides) {
-        if (!draft[ov.roleCode]) continue;
-        for (const a of ov.granted) draft[ov.roleCode][a] = "grant";
-        for (const a of ov.denied) draft[ov.roleCode][a] = "deny";
-      }
-    }
-    uiContext.state.categoryPerms.draft = draft;
+    cp.draft = categoryDraft(data);
   } catch (err) {
     cp.error = describeError(err);
   } finally {
@@ -135,9 +156,9 @@ export async function openCategoryPermissions(
   }
 }
 
-export async function saveCategoryPermissions(): Promise<void> {
+export async function saveCategoryPermissions(): Promise<boolean> {
   const cp = uiContext.state.categoryPerms;
-  if (!cp.categoryId || cp.saving) return;
+  if (!cp.categoryId || cp.saving || !categoryDirty(cp) || !canWorkspace("channel.update")) return false;
   cp.saving = true;
   cp.error = null;
   render();
@@ -150,11 +171,14 @@ export async function saveCategoryPermissions(): Promise<void> {
         ),
       },
     );
-    if (uiContext.state.categoryPerms !== cp) return;
+    if (uiContext.state.categoryPerms !== cp) return false;
     cp.data = data;
-    setTransientStatus(t("chat.ui.categorySaved"));
+    cp.draft = categoryDraft(data);
+    announceAction(t("chat.ui.categorySaved"));
+    return true;
   } catch (err) {
     cp.error = describeError(err);
+    return false;
   } finally {
     cp.saving = false;
     if (uiContext.state.categoryPerms === cp) render();

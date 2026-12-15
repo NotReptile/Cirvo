@@ -114,6 +114,11 @@ test("cropping an animated avatar keeps both frames and their timing", async ({ 
   await page.locator("dialog.avatar-crop input[name=zoom]").fill("2");
   await page.locator("dialog.avatar-crop .primary").click();
   await expect(page.locator("#profile-avatar-remove")).toBeAttached();
+  await expect(page.locator('#profile-editor-preview [data-profile-local="avatar"]')).toBeVisible();
+  expect(uploaded).toBeUndefined();
+  await page.locator("#profile-save").click();
+  await expect(page.locator(".profile-edit-bar")).toBeHidden();
+  expect(uploaded).toBeDefined();
   const result = await page.evaluate(async (data) => {
     const decoder = new ImageDecoder({type:"image/gif",data:Uint8Array.from(atob(data), c => c.charCodeAt(0))});
     try {

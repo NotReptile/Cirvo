@@ -145,3 +145,119 @@ test("returning to a workspace drops its older in-flight voice snapshot", async 
   }
   expect(requests).toBeGreaterThanOrEqual(2);
 });
+
+function switches(membershipId: string, audioRevision: number, selfMuted: boolean, selfDeafened: boolean) {
+  return { membershipId, audioRevision, selfMuted, selfDeafened };
+}
+
+const sidebarBadges = (page: Page, session: string) => inline(page, session).locator(".voice-tile-audio-status");
+const previewBadges = (page: Page, session: string) => tile(page, session).locator(".voice-tile-audio-status");
+const reconnect = (page: Page) => live(page, "sync.ready", "", { workspaces: ["qa-ws", workspace] });
+
+test("outside the room only the audio switches reach the sidebar and preview, scoped to each lease", async ({ page }) => {
+  await seed(page);
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  let calls = 0;
+  let rows = [
+    { ...participant("phone", "m1"), ...switches("m1", 1, true, false) },
+    participant("laptop", "legacy"),
+  ];
+  const url = "**/qa-voice/voice/participants";
+  await page.route(url, async route => {
+    if (++calls === 1) await delayed;
+    await route.fulfill({ json: { items: rows } });
+  });
+  const first = page.waitForRequest(url);
+  await page.locator('[data-ch="qa-voice"]').click();
+  await first;
+  try {
+    await live(page, "voice.audio_updated", "qa-voice", {
+      ...switches("m1", 2, false, true), speaking: true, cameraOn: true, screenSharing: true, sessionId: "laptop",
+    }, "qa-ws");
+    await expect(inline(page, "phone")).toHaveCount(0); // No invented identity.
+  } finally { release(); }
+
+  await expect(sidebarBadges(page, "phone")).toHaveCount(2);
+  await expect(previewBadges(page, "phone")).toHaveCount(2);
+  await expect(sidebarBadges(page, "laptop")).toHaveCount(0);
+  await expect(inline(page, "phone").locator(".voice-inline-camera, .voice-inline-live")).toHaveCount(0);
+  await expect(inline(page, "phone")).not.toHaveClass(/speaking/);
+  const stored = await page.evaluate(() => (window as any).__CIRVO_QA__.state().voicePeekAll["qa-voice"][0]);
+  expect(stored).toEqual({ ...participant("phone", "m1"), ...switches("m1", 2, false, true) });
+  expect(calls).toBe(1);
+
+  await live(page, "voice.audio_updated", "qa-voice", switches("m1", 1, false, false), "qa-ws");
+  await live(page, "voice.audio_updated", "qa-voice", switches("m1", 3, false, false), workspace);
+  await live(page, "voice.audio_updated", "qa-voice", switches("m1", 4, false, false));
+  await live(page, "voice.state", "qa-voice", { from_session_id: "phone", muted: false, speaking: true }, "qa-ws");
+  await expect(sidebarBadges(page, "phone")).toHaveCount(2);
+  await expect(inline(page, "phone")).not.toHaveClass(/speaking/);
+  await live(page, "voice.audio_updated", "qa-voice", switches("m1", 3, true, false), "qa-ws");
+  await expect(sidebarBadges(page, "phone")).toHaveCount(1);
+  await expect(previewBadges(page, "phone")).toHaveCount(1);
+  await live(page, "voice.audio_updated", "qa-voice", switches("m1", 4, false, false), "qa-ws");
+  await expect(sidebarBadges(page, "phone")).toHaveCount(0);
+
+  const replacement = { ...participant("phone", "m2", "2026-10-01T12:01:00Z"), ...switches("m2", 0, true, false) };
+  rows = [replacement];
+  await live(page, "voice.joined", "qa-voice", replacement, "qa-ws");
+  await live(page, "voice.left", "qa-voice", participant("phone", "m1"), "qa-ws");
+  await expect(sidebarBadges(page, "phone")).toHaveCount(1);
+  const updated = page.waitForResponse(url);
+  await live(page, "voice.audio_updated", "qa-voice", switches("m1", 5, true, true), "qa-ws");
+  await (await updated).finished();
+  await expect(sidebarBadges(page, "phone")).toHaveCount(1);
+  rows = [{ ...replacement, ...switches("m2", 1, true, true) }];
+  await reconnect(page);
+  await expect(sidebarBadges(page, "phone")).toHaveCount(2);
+  await live(page, "voice.left", "qa-voice", replacement, "qa-ws");
+  await expect(inline(page, "phone")).toHaveCount(0);
+  await expect(tile(page, "phone")).toHaveCount(0);
+});
+
+test("permissions refresh drops in-flight private peeks and reacquires switches after a grant", async ({ page }) => {
+  await seed(page);
+  const room = { ...channel("qa-voice", "qa-ws"), isPrivate: true };
+  const chat = channel("qa-chat", "qa-ws", "text");
+  let visible = false;
+  await page.route("**/workspaces/qa-ws", route => route.fulfill({ json: { id: "qa-ws", name: "QA" } }));
+  await page.route("**/workspaces/qa-ws/channels", route => route.fulfill({ json: { items: visible ? [chat, room] : [chat] } }));
+  await page.route("**/workspaces/qa-ws/capabilities", route => route.fulfill({ json: { actions: ["channel.view"] } }));
+  let release!: () => void;
+  const delayed = new Promise<void>(resolve => { release = resolve; });
+  const url = "**/qa-voice/voice/participants";
+  let calls = 0;
+  const member = participant("device", "m1");
+  await page.route(url, async route => {
+    const first = ++calls === 1;
+    if (first) await delayed;
+    await route.fulfill({ json: { items: [{ ...member, ...switches("m1", first ? 1 : 2, true, !first) }] } });
+  });
+  const changed = () => live(page, "permissions.updated", "", {}, "qa-ws");
+  const started = page.waitForRequest(url);
+  await reconnect(page);
+  const request = await started;
+  const late = page.waitForResponse(response => response.request() === request);
+  const selector = page.locator('[data-ch="qa-voice"]');
+  try {
+    await live(page, "voice.joined", "qa-voice", { ...member, ...switches("m1", 1, true, false) }, "qa-ws");
+    await expect(sidebarBadges(page, "device")).toHaveCount(1);
+    await changed();
+    await expect(selector).toHaveCount(0);
+    await expect(inline(page, "device")).toHaveCount(0);
+  } finally { release(); }
+  await (await late).finished();
+  await live(page, "voice.audio_updated", "qa-voice", switches("m1", 3, false, false), "qa-ws");
+  const stale = await page.evaluate(() => (window as any).__CIRVO_QA__.state().voicePeekAll["qa-voice"]);
+  expect(stale).toBeUndefined();
+  expect(calls).toBe(1);
+
+  visible = true;
+  await changed();
+  await expect(selector).toBeVisible();
+  await expect(sidebarBadges(page, "device")).toHaveCount(2);
+  await page.route(url, route => route.fulfill({ status: 403, json: {} }));
+  await reconnect(page);
+  await expect(inline(page, "device")).toHaveCount(0);
+});

@@ -67,6 +67,169 @@ const sources = (page: Page) => page.evaluate(() => (window as any).ringAudio.ma
   loop: r.node.loop, ended: r.ended,
 })));
 
+async function openSoundSettings(page: Page) {
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().modal = "settings";
+    qa.state().settings.tab = "notifications";
+    qa.render();
+  });
+  await expect(page.locator("#notif-volume")).toBeVisible();
+}
+
+test("event previews respect group volumes, local channel mute and a change of language", async ({page}, testInfo) => {
+  await setup(page);
+  await openSoundSettings(page);
+  const styles = page.locator(".nt-style");
+  await expect(styles).toHaveCount(4);
+  await expect(styles.first().locator("input")).toBeChecked();
+  await expect(page.locator("[data-alert-event=message]")).not.toBeChecked();
+  await page.locator(".nt-style[data-style=wooden]").click();
+  await expect(styles.nth(2).locator("input")).toBeChecked();
+  await page.locator("#notif-volume").fill("50");
+  await page.locator("[data-group-volume=controls]").fill("40");
+  await page.locator("[data-sound-group=controls]").click();
+  const mic = page.locator("[data-alert-event=mute]");
+  await mic.uncheck();
+  const before = (await sources(page)).length;
+  await page.evaluate(async () => {
+    const settingsPath = "/src/app/notificationSettings.ts";
+    (await import(settingsPath)).playVoiceSound("mute");
+  });
+  expect(await sources(page)).toHaveLength(before);
+  await page.locator("[data-preview=mute]").click();
+  await expect.poll(() => page.evaluate(() =>
+    Math.round((window as any).ringAudio.at(-1).output.gain.value * 100))).toBe(20);
+  expect(await sources(page)).toHaveLength(before + 1);
+  const select = page.locator("#notif-quiet");
+  const name = await select.locator('option[value="qa-voice"]').textContent();
+  await page.locator(".nt-local .listbox-trigger").click();
+  await page.getByRole("option", {name: name!, exact:true}).click();
+  const muted = page.locator('[data-enable-channel="qa-voice"]');
+  await expect(muted).toBeVisible();
+  await expect(mic).not.toBeChecked();
+  const current = page.locator(".settings-content-body");
+  await current.screenshot({path:testInfo.outputPath("alerts-events.png")});
+  await current.evaluate(node => node.scrollTop = 0);
+  await current.screenshot({path:testInfo.outputPath("alerts-ru.png")});
+  await page.reload();
+  await page.waitForFunction(() => "__CIRVO_QA__" in window);
+  await page.evaluate(async () => {
+    const locale = "/src/app/i18n.ts";
+    (window as any).__CIRVO_QA__.seed(5);
+    (await import(locale)).setLocale("en");
+    const appearance = "/src/app/appearance.ts";
+    (await import(appearance)).updateAppearance({theme:"light"});
+  });
+  await page.setViewportSize({width:820, height:710});
+  await openSoundSettings(page);
+  await expect(styles.nth(2)).toContainText("Wooden");
+  await expect(styles.nth(2).locator("input")).toBeChecked();
+  await expect(muted).toBeVisible();
+  await expect(page.locator("#notif-volume")).toHaveValue("50");
+  await expect(page.locator("[data-group-volume=controls]")).toHaveValue("40");
+  await page.locator("[data-sound-group=controls]").press("Enter");
+  await expect(mic).not.toBeChecked();
+  await current.evaluate(node => node.scrollTop = 0);
+  await current.screenshot({path:testInfo.outputPath("alerts-en.png")});
+  expect(await current.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThan(2);
+  await muted.click();
+  await expect(muted).toHaveCount(0);
+});
+
+test("one sound set changes both visible selectors and the actual call, a melody override stays independent", async ({page}, testInfo) => {
+  await setup(page);
+  await openSoundSettings(page);
+  await page.evaluate(async () => {
+    const path = "/src/app/appearance.ts";
+    (await import(path)).updateAppearance({theme:"horizon"});
+  });
+  const clip = (key: string) => page.locator(`.nt-clip[data-clip="${key}"]`);
+  const message = clip("sound"), call = clip("ringtone");
+  await page.locator(".nt-style[data-style=soft]").click();
+  await expect(message.locator("select")).toHaveValue("chime");
+  await expect(call.locator("select")).toHaveValue("soft");
+  await expect(message.locator(".listbox-trigger")).toContainText("Перезвон");
+  await expect(call.locator(".listbox-trigger")).toContainText("Мягкий вызов");
+  await expect(page.locator(".nt-clip [data-sound-set]:visible")).toHaveCount(2);
+  expect(await sources(page)).toHaveLength(1);
+  await page.locator(".settings-content-body").screenshot({path:testInfo.outputPath("alerts-horizon.png")});
+  await message.locator(".listbox-trigger").click();
+  await page.getByRole("option", {name:"Динь",exact:true}).click();
+  await expect(message.locator(".nt-reset")).toBeVisible();
+  await expect(call.locator(".nt-reset")).toBeHidden();
+  await expect(call.locator("select")).toHaveValue("soft");
+  await message.locator(".nt-reset").click();
+  await expect(message.locator(".listbox-trigger")).toContainText("Перезвон");
+  await expect(message.locator(".nt-reset")).toBeHidden();
+  await page.locator("#notif-ring-test").click();
+  await signal(page, "call.invite", "compare");
+  await expect.poll(async () => (await sources(page)).at(-1)?.loop).toBe(true);
+  expect(await page.evaluate(() => {
+    const records = (window as any).ringAudio;
+    return records.at(-1).node.buffer === records.at(-2).node.buffer;
+  })).toBe(true);
+  await signal(page, "call.hangup", "compare");
+});
+
+test("custom sounds stay selectable after switching a set and reloading the client", async ({page}) => {
+  await setup(page);
+  await openSoundSettings(page);
+  // 100 ms of silence, 8 kHz 16-bit mono PCM. Test the real importer and
+  // IndexedDB without reading any files from a user's machine.
+  const wave = Buffer.alloc(44 + 1600);
+  wave.write("RIFF",0);
+  wave.writeUInt32LE(wave.length - 8,4);
+  wave.write("WAVEfmt ",8);
+  wave.writeUInt32LE(16,16);
+  wave.writeUInt16LE(1,20);
+  wave.writeUInt16LE(1,22);
+  wave.writeUInt32LE(8000,24);
+  wave.writeUInt32LE(16000,28);
+  wave.writeUInt16LE(2,32);
+  wave.writeUInt16LE(16,34);
+  wave.write("data",36);
+  wave.writeUInt32LE(1600,40);
+  const slots = [["notification","sound","glass"],["ring","ringtone","orbit"]] as const;
+  for (const [slot,key] of slots) {
+    await page.locator(`[data-audio-file="${slot}"]`).setInputFiles({name:slot+".wav",mimeType:"audio/wav",buffer:wave});
+    await expect(page.locator(`[data-clip="${key}"] select`)).toHaveValue("custom");
+  }
+  await page.locator(".nt-style[data-style=digital]").click();
+  await page.reload();
+  await page.waitForFunction(() => "__CIRVO_QA__" in window);
+  await page.evaluate(() => (window as any).__CIRVO_QA__.seed(5));
+  await openSoundSettings(page);
+  for (const [slot,key,expected] of slots) {
+    const clip = page.locator(`[data-clip="${key}"]`);
+    await expect(clip.locator("select")).toHaveValue(expected);
+    const count = (await sources(page)).length;
+    await clip.locator(".listbox-trigger").click();
+    await page.getByRole("option",{name:slot+".wav",exact:true}).click();
+    await expect(clip.locator("select")).toHaveValue("custom");
+    await expect.poll(async () => (await sources(page)).length).toBe(count+1);
+    expect(await page.evaluate(() => (window as any).ringAudio.at(-1).node.buffer.duration)).toBeCloseTo(.1,2);
+  }
+});
+
+test("audio styles and event previews do not overlap an incoming call", async ({page}) => {
+  await setup(page);
+  await openSoundSettings(page);
+  await page.locator(".nt-style[data-style=soft]").click();
+  await page.locator("#notif-ring-test").click();
+  await expect.poll(async () => (await sources(page)).filter((source: any) => !source.ended))
+    .toEqual([{loop:false, ended:false}]);
+  await signal(page, "call.invite", "interrupt");
+  await expect.poll(async () => (await sources(page)).filter((source: any) => !source.ended))
+    .toEqual([{loop:true, ended:false}]);
+  const count = (await sources(page)).length;
+  await page.locator("#notif-sound-test").click();
+  await page.locator("#notif-ring-test").click();
+  expect(await sources(page)).toHaveLength(count);
+  await signal(page, "call.hangup", "interrupt");
+  await expect.poll(async () => (await sources(page)).every((source: any) => source.ended)).toBe(true);
+});
+
 test("the incoming ringing sounds, pauses and repeats once per call, then stops on reject, cancel and accept", async ({ page }) => {
   await setup(page);
   await signal(page, "call.invite", "reject-me");
@@ -119,17 +282,11 @@ test("the incoming ringing sounds, pauses and repeats once per call, then stops 
 
 test("the notification volume controls notification previews and ringing, including while a call is ringing", async ({ page }) => {
   await setup(page);
-  const showNotifications = () => page.evaluate(() => {
-    const qa = (window as any).__CIRVO_QA__;
-    qa.state().modal = "settings";
-    qa.state().settings.tab = "notifications";
-    qa.render();
-  });
   const readOutput = () => page.evaluate(() => {
     const active = (window as any).ringAudio.at(-1);
     return active ? [active.node.loop, Math.round(active.output.gain.value * 100)] : [];
   });
-  await showNotifications();
+  await openSoundSettings(page);
   const volume = page.locator("#notif-volume");
   await volume.fill("32");
   await expect(page.locator("#notif-volume-val")).toHaveText("32%");

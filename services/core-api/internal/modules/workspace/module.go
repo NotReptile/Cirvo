@@ -646,6 +646,8 @@ type memberView struct {
 	AvatarDecoration string `json:"avatarDecoration,omitempty"`
 	ProfileEffect    string `json:"profileEffect,omitempty"`
 	MessageCard      string `json:"messageCard,omitempty"`
+	CallCard         string `json:"callCard"`
+	CallCardMediaID  string `json:"callCardMediaId,omitempty"`
 }
 
 func (m *Module) handleListMembers(w http.ResponseWriter, r *http.Request) {
@@ -679,7 +681,7 @@ func (m *Module) handleListMembers(w http.ResponseWriter, r *http.Request) {
 		        case when u.presence_mode = 'invisible' then null else u.custom_status end as effective_status,
 		        u.avatar_media_id, u.bio, u.banner_color, u.banner_media_id,
 		        u.name_gradient, u.badge_emoji, u.badge_label, u.profile_theme,
-		        u.avatar_decoration, u.profile_effect, u.message_card
+		        u.avatar_decoration, u.profile_effect, u.message_card, u.call_card, coalesce(u.call_card_media_id::text, '')
 		 from workspace_members wm
 		 join users u on u.id = wm.user_id
 		 where wm.workspace_id = $1
@@ -713,20 +715,25 @@ func (m *Module) handleListMembers(w http.ResponseWriter, r *http.Request) {
 			avatarDeco   *string
 			profEffect   *string
 			messageCard  string
+			callCard     string
+			callMedia    string
 		)
 		if err := rows.Scan(&id, &username, &displayName, &role, &joinedAt, &effMode, &effStatus, &avatarID, &bio, &bannerColor, &bannerID,
-			&nameGradient, &badgeEmoji, &badgeLabel, &profileTheme, &avatarDeco, &profEffect, &messageCard); err != nil {
+			&nameGradient, &badgeEmoji, &badgeLabel, &profileTheme, &avatarDeco, &profEffect, &messageCard,
+			&callCard, &callMedia); err != nil {
 			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "row scan failed")
 			return
 		}
 		view := memberView{
-			UserID:       id.String(),
-			Username:     username,
-			Role:         role,
-			JoinedAt:     joinedAt,
-			Online:       effMode != "offline",
-			PresenceMode: effMode,
-			MessageCard:  messageCard,
+			UserID:          id.String(),
+			Username:        username,
+			Role:            role,
+			JoinedAt:        joinedAt,
+			Online:          effMode != "offline",
+			PresenceMode:    effMode,
+			MessageCard:     messageCard,
+			CallCard:        callCard,
+			CallCardMediaID: callMedia,
 		}
 		if displayName != nil {
 			view.DisplayName = *displayName

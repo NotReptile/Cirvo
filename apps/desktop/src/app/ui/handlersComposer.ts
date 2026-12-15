@@ -23,7 +23,7 @@ import {
   updateChannelPopup,
   updateMentionPopup,
 } from "./composer";
-import { loadDraft, saveDraft, setTransientStatus } from "./helpers";
+import { announceAction, loadDraft, saveDraft, setTransientStatus } from "./helpers";
 import {
   maybeSendTyping,
   tryEditLastOwnMessage,
@@ -40,16 +40,25 @@ function attachDraftMentions(input: HTMLTextAreaElement | null): void {
   const mirror = input?.parentElement?.querySelector<HTMLElement>(".composer-mentions");
   if (!input || !mirror) return;
   const syncScroll = () => {
-    mirror.style.width = `${input.clientWidth}px`;
-    mirror.style.height = `${input.clientHeight}px`;
-    mirror.style.inset = `${input.clientTop}px auto auto ${input.clientLeft}px`;
-    mirror.scrollTop = input.scrollTop;
-    mirror.scrollLeft = input.scrollLeft;
+    if (mirror.hidden) return;
+    // Read layout once. Interleaving writes with clientHeight/scrollTop can
+    // otherwise force several style passes through the chat on each key.
+    const {clientWidth, clientHeight, clientTop, clientLeft, scrollTop, scrollLeft} = input;
+    mirror.style.width = `${clientWidth}px`;
+    mirror.style.height = `${clientHeight}px`;
+    mirror.style.inset = `${clientTop}px auto auto ${clientLeft}px`;
+    mirror.scrollTop = scrollTop;
+    mirror.scrollLeft = scrollLeft;
   };
   const update = () => {
     const html = renderDraftMentions(input.value, assistantEnabled() && !!input.form?.querySelector("#composer-assistant"));
-    mirror.hidden = !html;
-    mirror.innerHTML = html ?? "";
+    if (!html) {
+      if (!mirror.hidden) mirror.hidden = true;
+      if (mirror.firstChild) mirror.replaceChildren();
+      return;
+    }
+    mirror.hidden = false;
+    mirror.innerHTML = html;
     syncScroll();
   };
   mentionResize = new ResizeObserver(syncScroll);
@@ -384,7 +393,7 @@ export function attachComposerRegion(): void {
                   ...uiContext.state.me,
                   displayName: slash.name,
                 };
-              setTransientStatus(t("chat.ui.nickChanged", { name: slash.name }));
+              announceAction(t("chat.ui.nickChanged", { name: slash.name }));
             } catch (err) {
               uiContext.state.status = describeError(err);
             }

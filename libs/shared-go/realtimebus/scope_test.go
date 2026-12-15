@@ -10,6 +10,8 @@ func TestChannelScope(t *testing.T) {
 		name, event, channel, payload, want string
 		invalid                             bool
 	}{
+		{"audio update", "voice.audio_updated", "room", `{}`, "room", false},
+		{"unscoped audio update", "voice.audio_updated", "", `{"channelId":"room"}`, "", true},
 		{"explicit", "notification.created", "new", `{"payload":{"channelId":"old"}}`, "new", false},
 		{"legacy", "notification.created", "", `{"payload":{"channelId":"old"}}`, "old", false},
 		{"unscoped call", "notification.created", "", `{"payload":{"callId":"call"}}`, "", false},

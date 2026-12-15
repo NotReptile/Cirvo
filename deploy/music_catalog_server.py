@@ -24,6 +24,7 @@ import music_artwork
 from dataclasses import replace
 import music_video
 from music_library_cache import DEFAULT_BYTES, LibraryCache
+from music_control import DownloadState, library_control
 from music_live import LiveOpus
 
 
@@ -53,6 +54,7 @@ class Catalog:
     def __init__(self, directory, library=None, video_sources=()):
         self.directory = directory
         self.library = library
+        self.downloads = DownloadState()
         self.video_sources = video_sources
         self.find_slots = threading.BoundedSemaphore(4)
         self.render_slots = threading.BoundedSemaphore(2)
@@ -113,7 +115,7 @@ class Catalog:
                             self.previews.move_to_end(ref)
                             if len(self.previews) > 256:
                                 self.previews.popitem(last=False)
-                items.append({"title": title, "path": f"{provider}/{track.id}.opus",
+                items.append({"title": title, "artist": track.artist, "path": f"{provider}/{track.id}.opus",
                               "sourcePage": track.page, "license": track.license,
                               "artwork": track.thumbnail, "durationMs": track.duration_ms})
         videos_failed = bool(videos) and all(recordings is None for _, recordings in videos)
@@ -157,7 +159,7 @@ class Catalog:
         finally:
             self.preview_slots.release()
 
-    def get_audio(self, provider, track_id):
+    def get_audio(self, provider, track_id, *, save=True, contributor=None):
         cache_key = f"{provider}-{track_id.replace('/', '-')}"
         if provider in VIDEO_TRACKS and provider not in self.video_sources:
             raise FileNotFoundError("video provider is disabled")
@@ -166,22 +168,53 @@ class Catalog:
                 cached = self.library.lookup(cache_key)
                 if cached is not None:
                     return cached.open("rb"), cached.stat().st_size
-            cached = self.open_cached(cache_key)
-            if cached:
-                return cached
+            persist = save and self.library is not None
+            if not persist:
+                cached = self.open_cached(cache_key)
+                if cached:
+                    return cached
             rendering = self.live.get(cache_key)
             if rendering is not None:
                 return rendering.open(), None
             if not self.render_slots.acquire(blocking=False):
                 raise Busy
+            download = self.downloads.begin(provider, track_id) if persist else None
             if provider in VIDEO_TRACKS:
-                return self.start_video(provider, track_id, cache_key)
+                try:
+                    return self.start_video(provider, track_id, cache_key, download, contributor)
+                except Exception:
+                    self.downloads.finish(download, False)
+                    raise
+            success = False
             try:
-                return self.prepare_audio(provider, track_id, cache_key)
+                result = self.prepare_audio(provider, track_id, cache_key, persist, contributor)
+                success = True
+                return result
             finally:
+                self.downloads.finish(download, success)
                 self.render_slots.release()
 
-    def start_video(self, provider, track_id, cache_key):
+    def remove(self, cache_key, path_hash):
+        lock = self.track_locks[hash(cache_key) % len(self.track_locks)]
+        if not lock.acquire(blocking=False):
+            raise BlockingIOError
+        try:
+            if cache_key in self.live:
+                raise BlockingIOError
+            if not self.cache_lock.acquire(timeout=.1):
+                raise BlockingIOError
+            try:
+                self.library.remove(cache_key, path_hash)
+                self.downloads.invalidate()
+                old = self.audio.pop(cache_key, None)
+                if old:
+                    old[0].unlink(missing_ok=True)
+            finally:
+                self.cache_lock.release()
+        finally:
+            lock.release()
+
+    def start_video(self, provider, track_id, cache_key, download, contributor):
         try:
             spool = LiveOpus(self.directory)
             reader = spool.open()
@@ -189,7 +222,8 @@ class Catalog:
             self.render_slots.release()
             raise
         self.live[cache_key] = spool
-        thread = threading.Thread(target=self.render_video, args=(provider, track_id, cache_key, spool), daemon=True)
+        thread = threading.Thread(target=self.render_video,
+                                  args=(provider, track_id, cache_key, spool, download, contributor), daemon=True)
         try:
             thread.start()
         except RuntimeError as err:
@@ -200,7 +234,7 @@ class Catalog:
             raise
         return reader, None
 
-    def render_video(self, provider, track_id, cache_key, spool):
+    def render_video(self, provider, track_id, cache_key, spool, download, contributor):
         failure = None
         try:
             track, stream = VIDEO_RESOLVE[provider](track_id)
@@ -212,12 +246,12 @@ class Catalog:
                 raise ValueError("provider audio did not finish")
             art = None
             shared = False
-            if self.library is not None:
+            if download is not None:
                 track, art, shared = music_artwork.prepare(self.library, replace(track, duration_ms=round(float(duration)*1000)))
             with self.cache_lock:
                 size = spool.path.stat().st_size
-                if self.library is not None:
-                    self.library.put(cache_key, spool.path, size, provider, track, display_title(track), art, shared)
+                if download is not None:
+                    self.library.put(cache_key, spool.path, size, provider, track, display_title(track), art, shared, contributor)
                 else:
                     dest = self.directory / f"{cache_key}.opus"
                     os.link(spool.path, dest)
@@ -229,6 +263,7 @@ class Catalog:
         finally:
             with self.track_locks[hash(cache_key) % len(self.track_locks)]:
                 del self.live[cache_key]
+                self.downloads.finish(download, failure is None)
             self.render_slots.release()
             spool.finish(failure)
 
@@ -241,7 +276,7 @@ class Catalog:
                 return cached[0].open("rb"), cached[1]
         return None
 
-    def prepare_audio(self, provider, track_id, cache_key):
+    def prepare_audio(self, provider, track_id, cache_key, persist, contributor):
         if provider == "commons":
             tracks = music_providers.tracks("commons", track_id=track_id)
             hosts = ("upload.wikimedia.org",)
@@ -262,10 +297,10 @@ class Catalog:
             credit = " · ".join(field for field in (track.credit, track.page, track.license, "Encoded to Ogg Opus") if field)
             convert("ffmpeg", source, output, {"title": track.title, "artist": track.artist, "comment": credit}, timeout=180)
             size = output.stat().st_size
-            if self.library is not None:
+            if persist:
                 track, art, shared = music_artwork.prepare(self.library, replace(track, duration_ms=round(float(duration)*1000)))
                 with self.cache_lock:
-                    saved = self.library.put(cache_key, output, size, provider, track, display_title(track), art, shared)
+                    saved = self.library.put(cache_key, output, size, provider, track, display_title(track), art, shared, contributor)
                 return saved.open("rb"), size
             dest = self.directory / f"{cache_key}.opus"
             with self.cache_lock:
@@ -323,10 +358,17 @@ class Handler(BaseHTTPRequestHandler):
                     match = pattern.fullmatch(target.path)
                     if match is not None:
                         break
-            if match is None or target.query:
+            if match is None or target.query not in ("", "temporary=1"):
                 self.send_error(404)
                 return
-            file, size = self.server.catalog.get_audio(provider, match[1])
+            # A pre-upgrade SFU can still play audio. It cannot opt in to
+            # persistent writes without the explicit policy header.
+            save = not target.query and self.headers.get("X-Cirvo-Cache") == "save"
+            contributor = self.headers.get("X-Cirvo-Contributor") if save else None
+            if contributor and not re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", contributor):
+                self.send_error(400)
+                return
+            file, size = self.server.catalog.get_audio(provider, match[1], save=save, contributor=contributor)
             with file:
                 # The SFU reads at listening speed. Bound a stalled write without
                 # interpreting the slow, active consumer as a dead connection.
@@ -395,4 +437,5 @@ if __name__ == "__main__":
     with temporary_workspace() as directory:
         with ThreadingHTTPServer(("0.0.0.0", 8123), Handler) as server:
             server.catalog = Catalog(directory, library, video_sources)
-            server.serve_forever()
+            with library_control(server.catalog, os.getenv("CIRVO_MUSIC_CONTROL_SOCKET", "")):
+                server.serve_forever()

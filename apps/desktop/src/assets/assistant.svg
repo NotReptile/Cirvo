@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="sky" x2=".8" y2="1">
+      <stop stop-color="#113758"/>
+      <stop offset=".58" stop-color="#146175"/>
+      <stop offset="1" stop-color="#81d5be"/>
+    </linearGradient>
+    <linearGradient id="shell" x1=".2" y1=".1" x2=".6" y2="1">
+      <stop stop-color="#fff8d8"/>
+      <stop offset=".45" stop-color="#fffdf3"/>
+      <stop offset="1" stop-color="#abdadc"/>
+    </linearGradient>
+    <linearGradient id="visor" x2="0" y2="1">
+      <stop stop-color="#154260"/>
+      <stop offset="1" stop-color="#071831"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h128v128H0z"/>
+  <path fill="none" stroke="#92ffdf" stroke-width="3" d="M20 92C-2 92 8 68 42 46s77-23 74-8"/>
+  <g transform="rotate(-11 64 66)">
+    <path fill="#092334" opacity=".34" d="M20 72C20 51 39 34 64 34s44 17 44 38S90 108 64 108 20 93 20 72Z"/>
+    <path fill="url(#shell)" d="M21 66C21 44 40 29 64 29s43 15 43 37-19 35-43 35S21 88 21 66Z"/>
+    <path fill="url(#visor)" d="M32 68c0-15 12-18 33-18s33 3 33 18c0 12-13 21-33 21S32 80 32 68Z"/>
+    <path stroke="#a1ffe5" stroke-linecap="round" stroke-width="9" d="M51 64v8m28-8v8"/>
+  </g>
+  <path fill="none" stroke="#c1ffea" stroke-width="3" stroke-linecap="round" d="M116 38C125 54 63 94 27 96c-7 0-13-1-15-5"/>
+  <path fill="#ffbf70" d="M95 11C99 24 99 24 111 28 99 31 98 32 95 44 91 32 90 31 78 28 90 25 91 24 95 11Z"/>
+  <circle cx="27" cy="96" r="6" fill="#ffbd72"/>
+</svg>

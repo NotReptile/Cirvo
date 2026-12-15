@@ -4,6 +4,7 @@ const fixtures = vi.hoisted(() => ({
   enumerate: vi.fn(),
   gum: vi.fn(),
   render: vi.fn(),
+  isolation: vi.fn(),
   deviceChange: null as null | (() => void),
   permissionChanges: [] as (() => void)[],
   context: {
@@ -14,9 +15,6 @@ const fixtures = vi.hoisted(() => ({
     _settingsVoiceSubscribed: false,
     _micTestStream: null as any,
     _camTestStream: null as any,
-    _micTestAudioCtx: null as any,
-    _micTestAnalyser: null as any,
-    _micTestRaf: null as any,
   },
 }));
 vi.mock("../../call/voiceSettings", () => ({
@@ -31,7 +29,7 @@ vi.mock("../state", () => ({ uiContext: fixtures.context }));
 vi.mock("../runtime", () => ({ requestRender: fixtures.render }));
 vi.mock("../errors", () => ({ describeError: (err: Error) => err.message }));
 vi.mock("../i18n", () => ({ t: (key: string) => key }));
-vi.mock("./loaders", () => ({ applyPttModeToActiveSessions: vi.fn(), updatePttIndicator: vi.fn() }));
+vi.mock("./loaders", () => ({ setMicTestIsolation: fixtures.isolation, applyPttModeToActiveSessions: vi.fn(), updatePttIndicator: vi.fn() }));
 vi.mock("./voiceView", () => ({ attachVoiceVideoStreams: vi.fn() }));
 
 import {
@@ -41,6 +39,7 @@ import {
   revealVoiceDeviceNames,
   startCamTest,
   startMicTest,
+  stopMicTest,
   stopVoiceTestsIfNotActive,
 } from "./voiceSettings";
 
@@ -67,6 +66,7 @@ describe("voice settings device lifecycle", () => {
     fixtures.context._settingsDevicesLoading = false;
     fixtures.enumerate.mockReset().mockResolvedValue(emptyDevices);
     fixtures.gum.mockReset();
+    fixtures.isolation.mockClear();
     vi.stubGlobal("navigator", {
       mediaDevices: { getUserMedia: fixtures.gum, addEventListener: (_: string, callback: () => void) => { fixtures.deviceChange = callback; } },
       permissions: { query: async () => ({ addEventListener: (_: string, callback: () => void) => { fixtures.permissionChanges.push(callback); } }) },
@@ -117,11 +117,31 @@ describe("voice settings device lifecycle", () => {
     expect(fixtures.context._micTestStream).toBeNull();
   });
 
+  it("isolates before permission and a late permission result cannot unlock a later test", async () => {
+    const first = deferred<MediaStream>();
+    const second = deferred<MediaStream>();
+    const media = stream();
+    fixtures.gum.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const pending = startMicTest();
+    expect(fixtures.isolation.mock.invocationCallOrder[0]).toBeLessThan(fixtures.gum.mock.invocationCallOrder[0]);
+    stopMicTest();
+    const next = startMicTest();
+    first.resolve(media.value);
+    await pending;
+    expect(media.stop).toHaveBeenCalledOnce();
+    expect(fixtures.isolation.mock.calls).toEqual([[true], [false], [true]]);
+    stopMicTest();
+    second.resolve(stream().value);
+    await next;
+    expect(fixtures.isolation.mock.calls).toEqual([[true], [false], [true], [false]]);
+  });
+
   it("can retry a denied microphone test using the exact selected device", async () => {
     const request = deferred<MediaStream>();
     const media = stream();
     fixtures.gum.mockRejectedValueOnce(new Error("Permission denied")).mockReturnValueOnce(request.promise);
     await startMicTest();
+    expect(fixtures.isolation.mock.calls).toEqual([[true], [false]]);
     const pending = startMicTest();
     expect(fixtures.gum).toHaveBeenCalledTimes(2);
     expect(fixtures.gum.mock.calls[1]).toEqual([{ audio: { deviceId: { exact: "chosen-mic" } } }]);
@@ -167,6 +187,7 @@ describe("voice settings device lifecycle", () => {
     expect(media.stop).toHaveBeenCalledOnce();
     expect(fixtures.context._micTestStream).toBeNull();
     expect(fixtures.context.state.status).toBe("audio unavailable");
+    expect(fixtures.isolation.mock.calls).toEqual([[true], [false]]);
   });
 
   it("preserves an unavailable selection and escapes visible real device names", () => {

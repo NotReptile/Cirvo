@@ -3,7 +3,7 @@
   flex: 1;
   min-width: 0;
   align-items: center;
-  gap: 8px;
+  gap: 0;
   padding: 0;
   border: 0;
   border-radius: 4px;
@@ -15,6 +15,7 @@
 }
 
 .voice-inline-profile:hover { background: transparent; }
+.voice-inline-profile .avatar-pic { margin-inline-end: 6px; }
 
 .voice-inline-profile .voice-inline-name {
   flex: 0 1 auto;
@@ -25,3 +26,4 @@
   flex: 0 0 auto;
   margin-left: 0;
 }
+.voice-inline-profile .profile-badge { margin-inline-start: 3px; }

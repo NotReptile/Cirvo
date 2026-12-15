@@ -2,10 +2,10 @@ let returnFocus: HTMLElement | null = null;
 let modalWasOpen = false;
 
 function currentDialog(): HTMLElement | null {
+  const changes = document.querySelector<HTMLElement>("dialog.settings-exit-dialog[open]");
+  if (changes) return changes;
   const preview = document.querySelector<HTMLElement>("#cirvo-emoji-picker dialog.ep-preview[open]");
   if (preview) return preview;
-  const status = document.querySelector<HTMLElement>(".status-menu");
-  if (status) return status;
   const picker = document.querySelector<HTMLElement>(".cirvo-input-picker:popover-open");
   if (picker) return picker;
   const emoji = document.querySelector<HTMLElement>("#cirvo-emoji-picker .ep-card");
@@ -20,10 +20,8 @@ function currentDialog(): HTMLElement | null {
 export function polishModalFocus(): void {
   const dialog = currentDialog();
   if (dialog) {
-    if (!dialog.classList.contains("status-menu")) {
-      dialog.setAttribute("role", "dialog");
-      dialog.setAttribute("aria-modal", "true");
-    }
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "true");
     if (!modalWasOpen) returnFocus = document.activeElement as HTMLElement | null;
     modalWasOpen = true;
   } else if (modalWasOpen) {

@@ -1,8 +1,20 @@
 # Optional persistent cache. The operator creates a dedicated library subdirectory.
 services:
+  # Core API can use the private control socket without write access to audio.
+  core-api:
+    environment:
+      CIRVO_MUSIC_CONTROL_SOCKET: /music-cache/.cirvo-online-cache/control.sock
+    volumes:
+      - type: bind
+        source: ${CIRVO_MUSIC_CACHE_HOST:?Set CIRVO_MUSIC_CACHE_HOST to a dedicated child of the configured music library}
+        target: /music-cache
+        read_only: true
+        bind:
+          create_host_path: false
   music-search:
     environment:
       CIRVO_MUSIC_CACHE_DIR: /music-cache
+      CIRVO_MUSIC_CONTROL_SOCKET: /music-cache/.cirvo-online-cache/control.sock
       CIRVO_MUSIC_CACHE_MAX_BYTES: ${CIRVO_MUSIC_CACHE_MAX_BYTES:-1073741824}
     volumes:
       - type: bind

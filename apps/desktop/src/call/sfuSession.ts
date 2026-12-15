@@ -15,6 +15,7 @@ import { t } from "../app/i18n";
 // клиент, на sub-PC — только сервер. Perfect-negotiation не нужен.
 
 import type { ScreenShareQuality } from "./voiceChannelManager";
+import type { ScreenSelection } from "./screenSubscriptions";
 import {
   applySenderTuning,
   type ResolvedScreenShareMode,
@@ -36,6 +37,7 @@ interface SfuSessionOptions {
   iceServers: RTCIceServer[];
   refreshIceServers?: () => Promise<RTCIceServer[]>;
   getPublishedSlots?: () => VoiceTrackSlots;
+  getScreenSelection?: () => ScreenSelection;
   getScreenEncoding?: (track: MediaStreamTrack) => ScreenEncoding | undefined;
   // Дёргается при любом изменении набора remote-треков — менеджер
   // транслирует это в emit() для UI-ререндера.
@@ -88,6 +90,8 @@ export class SfuSession {
   // remoteAudioRouter (отдельно голос и звук демонстрации), не здесь.
   private remotes = new Map<string, MediaStream>();
   private remoteSlots = new Map<string, RemoteSlots>();
+  private lastScreenSelection = "";
+  private appliedScreenSelection = "";
 
   constructor(private readonly opts: SfuSessionOptions) {
     this.iceServers = opts.iceServers;
@@ -103,6 +107,7 @@ export class SfuSession {
   }
 
   private async connectTransport(localStream: MediaStream): Promise<void> {
+    if (this.closed) return;
     await this.openSocket();
     if (this.closed) return;
 
@@ -113,20 +118,21 @@ export class SfuSession {
     this.sub = sub;
 
     pub.onicecandidate = (evt) => {
-      if (evt.candidate) this.send("pub.ice", { candidate: evt.candidate.toJSON() });
+      if (pub === this.pub && evt.candidate) this.send("pub.ice", { candidate: evt.candidate.toJSON() });
     };
     sub.onicecandidate = (evt) => {
-      if (evt.candidate) this.send("sub.ice", { candidate: evt.candidate.toJSON() });
+      if (sub === this.sub && evt.candidate) this.send("sub.ice", { candidate: evt.candidate.toJSON() });
     };
 
     // Клиент — единственный offerer на pub-PC. addTrack/removeTrack
     // (камера/экран) триггерят negotiationneeded → новый offer.
     pub.onnegotiationneeded = () => {
+      if (pub !== this.pub) return;
       this.pubOfferPending = true;
       void this.renegotiatePub();
     };
 
-    sub.ontrack = (evt) => this.handleRemoteTrack(evt);
+    sub.ontrack = (evt) => { if (sub === this.sub) this.handleRemoteTrack(evt); };
 
     // Серверный datachannel (sub-PC) — нам не нужен, но без обработчика
     // браузер всё равно его примет; событие игнорируем.
@@ -172,6 +178,11 @@ export class SfuSession {
           reject(new DOMException(t("voice.cancelled"), "AbortError"));
           return;
         }
+        if (this.ws?.readyState !== WebSocket.OPEN || pub !== this.pub || sub !== this.sub) {
+          clearInterval(timer);
+          reject(new Error(t(VOICE_CONNECTION_FAILED)));
+          return;
+        }
         if (pub.connectionState === "connected" && sub.connectionState === "connected") {
           clearInterval(timer);
           resolve();
@@ -191,6 +202,21 @@ export class SfuSession {
 
   getRemoteSlots(sessionId: string): RemoteSlots | undefined {
     return this.remoteSlots.get(sessionId);
+  }
+
+  // The URL contains no participant ids. An older SFU ignores the optional
+  // preference and the client still detaches audio and video locally.
+  syncScreenSelection(): void {
+    if (!this.opts.getScreenSelection || this.ws?.readyState !== WebSocket.OPEN) return;
+    const selection = this.opts.getScreenSelection();
+    const key = JSON.stringify(selection);
+    if (key === this.lastScreenSelection) return;
+    this.send("sub.screens", selection);
+    this.lastScreenSelection = key;
+  }
+
+  get screenSelectionApplied(): boolean {
+    return !!this.lastScreenSelection && this.appliedScreenSelection === this.lastScreenSelection;
   }
 
   // dropRemote вызывается менеджером по realtime-событию voice.left —
@@ -240,6 +266,8 @@ export class SfuSession {
     this.resetting = true;
     this.remotes.clear();
     this.remoteSlots.clear();
+    this.lastScreenSelection = "";
+    this.appliedScreenSelection = "";
     if (this.pub) {
       try {
         this.pub.close();
@@ -282,6 +310,7 @@ export class SfuSession {
       url.searchParams.delete("access_token");
       url.searchParams.set("ticket", ticket);
       url.searchParams.set("channel_id", this.opts.channelId);
+      if (this.opts.getScreenSelection) url.searchParams.set("screens", "manual");
       const ws = new WebSocket(url.toString());
       this.ws = ws;
       let settled = false;
@@ -293,8 +322,15 @@ export class SfuSession {
       }, 10_000);
       ws.onopen = () => {
         if (settled) return;
+        if (this.closed || ws !== this.ws) {
+          settled = true;
+          clearTimeout(timeout);
+          reject(new DOMException(t("voice.cancelled"), "AbortError"));
+          return;
+        }
         settled = true;
         clearTimeout(timeout);
+        this.syncScreenSelection();
         resolve();
       };
       ws.onerror = () => {
@@ -362,6 +398,14 @@ export class SfuSession {
       return;
     }
     switch (env.event) {
+      case "sub.screens.applied": {
+        const ack = env.payload as ScreenSelection | undefined;
+        if (typeof ack?.all === "boolean" && Array.isArray(ack.sessionIds) &&
+            ack.sessionIds.every(id => typeof id === "string")) {
+          this.appliedScreenSelection = JSON.stringify({ all: ack.all, sessionIds: ack.sessionIds.sort() });
+        }
+        break;
+      }
       case "pub.answer":
         await this.onPubAnswer(env.payload as SDPPayload);
         break;
@@ -422,14 +466,16 @@ export class SfuSession {
   }
 
   private async onSubOffer(payload: SDPPayload): Promise<void> {
-    if (!this.sub || !payload?.sdp) return;
+    const sub = this.sub;
+    if (!sub || !payload?.sdp) return;
     try {
-      await this.sub.setRemoteDescription({ type: "offer", sdp: payload.sdp });
-      await this.drain(this.sub, this.subPendingIce);
-      const answer = await this.sub.createAnswer();
-      await this.sub.setLocalDescription(answer);
-      if (this.sub.localDescription) {
-        this.send("sub.answer", { type: "answer", sdp: this.sub.localDescription.sdp });
+      await sub.setRemoteDescription({ type: "offer", sdp: payload.sdp });
+      if (this.sub !== sub) return;
+      await this.drain(sub, this.subPendingIce);
+      const answer = await sub.createAnswer();
+      await sub.setLocalDescription(answer);
+      if (this.sub === sub && sub.localDescription) {
+        this.send("sub.answer", { type: "answer", sdp: sub.localDescription.sdp });
       }
     } catch {
       /* ignore */

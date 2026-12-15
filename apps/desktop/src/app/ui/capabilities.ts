@@ -5,7 +5,9 @@ import { describeError } from "../errors";
 import { queueRender } from "../runtime";
 import type { Channel, ChannelCategory, Workspace } from "../types";
 import { loadMembers } from "./loaders";
+import { wasThreadDeleted } from "./threadState";
 import { loadWsRoles } from "./shell";
+import { refreshVoicePeeks } from "./voicePeeks";
 
 type Capabilities = { mode: "known" | "legacy" | "pending" | "error"; actions: string[]; inaccessible?: boolean };
 export const workspaceCapabilities = new Map<string, Capabilities>();
@@ -131,7 +133,7 @@ async function refreshInvalidatedPermissions(): Promise<void> {
         if (!current() || queuedWorkspace === id) continue;
         workspaceCapabilities.set(id, caps);
         uiContext.state.workspaces = uiContext.state.workspaces.map((w) => w.id === id ? ws : w);
-        uiContext.state.channels = channels.items ?? [];
+        uiContext.state.channels = (channels.items ?? []).filter(c => !wasThreadDeleted(c.id));
         uiContext.state.categories = categories.items ?? [];
         for (const ch of uiContext.state.channels) {
           channelCapabilities.delete(ch.id);
@@ -139,6 +141,7 @@ async function refreshInvalidatedPermissions(): Promise<void> {
           else if (caps.mode === "legacy") channelCapabilities.set(ch.id, { mode: "legacy", actions: [] });
         }
         const visible = new Set(uiContext.state.channels.map((c) => c.id));
+        void refreshVoicePeeks(id, generation);
         if (uiContext.state.selectedChannelId && oldChannels.includes(uiContext.state.selectedChannelId) && !visible.has(uiContext.state.selectedChannelId)) clearSelectedChannel();
         const voiceId = uiContext.voiceMgr.getSnapshot().channelId;
         if (voiceId && oldChannels.includes(voiceId) && !visible.has(voiceId)) await uiContext.voiceMgr.leave();
@@ -151,6 +154,7 @@ async function refreshInvalidatedPermissions(): Promise<void> {
           uiContext.state.workspaces = uiContext.state.workspaces.filter((w) => w.id !== id);
           uiContext.state.selectedWorkspaceId = null;
           uiContext.state.channels = []; uiContext.state.categories = []; uiContext.state.members = []; uiContext.state.wsRoles = [];
+          uiContext.state.voicePeekAll = {};
           clearSelectedChannel();
           const voiceId = uiContext.voiceMgr.getSnapshot().channelId;
           if (voiceId && oldChannels.includes(voiceId)) await uiContext.voiceMgr.leave();

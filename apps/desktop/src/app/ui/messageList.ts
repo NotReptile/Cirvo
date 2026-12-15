@@ -4,35 +4,19 @@ import { describeError } from "../errors";
 import { getLocale, getTimeFormat, t } from "../i18n";
 import type { ApiError } from "../../network/httpClient";
 import { layoutMessages } from "../layoutMessages";
+import { syntaxReady } from "../messageBody";
 import { uiContext } from "../state";
 import type { Message } from "../types";
 import { dayLabel } from "../util/dates";
 import { escapeHtml } from "../util/html";
 import { setTransientStatus } from "./helpers";
-import { focusHistory, markMissingOriginal, mergeHistory, visibleRange } from "./history";
+import { focusHistory, loadingHistory, markMissingOriginal, mergeHistory, visibleRange } from "./history";
+import { loadingRows } from "./workspaceNavigation";
 import { updateTypingLine } from "./loaders";
 import { hydrateMedia } from "./media";
 import { messageListState } from "./messageListState";
 import { renderMessage } from "./messageView";
 import { workspaceCapabilities, channelCapabilities } from "./capabilities";
-
-// C.5: рендер с разделителем «Новые сообщения» перед первым
-// сообщением, чей createdAt позже зафиксированного lastReadAt.
-// lastReadAt фризим в selectChannel, чтобы divider не «уплыл» когда
-// мы автомаркаем канал прочитанным после загрузки.
-export function renderMessagesWithDivider(): string {
-  const range = visibleRange();
-  const layout = layoutMessages(uiContext.state.messages, {
-    ...range,
-    meId: uiContext.state.me?.id,
-    lastReadAt: uiContext.state.selectedChannelLastReadAt,
-    editingId: uiContext.state.editingMessageId,
-    groupMessages: getAppearance().groupMessages,
-  });
-  return layout
-    .map((row) => messageRowHtml(uiContext.state.messages[row.index], row))
-    .join("");
-}
 
 export function messageRowHtml(
   message: Message,
@@ -50,6 +34,7 @@ export function messageRowHtml(
     getAppearance(),
     getLocale(),
     getTimeFormat(),
+    syntaxReady(),
   ];
   if (
     current.some((value, i) => value !== messageListState.lastMessageContext[i])
@@ -90,19 +75,57 @@ export function messageRowHtml(
 export function updateMessageList(): void {
   const list = uiContext.rootEl.querySelector<HTMLDivElement>("#message-list");
   if (!list) return;
-  const anchor = [...list.querySelectorAll<HTMLElement>(".message-row")].find(
+  const anchor = uiContext.state.stickToBottom ? undefined : [...list.querySelectorAll<HTMLElement>(".message-row")].find(
     (row) => row.offsetTop >= list.scrollTop,
   );
   const anchorId = anchor?.dataset.rowId,
     offset = anchor ? anchor.offsetTop - list.scrollTop : 0;
+  syncMessageRows(list, true);
+  if (uiContext.state.stickToBottom) list.scrollTop = list.scrollHeight;
+  else if (anchorId) {
+    const kept = list.querySelector<HTMLElement>(
+      '[data-row-id="' + CSS.escape(anchorId) + '"]',
+    );
+    if (kept) list.scrollTop = kept.offsetTop - offset;
+  }
+  updateTypingLine();
+}
+
+// A full render hydrates the whole shell once and restores scroll separately.
+// Incremental updates only hydrate changed rows and keep the current anchor.
+export function syncMessageRows(
+  list = uiContext.rootEl.querySelector<HTMLElement>("#message-list"),
+  hydrate = false,
+): void {
+  if (!list) return;
+  if (!uiContext.state.messages.length && loadingHistory()) {
+    if (!list.hasAttribute("aria-busy")) {
+      list.setAttribute("aria-busy","true");
+      list.innerHTML = loadingRows();
+    }
+    return;
+  }
+  if (list.hasAttribute("aria-busy")) {
+    list.removeAttribute("aria-busy");
+    list.replaceChildren();
+  }
   const range = visibleRange();
   const rows = layoutMessages(uiContext.state.messages, {
     ...range,
-    meId: uiContext.state.me?.id,
-    lastReadAt: uiContext.state.selectedChannelLastReadAt,
+    firstUnreadId: uiContext.state.firstUnreadId,
     editingId: uiContext.state.editingMessageId,
     groupMessages: getAppearance().groupMessages,
   });
+  // Don't rebuild markup or touch media for unchanged rows. This also keeps
+  // collapsed code, open spoilers and text selection intact when a menu opens.
+  if (!list.childElementCount) {
+    if (!rows.length) return;
+    const markup = rows.map(row => messageRowHtml(uiContext.state.messages[row.index], row));
+    list.innerHTML = markup.join("");
+    Array.from(list.children).forEach((el, i) => messageListState.renderedRows.set(el as HTMLElement, markup[i]));
+    if (hydrate) hydrateMedia(list);
+    return;
+  }
   const existing = new Map(
     [...list.children].map((el) => [
       (el as HTMLElement).dataset.rowId,
@@ -124,12 +147,12 @@ export function updateMessageList(): void {
         previous ? previous.nextSibling : list.firstChild,
       );
       messageListState.renderedRows.set(element, html);
-      hydrateMedia(element);
+      if (hydrate) hydrateMedia(element);
     } else {
       if (messageListState.renderedRows.get(element) !== html) {
         patchElement(element, html);
         messageListState.renderedRows.set(element, html);
-        hydrateMedia(element);
+        if (hydrate) hydrateMedia(element);
       }
       const expected: ChildNode | null = previous
         ? previous.nextSibling
@@ -137,37 +160,6 @@ export function updateMessageList(): void {
       if (expected !== element) list.insertBefore(element, expected);
     }
     previous = element;
-  }
-  if (uiContext.state.stickToBottom) list.scrollTop = list.scrollHeight;
-  else if (anchorId) {
-    const kept = list.querySelector<HTMLElement>(
-      '[data-row-id="' + CSS.escape(anchorId) + '"]',
-    );
-    if (kept) list.scrollTop = kept.offsetTop - offset;
-  }
-  updateTypingLine();
-}
-
-export function rememberRenderedRows(): void {
-  const elements = new Map(
-    [...uiContext.rootEl.querySelectorAll<HTMLElement>("[data-row-id]")].map(
-      (element) => [element.dataset.rowId, element],
-    ),
-  );
-  const range = visibleRange();
-  for (const row of layoutMessages(uiContext.state.messages, {
-    ...range,
-    meId: uiContext.state.me?.id,
-    lastReadAt: uiContext.state.selectedChannelLastReadAt,
-    editingId: uiContext.state.editingMessageId,
-    groupMessages: getAppearance().groupMessages,
-  })) {
-    const el = elements.get(row.id);
-    if (el)
-      messageListState.renderedRows.set(
-        el,
-        messageRowHtml(uiContext.state.messages[row.index], row),
-      );
   }
 }
 

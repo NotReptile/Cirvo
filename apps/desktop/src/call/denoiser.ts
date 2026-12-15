@@ -64,13 +64,17 @@ export async function wrapMicStream(raw: MediaStream, notify?: (message: string)
     const dest = ctx.createMediaStreamDestination();
     dest.channelCount = 1;
     const output = dest.stream.getAudioTracks()[0];
-    source.connect(dry).connect(dest);
-    wet.connect(dest);
+    const level = ctx.createGain();
+    source.connect(dry).connect(level);
+    wet.connect(level);
+    level.connect(dest);
     let node: (AudioWorkletNode & { destroy(): void }) | undefined;
     let activeFilter: Filter | null = null;
     let disposed = false;
     const loaded = new Set<Filter>();
     let last = getVoiceSettings();
+    const micGain = () => Math.min(2, Math.max(0, last.micGain ?? 1));
+    level.gain.value = micGain();
     let revision = 0;
     const mix = () => {
       const amount = !node ? 0 : last.denoiserMode === "cirvo"
@@ -172,6 +176,7 @@ export async function wrapMicStream(raw: MediaStream, notify?: (message: string)
     const unsubscribe = subscribeVoiceSettings((s: VoiceSettings) => {
       const previous = last;
       last = s;
+      if (s.micGain !== previous.micGain) level.gain.setTargetAtTime(micGain(), ctx.currentTime, 0.01);
       if (s.denoiserMode !== previous.denoiserMode || s.echoCancellation !== previous.echoCancellation ||
           s.autoGainControl !== previous.autoGainControl) {
         const version = ++revision;

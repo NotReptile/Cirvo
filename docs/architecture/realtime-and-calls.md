@@ -1,119 +1,257 @@
-# Realtime And Calls
+# События в реальном времени и звонки
 
-## Realtime Scope
+[English](realtime-and-calls.en.md) · Русский · [Оглавление](../README.md)
 
-The realtime node (`services/realtime`) is limited to:
+За звонок отвечают три части системы.
 
-- transport connection lifecycle (`/ws` WebSocket upgrade requires a 30-second one-time ticket; credentials in URL are rejected);
-- durable `RealtimeEnvelopeV2` journal with a seven-day replay window;
-- presence events;
-- typing events (`typing.start`, transient);
-- signaling message transport (events `call.invite|offer|answer|ice|hangup` and `voice.offer|answer|ice|hangup|state`);
-- broadcast fan-out by workspace, by user and by session (`hub.BroadcastWorkspace`, `hub.BroadcastUser`, `hub.BroadcastSession`).
+- `core-api` проверяет права, хранит участие в PostgreSQL, выдаёт настройки
+  ICE и одноразовые билеты WebSocket.
+- `realtime` обслуживает `/ws`, доставляет события, присутствие и индикатор
+  набора текста, передаёт сигналы для установления соединения.
+- Звук и видео идут по WebRTC. В личном звонке соединяются два клиента.
+  В голосовом канале используется [SFU](../adr/adr-sfu-media-path.md)
+  или mesh. При необходимости трафик проходит через TURN.
 
-It is not responsible for canonical message persistence, workspace membership or role evaluation. Postgres remains the source of truth; the journal only closes disconnect/reconnect gaps.
+## Подключение и восстановление событий
 
-Реальный медиа-трафик через `realtime` не идёт. Он переносит только SDP/ICE и служебные события. Медиа-плоскость: SFU (`services/sfu`) для voice-каналов, прямое P2P-соединение для 1-к-1 звонков, coturn как TURN-relay. Решение зафиксировано в [ADR: SFU media path](../adr/adr-sfu-media-path.md).
+Клиент запрашивает `POST /api/v1/realtime/ticket` и открывает `/ws` с `ticket`
+и последним подтверждённым `cursor`. Билет действует 30 секунд и используется
+один раз. Сервер проверяет сессию и загружает доступные воркспейсы из БД.
 
-## Resume protocol
+1. Соединение регистрируется с приостановленной доставкой новых событий.
+   Сервер фиксирует верхнюю границу журнала и выбирает пропущенные записи.
+   Каждая запись [RealtimeEnvelopeV2](../../libs/contracts/realtime/events.json)
+   содержит `version`, глобальный `seq`, `eventId` и `occurredAt`.
+2. За последние семь дней можно повторить до 1999 записей за подключение.
+   Порог в 2000 записей проверяется до повторной фильтрации по доступу
+   к каналам. Когда повтор удался, сервер отправляет `sync.ready` с курсором
+   и списком воркспейсов. Затем начинается доставка накопленных событий.
+3. При отсутствии курсора, истечении срока, превышении лимита или ошибке
+   журнала приходит `sync.required`. Клиент заново загружает состояние
+   через HTTP и подтверждает курсор после применения снимка.
+4. После восстановления клиент сверяет собственное участие и списки
+   видимых голосовых каналов. `typing.start` и адресные сигналы WebRTC
+   в журнал не записываются.
 
-- Every durable event has `version`, global `seq`, `eventId` and `occurredAt`.
-- The desktop reconnects with its last acknowledged `cursor`.
-- The connection is registered in paused mode, replay is queued first, and live frames are buffered until `sync.ready`.
-- Missing, expired or oversized replay cursors produce `sync.required`; the desktop runs an authoritative generation-guarded REST snapshot and then acknowledges the supplied cursor.
-- `typing.*` remains transient and is not journaled.
+## Кому доставляются сигналы
 
-## Signaling Module
+`services/realtime/internal/modules/signaling` принимает JSON размером до
+32 КиБ с `call_id` и адресатом `target_user_id` или `target_session_id`.
+Если указаны оба идентификатора, сервер проверяет их соответствие.
+Поля `from_user_id` и `from_session_id` берутся из авторизованного соединения.
 
-`services/realtime/internal/modules/signaling` relays `call.*` and `voice.*` envelopes between connected users. `voice.offer|answer|ice|hangup` нужны только mesh-режиму voice-каналов; `voice.state` (флаги screen/camera) используется и в SFU-режиме.
+- **Личный звонок.** Для `call.invite`, `call.offer`, `call.answer`, `call.ice`
+  и `call.hangup` нужны созданный через API звонок `one_to_one`, его участники,
+  действующие сессии и общий воркспейс. Адресация по пользователю позволяет
+  позвонить на несколько устройств. По идентификатору сессии сигнал получает
+  выбранное устройство. Ещё 30 секунд после завершения допускается `call.hangup`.
+- **Голосовой канал.** При каждом сообщении `voice.*` модуля сигналинга сервер
+  проверяет `channel_id`, видимость канала и действующее участие обеих сессий
+  в этой комнате. `voice.state` и `voice.hangup` доступны в обоих режимах.
+  `voice.offer`, `voice.answer` и `voice.ice` обслуживают mesh. В режиме SFU
+  согласование медиапотоков проходит через отдельный WebSocket.
 
-- Validation: payload ≤ 32 KiB, valid JSON, non-empty `call_id`, at least one of `target_user_id` / `target_session_id`.
-- ACL: source and target must share at least one workspace; resolved via `workspace_members` with a 30 s in-memory cache (`membershipCache`).
-- Authority injection: server overwrites `from_user_id` and `from_session_id` from the authenticated WS connection. Clients cannot spoof.
-- Targeting: if `target_session_id` is set the envelope is delivered to that single connection; otherwise broadcast to all sessions of `target_user_id`. This lets callers reach any device of a user, and follow-up frames pin the conversation to the device that answered.
+Показ переключателей звука в боковом списке использует отдельное событие.
+Его получатели описаны в [правилах доступа](../api/permissions.md).
 
-## Media Config (ICE)
+## Конфигурация ICE и TURN
 
-`core-api` exposes `GET /api/v1/media/config` (Protected, модуль `ice`). `/api/v1/ice-servers` is a one-release compatibility alias и отдаёт тот же ответ. Клиент использует `/api/v1/media/config`.
-
-Формат ответа (см. код: `services/core-api/internal/modules/ice/module.go`):
+Защищённый `GET /api/v1/media/config` и совместимый `GET /api/v1/ice-servers`
+возвращают одну конфигурацию. Клиент использует первый путь. В этом примере
+настроены SFU и временные учётные данные TURN.
 
 ```json
 {
   "iceServers": [
-    { "urls": ["stun:..."] },
-    { "urls": ["turn:...?transport=udp"], "username": "...", "credential": "..." }
+    { "urls": ["stun:chat.example.com:3478"] },
+    { "urls": ["turn:chat.example.com:3478?transport=udp"], "username": "<USER>", "credential": "<CREDENTIAL>" }
   ],
   "mode": "sfu",
-  "sfuUrl": "wss://host/sfu/ws",
+  "sfuUrl": "wss://chat.example.com/sfu/ws",
   "turnExpiresAt": "2026-01-01T00:00:00Z"
 }
 ```
 
-- `mode` - `"sfu"`, если задан `CIRVO_SFU_URL`, иначе `"mesh"`.
-- `sfuUrl` - значение `CIRVO_SFU_URL`; поле опускается, если SFU не развёрнут. Клиент выбирает SFU по наличию `sfuUrl`.
-- `turnExpiresAt` - только если выданы временные TURN-credentials.
-- Блок TURN попадает в `iceServers`, когда непуст список TURN URL; блок STUN - когда непуст список STUN.
+- `CIRVO_SFU_URL` задаёт адрес `sfuUrl` и режим `sfu`. Если переменная пуста,
+  сервер возвращает `mode: "mesh"` и опускает `sfuUrl`.
+- `ICE_TURN_URLS` содержит адреса через запятую. Резервный параметр
+  `ICE_TURN_URL` задаёт один адрес. Без адресов блок TURN отсутствует.
+- При пустом `ICE_STUN_URLS` сервер строит адреса STUN из адресов `turn:`.
+  Адреса `turns:` при этом пропускаются. Встроенного списка публичных серверов нет.
+- С `ICE_TURN_SHARED_SECRET` API выдаёт учётные данные на час. Имя имеет формат
+  `<unix expiry>:<userId>`, пароль вычисляется как
+  `base64(HMAC-SHA1(secret, username))`. Только в этом случае ответ содержит
+  `turnExpiresAt`. Без общего секрета используются `ICE_TURN_USERNAME`
+  и `ICE_TURN_CREDENTIAL`.
 
-Переменные `core-api`:
+При ошибке первой загрузки конфигурации клиент показывает ошибку подключения.
+Следующая попытка входа заново запрашивает настройки.
 
-- `ICE_STUN_URLS` - comma-separated. По умолчанию пуст: тогда STUN-адреса строятся из `ICE_TURN_URLS` (`turn:host:3478?...` даёт `stun:host:3478`, coturn отвечает на оба протокола). Публичных STUN-серверов по умолчанию нет.
-- `ICE_TURN_URLS` - comma-separated UDP/TCP/TLS endpoints. Если пусто, берётся одиночный `ICE_TURN_URL`.
-- `ICE_TURN_SHARED_SECRET` - coturn REST secret used to issue per-user one-hour HMAC credentials: `username = "<unix expiry>:<userId>"`, `credential = base64(HMAC-SHA1(secret, username))`.
-- Static `ICE_TURN_USERNAME` / `ICE_TURN_CREDENTIAL` values are legacy fallback only (используются, пока секрет пуст).
-- `CIRVO_SFU_URL` - адрес SFU-сигналинга, например `wss://<domain>/sfu/ws`.
+[Конфигурация single-node](../runbooks/single-node.md) запускает coturn на
+`3478/tcp` и `3478/udp` с диапазоном ретрансляции `49160–49200/udp`.
+Адрес берётся из `CIRVO_DOMAIN` при запуске. TLS и DTLS в этом контейнере
+отключены, поэтому схема `turns:` требует другой конфигурации. При
+[локальной разработке](../runbooks/local-development.md) coturn запускается
+отдельно через профиль `turn` со статическими учётными данными.
 
-Если запрос конфигурации не удался, клиент не подставляет запасные серверы: вход в голосовой канал и звонок завершаются ошибкой «Голос недоступен», а следующая попытка запросит конфигурацию заново (`ensureIceServers` в `voiceChannelManager.ts` и `callManager.ts`). Голос работает только через серверы вашего развёртывания.
+## Голосовые каналы
 
-## TURN
+В `channel_participants` у сессии одно текущее участие. Два устройства
+одного пользователя могут занимать два места. `POST /api/v1/channels/{id}/voice/join`
+проверяет доступ, тип канала и лимит, затем атомарно заменяет участие
+и возвращает `channelId`, `self` и `others`. Ответ для текущей сессии
+также содержит переданный клиентом `leaseOwner`.
 
-- `single-node`: сервис `coturn` в `deploy/single-node/docker-compose.yml`, порты `3478` tcp/udp и relay `49160-49200/udp`. При непустом `ICE_TURN_SHARED_SECRET` coturn стартует с `--use-auth-secret` (временные credentials, их выдаёт `core-api`), иначе со статическими `--lt-cred-mech`. TLS/DTLS выключены (`--no-tls --no-dtls`), то есть `turns:` не поддерживается. `external-ip` резолвится из `CIRVO_DOMAIN` при старте.
-- `local`: `deploy/local/docker-compose.yml` ships a coturn service under the `turn` profile (`docker compose --profile turn up coturn`) со статическими credentials. For local 1-on-1 development host candidates are usually sufficient and the TURN container does not need to run.
+Каждый вход получает новый `membershipId`. Для клиента с `leaseOwner`
+срок участия составляет 90 секунд. Его продлевают сообщения `ping`
+через realtime или активное сигнальное соединение с SFU. После переноса
+`voice.session_changed` побуждает клиент свериться с `GET /api/v1/voice/session`.
+Выход через `DELETE /api/v1/voice/session?membershipId=…` относится только
+к указанному участию. Сохраняется совместимый `POST /api/v1/channels/{id}/voice/leave`.
 
-## Voice Channels
+### Что видно вне комнаты
 
-Участие в voice-канале - это строка в `channel_participants` (ключ `channel_id + session_id`, два устройства одного пользователя занимают два слота). Её пишет `core-api`: `POST /api/v1/channels/{id}/voice/join` отдаёт `{ channelId, self, others }`, `voice/leave` идемпотентен. События `voice.joined` / `voice.left` уходят всему workspace через `realtimebus`. Roster и флаги `screenSharing` / `cameraOn` ведёт `VoiceChannelManager` при любом транспорте медиа.
+Список участников, `voice.joined` и `voice.left` доступны пользователям
+с правом `channel.view`. Для переключателей микрофона и наушников клиент
+отправляет [PUT статуса звука](../api/overview.md#личные-переключатели-звука).
+Сервер сверяет сессию, активное участие и `leaseOwner`. При изменении флагов
+в журнал и в канал уходит `voice.audio_updated`. В `payload` всего четыре поля.
 
-Транспорт медиа выбирается на уровне деплоя, а не канала: смешанного режима внутри одного канала нет, авто-перехода mesh -> SFU по числу участников нет.
+```json
+{
+  "membershipId": "c1ff189b-cf0d-4987-b6cd-2bd222f5236e",
+  "selfMuted": false,
+  "selfDeafened": true,
+  "audioRevision": 3
+}
+```
 
-| | mesh | SFU |
+В этом примере клиент показывает обе перечёркнутые иконки. После включения
+наушников микрофон вернётся в исходное состояние. Ревизии сравниваются внутри
+одного `membershipId`, поэтому запоздалое событие старого подключения
+не меняет новое. Актуальный снимок возвращает `GET /api/v1/channels/{id}/voice/participants`.
+
+Активность речи определяется внутри комнаты. Выбор трансляций, информация
+о треках, камера, проверка микрофона и нажатия push-to-talk в это событие
+не входят. Ограничения модератора имеют собственную ревизию и передаются
+в `voice.moderation_updated`. Со старым клиентом или сервером личные
+переключатели вне комнаты могут быть недоступны.
+
+### Транспорт канала
+
+Режим задаётся для всего развёртывания. Автоматического перехода при росте
+числа участников нет.
+
+| Параметр | mesh | SFU |
 | --- | --- | --- |
-| Когда | `CIRVO_SFU_URL` пуст (`local`) | `CIRVO_SFU_URL` задан (`single-node`) |
-| Соединений на клиента | N-1 `RTCPeerConnection` | 2 (publisher и subscriber) |
-| Сигналинг | `voice.*` через `realtime` | отдельный WebSocket `/sfu/ws` |
-| Лимит канала | 5 | 50 |
+| Типовая конфигурация | Локальная разработка | Single-node |
+| Лимит участников | 5 | 50 |
+| Соединения WebRTC на клиент | По одному с каждым собеседником | Два, для отправки и приёма |
+| Согласование медиа | `voice.*` через `/ws` | `/sfu/ws` |
 
-### SFU flow
+### Подключение к SFU
 
-1. Клиент делает `POST /voice/join` (ACL, лимит, архивность канала проверяет `core-api`).
-2. Клиент получает тикет: `POST /api/v1/channels/{channelId}/voice/sfu-ticket` (только для участника канала; TTL 30 с, одноразовый).
-3. Клиент открывает `wss://<domain>/sfu/ws?ticket=...` (через Caddy). SFU проверяет тикет, живую сессию и строку в `channel_participants`.
-4. Publisher PC: клиент - offerer (`pub.offer` / `pub.answer`). Subscriber PC: сервер - offerer (`sub.offer` / `sub.answer`). Разделение исключает glare. Кандидаты: `pub.ice`, `sub.ice`.
-5. SFU принимает RTP на одном UDP-порту `CIRVO_SFU_UDP_PORT` в обход Caddy и пересылает подписчикам без перекодирования. При подключении зрителя и запросах PLI/FIR от получателей SFU запрашивает ключевой кадр у отправителя и объединяет частые запросы. Дополнительный запрос раз в 30 секунд применяется только к видео вне демонстрации экрана.
+1. Участник получает одноразовый билет на 30 секунд через
+   `POST /api/v1/channels/{channelId}/voice/sfu-ticket`.
+2. Клиент открывает `/sfu/ws` через Caddy. SFU сверяет билет, сессию,
+   право просмотра канала и точное участие. Повторная проверка доступа
+   выполняется каждые пять секунд.
+3. Для публикации клиент начинает обмен `pub.offer` и `pub.answer`.
+   Для получения потоков SFU начинает обмен `sub.offer` и `sub.answer`.
+   Кандидаты ICE передаются в `pub.ice` и `sub.ice`.
+4. SFU пересылает потоки без перекодирования. Медиа идут в обход Caddy через
+   один UDP-порт `CIRVO_SFU_UDP_PORT`, по умолчанию `50000`. Серверный mute
+   блокирует исходящий звук, серверный deafen блокирует входящий звук,
+   включая музыку.
 
-Серверная модерация применяется при пересылке. Mute блокирует исходящий звук участника, deafen блокирует входящий звук для этого подписчика, включая музыку. См. `services/sfu/internal/rtc/moderation.go` и `peer.go`.
+### Выбор демонстраций
 
-## Client Call State Machine
+По умолчанию пользователь выбирает демонстрации вручную. Настройка
+`autoWatchScreens` включает автоматический просмотр в голосовых каналах.
+Можно выбрать отдельных участников, смотреть все экраны или остановить просмотр.
+В личных звонках выбор подписок не применяется.
 
-`apps/desktop/src/call/callManager.ts` owns the WebRTC lifecycle of 1-to-1 calls. Звонки всегда P2P (SFU не используется), TURN берётся из `/api/v1/media/config`; `CallSnapshot.via` показывает `relay` или `direct`.
+**SFU.** Клиент добавляет `screens=manual` к параметрам `/sfu/ws` вместе
+с билетом. Сервер начинает с пустого списка экранов. После открытия сокета
+и при каждом изменении клиент отправляет полный набор подписок. Чтобы
+смотреть один экран, зритель указывает идентификатор сессии отправителя.
 
-States: `idle` → (`outgoing` | `incoming`) → `connecting` → `active` → `ended` → `idle`.
+```json
+{
+  "event": "sub.screens",
+  "payload": {
+    "all": false,
+    "sessionIds": ["0bec7b08-1078-46c1-8d35-c0d533638005"]
+  }
+}
+```
 
-- One concurrent call. A second `call.invite` while not idle is auto-replied with `call.hangup{reason:"busy"}`.
-- ICE candidates received before `setRemoteDescription` are queued and drained.
-- Звонок начинается со звука через `getUserMedia({ audio, video: false })` с настройками из `voiceSettings.ts` и опциональным шумоподавлением (`denoiser.ts`). В личном звонке запуск демонстрации заменяет камеру после успешного выбора источника. В канале камера и экран могут работать одновременно.
-- UI consumes immutable `CallSnapshot` via `subscribe(listener)` and never touches `RTCPeerConnection`. `MediaStream` менеджеры отдают UI только для отображения (`getLocalStream` / `getRemoteStream`).
+Оба поля обязательны. `all: true` выбирает все экраны, `all: false` с пустым
+списком останавливает просмотр. SFU подтверждает выбор событием
+`sub.screens.applied`. Отбор действует для одного зрителя, включает видео
+демонстрации и её звук, сохраняет голос и камеру. При возобновлении SFU
+запрашивает ключевой кадр и объединяет частые запросы PLI/FIR для источника.
 
-`VoiceChannelManager` (`voiceChannelManager.ts`) работает по той же схеме для voice-каналов. Состояния: `idle`, `joining`, `active`, `media-reconnecting`, `leaving`. В SFU-режиме медиа ведёт `SfuSession` (`sfuSession.ts`).
+Отправитель включает в `pub.offer` объект `slots`. Поля `microphone`, `camera`,
+`screen` и `screenAudio` содержат идентификаторы треков. Значение `null`
+означает выключенный источник. SFU передаёт участникам комнаты `track.slots`
+с `sessionId`, `membershipId`, `revision` и `slots`, в том числе при позднем входе.
+Так клиент знает о доступной демонстрации до начала просмотра.
 
-## Screen Share And Video
+**Mesh.** Зритель передаёт `state.watch_screen` в адресном событии `voice.state`.
+Значение `true` включает просмотр, `false` останавливает его. Отправитель
+добавляет или убирает треки экрана и его звука только в соединении с этим
+зрителем. Захват и отправка другим зрителям продолжаются.
 
-- Камера: constraints из `voiceSettings.ts`; размытие фона через Mediapipe (`videoEffects.ts`) с прозрачным fallback на исходный трек.
-- Демонстрация экрана: если доступен Tauri-захват (`tauriScreenCapture.ts`, Rust-команды `screen_*`), используется собственный picker и pipeline без браузерной плашки. Иначе (web, Firefox/Safari, ошибка команды) - `getDisplayMedia`. Системный звук демонстрации (`screenAudio.ts`) есть только на Windows.
-- `ScreenShareSession` управляет захватом, звуком экрана и освобождением треков в обоих типах звонков. Пресет задаёт пределы разрешения, частоты и битрейта. При смене пресета во время эфира клиент обновляет захват и параметры отправки. Режим плавности задаёт `maintain-framerate`, чёткости — `maintain-resolution`. При несовместимости WebView2 клиент повторяет настройку без неподдерживаемых полей. Кодек согласуется при запуске.
+**Совместимость.** Старый зритель без `screens=manual` или `watch_screen`
+получает все демонстрации. Старый SFU либо отправитель без сведений об
+источниках может продолжить передачу лишних треков. Клиент в этом случае
+отключает локальное воспроизведение. Экономия сетевого трафика зависит
+от поддержки с обеих сторон. После переподключения выбор отправляется заново.
+Остановка демонстрации или новое участие сбрасывает индивидуальный выбор.
 
-## Media recovery
+## Состояния клиента
 
-В активном личном звонке при `disconnected` или `failed` клиент показывает восстановление связи и ждёт 5 секунд. Затем `PeerRecovery` допускает две попытки ICE Restart с интервалом ожидания 8 секунд на каждую. Действующие медиатреки сохраняются. Возврат связи или завершение звонка останавливает таймеры. В mesh восстановление выполняется отдельно для каждого соединения. Для этого поведения обновите оба клиента.
+`CallManager` ведёт один личный звонок за раз. Переходы идут от `idle` через
+`outgoing` или `incoming`, затем `connecting`, `active`, `ended` и снова `idle`.
+Второе приглашение во время звонка получает `call.hangup` с причиной `busy`.
+До установки удалённого SDP клиент накапливает кандидаты ICE. Поле
+`CallSnapshot.via` после подключения показывает `direct` или `relay`.
 
-SFU is the production voice/video/screen transport. Initial SFU failure rolls back the voice membership. After activation, signaling or ICE failure moves the client to `media-reconnecting`; publisher/subscriber PCs are rebuilt with fresh credentials and current local tracks using exponential backoff (500 мс * 2^n, не больше 30 с). Mesh is an explicit development fallback only.
+`VoiceChannelManager` обслуживает голосовые каналы. Его состояния — `idle`,
+`joining`, `active`, `media-reconnecting` и `leaving`. В режиме SFU соединения
+ведёт `SfuSession`. Интерфейс подписывается на снимки состояния и получает
+`MediaStream` для отображения.
+
+## Звук, камера и демонстрация
+
+- Микрофон использует настройки `voiceSettings.ts`. Доступны встроенная
+  обработка браузера, RNNoise, Cirvo на базе GTCRN и отключение фильтра.
+  Усиленный режим Cirvo дополнительно включает браузерное подавление шума.
+- Камера поддерживает размытие фона через MediaPipe. При сбое эффекта
+  сохраняется исходное видео. В личном звонке демонстрация заменяет камеру
+  после выбора источника. В канале оба источника могут работать одновременно.
+- `ScreenShareSession` отвечает за захват и освобождение треков в обоих
+  режимах звонка. Если доступен захват Tauri, можно выбрать источник
+  в Cirvo. В браузере или при выборе системного диалога используется
+  `getDisplayMedia`. На Windows звук экрана захватывается отдельно через
+  WASAPI. Исходная звуковая дорожка системного диалога отбрасывается.
+  При проверке микрофона звук экрана временно отключается.
+- Пресет качества ограничивает разрешение, частоту и битрейт. При смене
+  пресета во время демонстрации обновляются захват и параметры отправки.
+  Для плавности выбирается `maintain-framerate`, для чёткости —
+  `maintain-resolution`. Кодек согласуется при запуске. Для 1440p60 в режиме
+  Auto приоритет получает VP9, если стороны его поддерживают.
+
+## Восстановление медиа
+
+В личном звонке и в каждом mesh-соединении `PeerRecovery` ждёт пять секунд
+после `disconnected` или `failed`. Затем клиент может дважды перезапустить
+ICE с ожиданием до восьми секунд на попытку. Текущие треки сохраняются.
+Успешное подключение или завершение звонка останавливает таймеры.
+
+При неудачном первом подключении к SFU клиент освобождает созданное участие.
+Если сигналинг или ICE прервались после подключения, клиент переходит
+в `media-reconnecting`. Он запрашивает новый билет, пытается обновить
+настройки ICE и заново создаёт соединения с текущими локальными треками.
+Начальная задержка 500 мс удваивается до предела в 30 секунд.

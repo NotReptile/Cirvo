@@ -66,13 +66,14 @@ test("the bundled blur produces a processed video before it is sent", async ({pa
   })).toEqual([true,true,"live"]);
 });
 
-test("camera preview switches devices privately, releases cancelled tracks and publishes the confirmed track once", async ({page}) => {
+test("camera preview switches devices privately, releases cancelled tracks and publishes the confirmed track once", async ({page}, testInfo) => {
   const toggle = page.locator('.voice-room [data-voice-action="camera"]');
   await toggle.click();
   const dialog = page.locator("dialog.camera-preview-dialog");
   await expect(dialog.locator("[data-start]")).toBeEnabled();
   await dialog.locator('[name="camera"]').selectOption("Desk");
   await expect(dialog.locator("[data-start]")).toBeEnabled();
+  await dialog.screenshot({path:testInfo.outputPath("camera-preview.png")});
   expect(await page.evaluate(() => (window as any).testCam.published)).toBe(0);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);

@@ -15,6 +15,21 @@ const active: VoiceSnapshot = {
 };
 
 describe("channel sound transitions", () => {
+  it("distinguishes membership events even when both directions use the same channel melody", () => {
+    const observed: string[] = [];
+    const tracker = createRoomSoundTracker(cue => observed.push([cue.channelId, cue.event, cue.sound].join("/")));
+    const one = { ...active, voiceLeaveSound: "bell" as const, participants: [self] };
+    const many = { ...one, participants: [self, viewer, participant("third")] };
+    tracker(one);
+    tracker(many);
+    tracker({...many, participants:[...many.participants]});
+    tracker(one);
+    tracker({ ...active, state:"joining" });
+    tracker({ ...one, channelId:"next" });
+    tracker(null);
+    expect(observed).toEqual(["room/join/bell","room/otherJoin/bell","room/otherLeave/bell","next/move/move","next/leave/bell"]);
+  });
+
   it("waits for the new channel before playing one move cue", () => {
     const cues = createRoomSoundTracker();
     const next = { ...active, channelId: "next" };

@@ -118,10 +118,10 @@ func (m *Module) handleThreadCreate(w http.ResponseWriter, r *http.Request) {
 	threadID := uuid.New()
 	now := time.Now().UTC()
 	tag, err := m.db.Exec(r.Context(),
-		`insert into channels (id, workspace_id, kind, name, is_private, position, created_at, updated_at, parent_channel_id, root_message_id)
-		 values ($1, $2, 'thread', $3, false, 0, $4, $4, $5, $6)
+		`insert into channels (id, workspace_id, kind, name, is_private, position, created_at, updated_at, parent_channel_id, root_message_id, thread_creator_id)
+		 values ($1, $2, 'thread', $3, false, 0, $4, $4, $5, $6, $7)
 		 on conflict (root_message_id) where root_message_id is not null do nothing`,
-		threadID, scope.WorkspaceID, req.Title, now, channelID, messageID,
+		threadID, scope.WorkspaceID, req.Title, now, channelID, messageID, userID,
 	)
 	if err != nil {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not create thread")
@@ -133,9 +133,19 @@ func (m *Module) handleThreadCreate(w http.ResponseWriter, r *http.Request) {
 		var existingID uuid.UUID
 		var createdAt time.Time
 		if err := m.db.QueryRow(r.Context(),
-			`select id, name, created_at from channels where root_message_id = $1`, messageID,
-		).Scan(&existingID, &v.Name, &createdAt); err != nil {
+			`select id, name, created_at, thread_creator_id from channels
+			 where root_message_id = $1 and parent_channel_id = $2 and workspace_id = $3 and kind = 'thread'`,
+			messageID, channelID, scope.WorkspaceID,
+		).Scan(&existingID, &v.Name, &createdAt, &v.ThreadCreatorID); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				sharedhttp.WriteError(w, r, http.StatusConflict, sharedhttp.CodeConflict, "thread changed, retry")
+				return
+			}
 			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+			return
+		}
+		if _, ok := Resolve(r.Context(), m.db, existingID, userID); !ok {
+			sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "thread not visible")
 			return
 		}
 		parent := channelID.String()
@@ -162,6 +172,7 @@ func (m *Module) handleThreadCreate(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:       now,
 		ParentChannelID: &parent,
 		RootMessageID:   &root,
+		ThreadCreatorID: &userID,
 	}
 	// channel.created — клиенты добавят тред в state.channels и повесят чип
 	// «0 ответов» на корневое сообщение (по rootMessageId из payload'а).

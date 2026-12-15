@@ -139,6 +139,154 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+test("choosing shares keeps the speaker, local broadcast and unrelated PiP alive", async ({ page }, testInfo) => {
+  await page.setViewportSize({width:1180,height:760});
+  await page.evaluate(async () => {
+    const path = "/src/app/state.ts";
+    const {uiContext} = await import(path);
+    const qa = (window as any).__CIRVO_QA__;
+    const state = qa.state();
+    const snapshot = state.voiceSnapshot;
+    const original = uiContext.voiceMgr;
+    const source = snapshot.participants[1];
+    source.watchingScreen = false;
+    snapshot.screenSharing = false;
+    const history: unknown[][] = [];
+    (window as any).__watched = history;
+    Object.defineProperty(document, "pictureInPictureEnabled", {configurable:true,value:false});
+    const peerAudio = original.getRemoteAudioTracks("peer").screen;
+    const voice = new AudioContext().createMediaStreamDestination().stream.getAudioTracks()[0];
+    const second = (window as any).__voiceStage.sources.localScreen.clone();
+    // Keep returning populated tracks here even when delivery has been disabled.
+    // A delayed network update must not make an unsubscribed stream audible or visible.
+    original.getRemoteAudioTracks = (id: string) => id === "peer" ? {voice,screen:peerAudio} : {voice:null,screen:null};
+    const getVideo = original.getRemoteVideoStream.bind(original);
+    original.getRemoteVideoStream = (id:string, slot:string) => id === "guest" ? slot === "screen" ? second : null : getVideo(id,slot);
+    original.setScreenSubscription = (id:string, watch:boolean) => {
+      history.push([id,watch]);
+      snapshot.participants.find((p:any) => p.sessionId === id).watchingScreen = watch;
+      qa.render();
+    };
+    original.setAllScreenSubscriptions = (watch:boolean) => {
+      history.push(["all",watch]);
+      for (const p of snapshot.participants.slice(1)) p.watchingScreen = watch;
+      qa.render();
+    };
+    qa.render();
+  });
+  const peerTile = page.locator(peer);
+  const guest = page.locator('[data-voice-stream="guest"]');
+  const watchPeer = page.locator('[data-voice-watch="peer"]');
+  const all = page.locator('[data-voice-watch-all="yes"]');
+  const none = page.locator('[data-voice-watch-all="no"]');
+  await expect(page.locator("video[data-voice-screen-video]")).toHaveCount(0);
+  await expect(page.locator("audio")).toHaveCount(1);
+  await expect(watchPeer).toHaveAccessibleName("Смотреть · Мария");
+  await expect(all).toHaveCount(0);
+  await watchPeer.click();
+  await expect(peerTile).toBeVisible();
+  await expect(page.locator("audio")).toHaveCount(2);
+  const first = await peerTile.locator("video").elementHandle();
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    const snapshot = qa.state().voiceSnapshot;
+    snapshot.participants.push({userId:"qa-user-1",sessionId:"guest",screenSharing:true,watchingScreen:false});
+    snapshot.screenSharing = true;
+    qa.render();
+  });
+  await expect(page.locator(".voice-primary [data-voice-stream]")).toHaveAttribute("data-voice-stream","peer");
+  expect(await peerTile.locator("video").evaluate((el,before) => el === before, first)).toBe(true);
+  await expect(page.locator(".voice-watch-count")).toHaveText("1 / 2");
+  await expect(guest).toHaveCount(0);
+  await peerTile.hover();
+  await page.screenshot({path:testInfo.outputPath("watch-one.png")});
+  await peerTile.locator("[data-voice-screen-volume]").click();
+  await expect(page.locator(".voice-volume-menu [data-volume-kind=screen]")).toBeVisible();
+  await expect(page.locator(".voice-volume-menu [data-volume-kind=voice]")).toHaveCount(0);
+  await page.locator("[data-voice-volume-close]").click({position:{x:2,y:2}});
+  await peerTile.locator(pip).click();
+  const floating = page.locator('video[data-floating-voice-screen="peer"]');
+  await expect(floating).toBeVisible();
+  await all.click();
+  await expect(all).toBeDisabled();
+  await expect(guest).toBeVisible();
+  const heldGuest = await guest.locator("video").elementHandle();
+  await guest.locator("[data-voice-unwatch]").click();
+  await expect(guest).toHaveCount(0);
+  expect(await heldGuest!.evaluate(el => !(el as HTMLVideoElement).srcObject)).toBe(true);
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect(floating).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.setViewportSize({width:800,height:600});
+  await none.click();
+  await expect(none).toBeDisabled();
+  await expect(floating).toHaveCount(0);
+  await expect(peerTile).toHaveCount(0);
+  await expect(page.locator("audio")).toHaveCount(1);
+  await expect(page.locator(local)).toBeVisible();
+  await expect(page.locator('video[data-voice-peer="peer"]')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(800);
+  await page.locator(".voice-watch-count").click();
+  const list = page.locator("#voice-presenters");
+  await expect(list).toBeVisible();
+  await expect(list.locator("button")).toHaveCount(2);
+  await page.screenshot({path:testInfo.outputPath("watch-list.png")});
+  await list.locator('[data-voice-watch-row="peer"]').click();
+  await expect(list).toBeHidden();
+  await expect(peerTile).toBeVisible();
+  await expect(page.locator("audio")).toHaveCount(2);
+  expect(await page.evaluate(() => (window as any).__watched)).toEqual([
+    ["peer",true],["all",true],["guest",false],["all",false],["peer",true],
+  ]);
+});
+
+test("the automatic viewing preference follows Voice & video without restarting local capture", async ({page}) => {
+  await page.evaluate(async () => {
+    const path = "/src/app/state.ts";
+    const {uiContext} = await import(path);
+    const qa = (window as any).__CIRVO_QA__;
+    const source = qa.state().voiceSnapshot.participants[1];
+    source.watchingScreen = false;
+    uiContext.voiceMgr.setAllScreenSubscriptions = (watch:boolean) => {
+      source.watchingScreen = watch;
+      qa.render();
+    };
+    Object.defineProperty(document, "pictureInPictureEnabled", {configurable:true,value:false});
+    qa.render();
+  });
+  const settings = async () => {
+    await page.locator("#open-profile").click();
+    await page.locator('[data-settings-tab="voice"]').click();
+    await page.locator('[data-vs-tab="share"]').click();
+  };
+  const automatic = page.locator("#vs-auto-watch");
+  const stored = () => page.evaluate(async () => {
+    const path = "/src/call/voiceSettings.ts";
+    return (await import(path)).getVoiceSettings().autoWatchScreens;
+  });
+  const remote = page.locator(peer);
+  await expect(remote).toHaveCount(0);
+  await settings();
+  await expect(automatic).not.toBeChecked();
+  await automatic.check();
+  expect(await stored()).toBe(true);
+  await page.locator(".settings-close").click();
+  await expect(remote).toBeVisible();
+  await remote.locator(pip).click();
+  const floating = page.locator('video[data-floating-voice-screen="peer"]');
+  await expect(floating).toBeVisible();
+  await settings();
+  await expect(automatic).toBeChecked();
+  await automatic.uncheck();
+  expect(await stored()).toBe(false);
+  await page.locator(".settings-close").click();
+  await expect(floating).toHaveCount(0);
+  await expect(remote).toHaveCount(0);
+  await expect(page.locator('[data-voice-watch="peer"]')).toBeVisible();
+  expect(await page.locator(local).locator("video").evaluate(v =>
+    (v as HTMLVideoElement).srcObject === (window as any).__voiceStage.sources.localScreen)).toBe(true);
+});
+
 test("the camera and share keep separate videos, and selection, pin and fullscreen survive repaint", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const self = page.locator(local);
@@ -443,7 +591,7 @@ test("another browser tab publishes independent camera and screen tracks over We
   await sender.close();
 });
 
-test("participant tiles show microphone and headphone states independently", async ({page}) => {
+test("participant tiles and sidebar show effective audio states including deafen", async ({page}) => {
   const tile = page.locator('[data-voice-tile="peer"]');
   const update = (patch: Record<string, boolean>) => page.evaluate(values => {
     const qa = (window as any).__CIRVO_QA__;
@@ -457,7 +605,14 @@ test("participant tiles show microphone and headphone states independently", asy
   await update({selfMuted: false, selfDeafened: true});
   await expect(row.getByRole("img", {name: "Звук выключен", exact: true})).toBeVisible();
   await expect(tile.getByRole("img", {name: "Звук выключен", exact: true})).toBeVisible();
-  await expect(tile.getByRole("img", {name: "Микрофон выключен", exact: true})).toHaveCount(0);
+  await expect(tile.getByRole("img", {name: "Микрофон выключен", exact: true})).toBeVisible();
+  await expect(row.getByRole("img", {name: "Микрофон выключен", exact: true})).toBeVisible();
   await update({selfDeafened: false, serverMuted: true});
   await expect(tile.getByRole("img", {name: "Микрофон выключен на сервере", exact: true})).toBeVisible();
+  await expect(row.locator(".voice-tile-audio-status")).toHaveCount(1);
+  await update({serverMuted: false, serverDeafened: true});
+  for (const target of [row, tile]) {
+    await expect(target.getByRole("img", {name: "Микрофон выключен на сервере", exact: true})).toBeVisible();
+    await expect(target.getByRole("img", {name: "Звук выключен на сервере", exact: true})).toBeVisible();
+  }
 });

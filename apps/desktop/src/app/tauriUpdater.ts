@@ -1,8 +1,6 @@
 // Обновления с выбранного Cirvo-сервера: /updates/latest.json и установщик
 // требуют активную сессию. Подпись проверяет нативный tauri-plugin-updater.
-// Web-сборка / mobile / dev без плагина / битая
-// подпись — тихий no-op: checkForUpdate() возвращает null, UI ничего
-// не показывает.
+// null означает успешную проверку без новой версии. undefined — недоступно.
 //
 // Бизнес-логика (ui.ts) видит только абстракцию UpdateHandle — прямых
 // импортов @tauri-apps/* там нет.
@@ -32,11 +30,16 @@ async function loadUpdater(): Promise<typeof import("@tauri-apps/plugin-updater"
   return updaterPromise;
 }
 
-export async function checkForUpdate(serverUrl: string, accessToken: string | null): Promise<UpdateHandle | null> {
+export function supportsClientUpdates(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
+    && !/Android|iPhone|iPad/i.test(navigator.userAgent);
+}
+
+export async function checkForUpdate(serverUrl: string, accessToken: string | null): Promise<UpdateHandle | null | undefined> {
   const plugin = await loadUpdater();
-  if (!plugin) return null;
+  if (!plugin) return undefined;
   try {
-    if (!accessToken || !serverUrl.startsWith("https://")) return null;
+    if (!accessToken || !serverUrl.startsWith("https://")) return undefined;
     const { invoke, Channel } = await import("@tauri-apps/api/core");
     const update = await invoke<{ version: string; notes: string | null } | null>("check_server_update", { serverUrl, accessToken });
     if (!update) return null;
@@ -54,7 +57,7 @@ export async function checkForUpdate(serverUrl: string, accessToken: string | nu
     // Нет сети / пустой pubkey (keypair ещё не сгенерирован) / релиза нет —
     // всё это штатные кейсы self-host'а, не пугаем юзера.
     console.info("[updater] проверка обновлений не удалась:", err);
-    return null;
+    return undefined;
   }
 }
 

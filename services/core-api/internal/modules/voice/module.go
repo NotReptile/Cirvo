@@ -1,7 +1,7 @@
 // Package voice реализует voice-каналы (mesh). REST-ручки управляют
 // таблицей `channel_participants` (кто сейчас в канале), события
 // `voice.joined` / `voice.left` уходят в realtimebus и фанятся realtime'ом
-// на всех в воркспейсе. Сам WebRTC-сигналинг (offer/answer/ice) идёт
+// только пользователям с доступом к каналу. Сам WebRTC-сигналинг идёт
 // через существующий `signaling`-модуль realtime-сервиса — voice-канал
 // не дублирует его, только заявляет «я тут».
 package voice
@@ -57,6 +57,7 @@ func (m *Module) RegisterRoutes(router routing.Router) {
 	router.Protected("POST /api/v1/channels/{channelId}/voice/join", m.handleJoin)
 	router.Protected("POST /api/v1/channels/{channelId}/voice/leave", m.handleLeave)
 	router.Protected("POST /api/v1/channels/{channelId}/voice/move", m.handleMove)
+	router.Protected("PUT /api/v1/channels/{channelId}/voice/audio", m.handleAudio)
 	router.Protected("GET /api/v1/channels/{channelId}/voice/participants", m.handleList)
 	router.Protected("PATCH /api/v1/workspaces/{workspaceId}/members/{userId}/voice", m.handleModerate)
 	router.Protected("GET /api/v1/workspaces/{workspaceId}/members/{userId}/voice", m.handleGetModeration)
@@ -67,6 +68,7 @@ func (m *Module) RegisterRoutes(router routing.Router) {
 
 type participantView struct {
 	voicePolicy
+	*AudioStatus
 	UserID       string    `json:"userId"`
 	SessionID    string    `json:"sessionId"`
 	MembershipID string    `json:"membershipId"`
@@ -188,7 +190,8 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := m.db.Query(r.Context(),
-		`select cp.user_id, cp.session_id, cp.membership_id, u.username, u.display_name, cp.joined_at, wm.voice_muted, wm.voice_deafened, wm.voice_revision
+		`select cp.user_id, cp.session_id, cp.membership_id, u.username, u.display_name, cp.joined_at, wm.voice_muted, wm.voice_deafened, wm.voice_revision,
+            cp.self_muted, cp.self_deafened, cp.audio_revision
 		 from channel_participants cp
 		 join users u on u.id = cp.user_id
  join channels c on c.id = cp.channel_id
@@ -232,6 +235,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 
 type participantEnvelope struct {
 	voicePolicy
+	*AudioStatus
 	ChannelID    string    `json:"channelId"`
 	UserID       string    `json:"userId"`
 	SessionID    string    `json:"sessionId"`
@@ -269,13 +273,21 @@ func readSelfMembership(ctx context.Context, tx pgx.Tx, channelID, userID, sessi
 	)
 	response := joinResponse{ChannelID: channelID.String()}
 	var policy voicePolicy
+	var audio AudioStatus
 	err := tx.QueryRow(ctx,
-		`select u.username, u.display_name, wm.voice_muted, wm.voice_deafened, wm.voice_revision, c.voice_join_sound, c.voice_leave_sound from users u join workspace_members wm on wm.user_id=u.id join channels c on c.workspace_id=wm.workspace_id where u.id=$1 and c.id=$2`, userID, channelID).Scan(&username, &displayName, &policy.ServerMuted, &policy.ServerDeafened, &policy.Revision, &response.VoiceJoinSound, &response.VoiceLeaveSound)
+		`select u.username, u.display_name, wm.voice_muted, wm.voice_deafened, wm.voice_revision,
+		 c.voice_join_sound, c.voice_leave_sound, cp.self_muted, cp.self_deafened, cp.audio_revision
+		 from users u join workspace_members wm on wm.user_id=u.id join channels c on c.workspace_id=wm.workspace_id
+		 join channel_participants cp on cp.channel_id=c.id and cp.user_id=u.id
+		 where u.id=$1 and c.id=$2 and cp.session_id=$3 and cp.membership_id=$4`, userID, channelID, sessionID, membershipID).
+		Scan(&username, &displayName, &policy.ServerMuted, &policy.ServerDeafened, &policy.Revision,
+			&response.VoiceJoinSound, &response.VoiceLeaveSound, &audio.SelfMuted, &audio.SelfDeafened, &audio.AudioRevision)
 	if err != nil {
 		return joinResponse{}, err
 	}
 	v := participantView{
 		voicePolicy:  policy,
+		AudioStatus:  &audio,
 		UserID:       userID.String(),
 		SessionID:    sessionID.String(),
 		MembershipID: membershipID.String(),
@@ -291,7 +303,8 @@ func readSelfMembership(ctx context.Context, tx pgx.Tx, channelID, userID, sessi
 
 func readOthers(ctx context.Context, tx pgx.Tx, channelID, sessionID uuid.UUID) ([]participantView, error) {
 	rows, err := tx.Query(ctx,
-		`select cp.user_id, cp.session_id, cp.membership_id, u.username, u.display_name, cp.joined_at, wm.voice_muted, wm.voice_deafened, wm.voice_revision
+		`select cp.user_id, cp.session_id, cp.membership_id, u.username, u.display_name, cp.joined_at, wm.voice_muted, wm.voice_deafened, wm.voice_revision,
+            cp.self_muted, cp.self_deafened, cp.audio_revision
 		 from channel_participants cp
 		 join users u on u.id = cp.user_id
  join channels c on c.id = cp.channel_id
@@ -326,11 +339,14 @@ func scanParticipant(rows pgx.Rows) (participantView, error) {
 		joinedAt               time.Time
 	)
 	var policy voicePolicy
-	if err := rows.Scan(&uid, &sid, &membershipID, &username, &displayName, &joinedAt, &policy.ServerMuted, &policy.ServerDeafened, &policy.Revision); err != nil {
+	var audio AudioStatus
+	if err := rows.Scan(&uid, &sid, &membershipID, &username, &displayName, &joinedAt, &policy.ServerMuted, &policy.ServerDeafened, &policy.Revision,
+		&audio.SelfMuted, &audio.SelfDeafened, &audio.AudioRevision); err != nil {
 		return participantView{}, err
 	}
 	v := participantView{
 		voicePolicy:  policy,
+		AudioStatus:  &audio,
 		UserID:       uid.String(),
 		SessionID:    sid.String(),
 		MembershipID: membershipID.String(),

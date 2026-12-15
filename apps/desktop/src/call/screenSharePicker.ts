@@ -1,4 +1,6 @@
 import { t } from "../app/i18n";
+import { icon } from "../app/icons";
+import { escapeHtml } from "../app/util/html";
 // K.5: Discord-like picker для screen-share. Если есть Tauri-side capture
 // (`tauriScreenCapture.isAvailable()`), показываем собственный modal с
 // thumbnail'ами окон и экранов через `screen_list_sources` Rust-команду,
@@ -73,7 +75,7 @@ async function acquireTauriCapture(quality: ScreenShareQuality | undefined): Pro
     throw new DOMException(t("share.noSources"), "NotFoundError");
   }
   const audioAvailable = await isScreenAudioAvailable();
-  const picked = await showPicker(sources, audioAvailable);
+  const picked = await chooseScreenSource(sources, audioAvailable);
   if (!picked) {
     throw new DOMException(t("share.cancelled"), "AbortError");
   }
@@ -172,18 +174,9 @@ async function acquireDisplayMedia(quality?: ScreenShareQuality, isolatedAudio =
   return { stream, fromTauri: false, hasSystemAudio: false, audioNotice };
 }
 
-function escapeHtml(s: string): string {
-  return s
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#39;");
-}
-
 type Tab = "screen" | "window";
 
-function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<PickerChoice | null> {
+export function chooseScreenSource(sources: ScreenSource[], audioAvailable: boolean): Promise<PickerChoice | null> {
   return new Promise((resolve) => {
     const firstSource = sources.find((s) => s.kind === "screen") ?? sources[0];
     let tab: Tab = firstSource?.kind ?? "screen";
@@ -214,7 +207,7 @@ function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<P
         if (previousFocus instanceof HTMLElement && previousFocus.isConnected)
           previousFocus.focus();
         resolve(v);
-      }, 120);
+      }, document.documentElement.hasAttribute("data-motion-paused") ? 0 : 120);
     };
 
     const onKey = (e: KeyboardEvent): void => {
@@ -238,6 +231,25 @@ function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<P
         }
         return;
       }
+      if (e.target instanceof HTMLButtonElement && e.key.startsWith("Arrow")) {
+        const horizontal = e.key === "ArrowLeft" || e.key === "ArrowRight";
+        const forward = e.key === "ArrowRight" || e.key === "ArrowDown";
+        if (grid.contains(e.target)) {
+          e.preventDefault();
+          const columns = getComputedStyle(grid).gridTemplateColumns.split(" ").length;
+          const tiles = Array.from(grid.querySelectorAll<HTMLButtonElement>(".ssp-source"));
+          const delta = horizontal ? 1 : columns;
+          tiles[tiles.indexOf(e.target) + (forward ? delta : -delta)]?.focus();
+          return;
+        }
+        if (horizontal && e.target.matches(".ssp-tab")) {
+          e.preventDefault();
+          const target = tabs[forward ? 1 : 0];
+          target.focus();
+          target.click();
+          return;
+        }
+      }
       if (e.key !== "Enter") return;
       if (e.target === card) {
         e.preventDefault();
@@ -257,12 +269,15 @@ function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<P
         .map(
           (s) => {
             const name = escapeHtml(s.kind === "screen" ? t("share.display", { name: s.name }) : s.name);
+            const size = s.width > 0 && s.height > 0 ? Math.round(s.width) + " × " + Math.round(s.height) : "";
             return `
-            <button type="button" class="ssp-source" data-source-id="${escapeHtml(s.id)}">
+            <button type="button" class="ssp-source" data-source-id="${escapeHtml(s.id)}" aria-label="${name}">
               <div class="ssp-thumb">
-                <img src="data:image/jpeg;base64,${s.thumbnail}" alt="" />
+                ${s.thumbnail ? `<img src="data:image/jpeg;base64,${escapeHtml(s.thumbnail)}" alt="" loading="lazy" decoding="async" draggable="false">` : icon(s.kind === "screen" ? "screen" : "panel", {size:28})}
+                <span class="ssp-mark">${icon("check", {size:14})}</span>
               </div>
-              <div class="ssp-name" data-tooltip="${name}">${name}</div>
+              <span class="ssp-name" data-tooltip="${name}" dir="auto">${name}</span>
+              ${size ? `<small>${size}</small>` : ""}
             </button>`;
           }
         )
@@ -273,22 +288,22 @@ function showPicker(sources: ScreenSource[], audioAvailable: boolean): Promise<P
         <div class="ssp-card" role="dialog" aria-modal="true" aria-labelledby="ssp-title" tabindex="-1">
           <header class="ssp-header">
             <h2 id="ssp-title">${t("voice.screen.start")}</h2>
-            <button class="ssp-close" aria-label="${t("common.close")}">✕</button>
+            <button type="button" class="ssp-close" aria-label="${t("common.close")}">${icon("x",{size:17})}</button>
           </header>
           <div class="ssp-tabs">
-            <button class="ssp-tab" data-tab="screen">${t("share.screens")}</button>
-            <button class="ssp-tab" data-tab="window">${t("share.windows")}</button>
+            <button type="button" class="ssp-tab" data-tab="screen">${icon("screen",{size:16})}${t("share.screens")}</button>
+            <button type="button" class="ssp-tab" data-tab="window">${icon("panel",{size:16})}${t("share.windows")}</button>
           </div>
           <div class="ssp-grid"></div>
           ${audioAvailable
-            ? `<label class="ssp-audio-toggle">
+            ? `<label class="ssp-audio-toggle settings-check">
                  <input type="checkbox" id="ssp-audio" ${includeAudio ? "checked" : ""} />
                  <span>${t("share.sourceAudio")}</span>
                </label>`
             : ""}
           <footer class="ssp-footer">
-            <button class="ssp-cancel">${t("common.cancel")}</button>
-            <button class="ssp-confirm primary">${t("share.confirm")}</button>
+            <button type="button" class="ssp-cancel ghost">${t("common.cancel")}</button>
+            <button type="button" class="ssp-confirm primary">${icon("screen",{size:16})}${t("share.confirm")}</button>
           </footer>
         </div>
       `;

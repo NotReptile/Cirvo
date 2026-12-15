@@ -125,7 +125,7 @@ test("shared animated media follows speaking, hover, visibility, focus and reduc
   await expect.poll(fullSource).toBe("image/gif");
 });
 
-test("a live voice track drives the tile and sidebar and stops visual sampling in the background", async ({ page }) => {
+test("speech follows a live track on blur while GIFs and decorations stay paused", async ({ page }) => {
   await page.evaluate(async () => {
     const qa = (window as any).__CIRVO_QA__;
     const state = qa.state();
@@ -160,8 +160,11 @@ test("a live voice track drives the tile and sidebar and stops visual sampling i
   const types = () => avatars.evaluateAll(nodes => Promise.all(nodes.map(async img =>
     (await (await fetch((img as HTMLImageElement).src)).blob()).type)));
   await expect.poll(types).toEqual(["image/gif", "image/gif"]);
-  await expect(page.locator('[data-voice-inline-session="qa-session"]')).toHaveClass(/speaking/);
-  await expect(page.locator('[data-voice-inline-session="qa-session"] .avatar-pic')).toHaveCSS("outline-style", "solid");
+  const speaker = page.locator('[data-voice-inline-session="qa-session"]');
+  await expect(speaker).toHaveClass(/speaking/);
+  await expect(speaker).toHaveCSS("box-shadow", "none");
+  await expect(speaker).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(speaker.locator(".avatar-pic")).toHaveCSS("outline-style", "solid");
   const meter = () => page.evaluate(async () => {
     const path = "/src/app/ui/speakingState.ts";
     return (await import(path)).speakingState.speakingTimer !== null;
@@ -169,10 +172,144 @@ test("a live voice track drives the tile and sidebar and stops visual sampling i
   expect(await meter()).toBe(true);
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
   await expect.poll(types).toEqual(["image/png", "image/png"]);
-  expect(await meter()).toBe(false);
+  expect(await meter()).toBe(true);
   expect(await page.evaluate(() => (window as any).micFixture.track.enabled)).toBe(true);
+  const speaking = page.locator(':is([data-voice-tile="qa-session"],[data-voice-inline-session="qa-session"]).speaking');
+  await page.evaluate(() => (window as any).micFixture.track.enabled = false);
+  await expect(speaking).toHaveCount(0);
+  await page.evaluate(() => (window as any).micFixture.track.enabled = true);
+  await expect(speaking).toHaveCount(2);
+  await expect.poll(types).toEqual(["image/png", "image/png"]);
+  await expect(speaking.locator(".avatar-pic[data-motion-playing]")).toHaveCount(0);
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect.poll(types).toEqual(["image/gif", "image/gif"]);
   await page.evaluate(() => (window as any).micFixture.track.enabled = false);
   await expect.poll(types).toEqual(["image/png", "image/png"]);
 });
+
+for (const mode of ["voice", "call"]) {
+  test(`unfocused ${mode} follows each microphone across mute, redraw and teardown`, async ({page}) => {
+    await page.evaluate(async mode => {
+      const qa = (window as any).__CIRVO_QA__, state = qa.state();
+      const audio = new AudioContext();
+      await audio.resume();
+      const source = audio.createBufferSource();
+      source.buffer = audio.createBuffer(1, audio.sampleRate, audio.sampleRate);
+      const samples = source.buffer.getChannelData(0);
+      for (let i = 0; i < samples.length; i++) samples[i] = Math.random() - .5;
+      const stream = () => {
+        const output = audio.createMediaStreamDestination();
+        source.connect(output);
+        if (mode === "call") {
+          const video = document.createElement("canvas").captureStream(1);
+          output.stream.addTrack(video.getVideoTracks()[0]);
+        }
+        return output.stream;
+      };
+      source.loop = true;
+      source.start();
+      const own = stream(), peer = stream(), share = stream().getAudioTracks()[0];
+      const local = own.getAudioTracks()[0], remote = peer.getAudioTracks()[0];
+      local.enabled = false;
+      state.voiceVolumes["call-remote"] = 0;
+      let joined = true;
+      const manager = {
+        isActive: () => joined, getLocalStream: () => joined ? own : null,
+        getRemoteStream: () => joined ? peer : null,
+        getRemoteVideoStream: () => null, getLocalVideoStream: () => null,
+        getRemoteAudioTracks: () => ({ voice: remote, screen: share }),
+      };
+      if (mode === "voice") {
+        const {participantVolumes} = await import("/src/call/participantVolumes.ts");
+        participantVolumes.set("qa-user-1", "voice", 0);
+        participantVolumes.set("qa-user-1", "screen", 0);
+        state.selectedChannelId = "qa-voice";
+        state.voiceSnapshot = {
+          state:"active", channelId:"qa-voice", selfSessionId:"local", muted:false,
+          participants:[
+            {userId:state.me.id, username:state.me.username, sessionId:"local"},
+            {userId:"qa-user-1", username:"qa_user_1", sessionId:"remote"},
+          ],
+        };
+        qa.replaceVoiceManager({...manager, getSnapshot: () => state.voiceSnapshot});
+      } else {
+        state.callSnapshot = { state:"active", peerUserId:"qa-user-1", muted:false,
+          startedAt:Date.now(), via:"direct", cameraOn:true, screenSharing:false };
+        qa.replaceCallManager({...manager, getSnapshot: () => state.callSnapshot});
+      }
+      (window as any).speakers = { local, remote, share, close: () => {
+        joined = false;
+        state.voiceSnapshot = state.callSnapshot = null;
+        qa.render();
+        void audio.close();
+      }};
+      qa.render();
+      window.dispatchEvent(new Event("blur"));
+    }, mode);
+    const self = page.locator(mode === "voice"
+      ? ':is([data-voice-tile="local"],[data-voice-inline-session="local"]).speaking'
+      : ".call-video-tile.self.speaking");
+    const peer = page.locator(mode === "voice"
+      ? ':is([data-voice-tile="remote"],[data-voice-inline-session="remote"]).speaking'
+      : ":is(.call-bar-info,.call-video-tile.remote).speaking");
+    await expect(peer).toHaveCount(2);
+    await expect(self).toHaveCount(0);
+    if (mode === "call") await expect(page.locator(".call-bar-avatar-pic")).toHaveCSS("outline-style", "solid");
+    await page.evaluate(() => (window as any).__CIRVO_QA__.render());
+    await expect(peer).toHaveCount(2);
+    if (mode === "voice") {
+      for (const flag of ["selfMuted", "serverMuted", "serverDeafened"]) {
+        const suppress = (value: boolean) => page.evaluate(({ flag, value }) => {
+          const qa = (window as any).__CIRVO_QA__;
+          qa.state().voiceSnapshot.participants[1][flag] = value;
+          qa.render();
+        }, { flag, value });
+        await suppress(true);
+        await expect(peer).toHaveCount(0);
+        await suppress(false);
+        await expect(peer).toHaveCount(2);
+      }
+    }
+    await page.evaluate(() => {
+      const {local,remote} = (window as any).speakers;
+      remote.enabled = false;
+      local.enabled = true;
+    });
+    await expect(peer).toHaveCount(0);
+    if (mode === "call") await expect(page.locator(".call-bar-avatar-pic")).not.toHaveCSS("outline-style", "solid");
+    await expect(self).toHaveCount(mode === "voice" ? 2 : 1);
+    const mute = (value: boolean) => page.evaluate(({ mode, value }) => {
+      const qa = (window as any).__CIRVO_QA__;
+      const state = qa.state();
+      (mode === "voice" ? state.voiceSnapshot : state.callSnapshot).muted = value;
+      qa.render();
+    }, { mode, value });
+    await mute(true);
+    await expect(self).toHaveCount(0);
+    await mute(false);
+    await expect(self).toHaveCount(mode === "voice" ? 2 : 1);
+    // Hidden and blurred are distinct. A hidden document must drop stale
+    // highlights and resume from a fresh sample, with the tracks unchanged.
+    const hidden = (hidden: boolean) => page.evaluate(hidden => {
+      Object.defineProperty(document, "hidden", {configurable:true, value:hidden});
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+    const meter = () => page.evaluate(async () => {
+      const {speakingState} = await import("/src/app/ui/speakingState.ts");
+      return speakingState.speakingTimer !== null;
+    });
+    await hidden(true);
+    await expect(self).toHaveCount(0);
+    expect(await meter()).toBe(false);
+    expect(await page.evaluate(() => {
+      const {local,remote,share} = (window as any).speakers;
+      return [local.enabled,remote.enabled,share.enabled];
+    })).toEqual([true,false,true]);
+    await hidden(false);
+    await expect(self).toHaveCount(mode === "voice" ? 2 : 1);
+    await page.evaluate(() => (window as any).speakers.close());
+    expect(await meter()).toBe(false);
+    await page.goto("about:blank");
+    await page.close();
+  });
+}

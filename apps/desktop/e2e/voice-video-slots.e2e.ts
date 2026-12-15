@@ -94,6 +94,10 @@ test("mesh publishes both independent videos to a late peer and stops the exact 
       if (!local.cameraOn || !local.screenSharing) throw new Error("Both local videos must stay on");
       await receiver.join(channelId);
       const remote = (slot: "camera" | "screen") => receiver.getRemoteVideoStream("publisher", slot);
+      await until("camera and screen invitation", () => !!remote("camera") &&
+        receiver.getSnapshot().participants.some((p: any) => p.sessionId === "publisher" && p.screenSharing && p.watchingScreen === false));
+      if (remote("screen")) throw new Error("A late viewer must opt in before receiving a screen");
+      receiver.setScreenSubscription("publisher", true);
       await until("both remote videos", () => !!remote("camera") && !!remote("screen"));
       const initialCamera = remote("camera")!;
       const initialScreen = remote("screen")!;

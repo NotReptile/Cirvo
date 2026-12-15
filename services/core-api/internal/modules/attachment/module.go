@@ -356,6 +356,7 @@ func (m *Module) handleThumbnail(w http.ResponseWriter, r *http.Request) {
 //     даже если media ещё не приложена к сообщению (свежий аплоад);
 //  2. media приложена к сообщению в канале, который юзеру видим:
 //     эффективный channel.view разрешён общим ACL; для DM — участник канала.
+//  3. media сейчас используется в публичном профиле, оформлении сервера или эмодзи.
 //
 // При отсутствии доступа возвращаем false — вызывающий пишет 404, чтобы
 // не палить факт существования media.
@@ -381,6 +382,7 @@ func (m *Module) canAccess(ctx context.Context, mediaID, userID uuid.UUID, owner
 		   -- I.6: banner-картинка профиля — публично читаема (тот же scope,
 		   -- что и аватар: видна всем кто открывает профиль юзера).
 		   or exists (select 1 from users where banner_media_id = $1)
+		   or exists (select 1 from users where call_card_media_id = $1)
 		   -- H.2: иконка воркспейса — публично читаемая (видят все, кто
 		   -- получит инвайт-код; в self-host сценарии аудитория ограничена).
 		   or exists (select 1 from workspaces where avatar_media_id = $1)

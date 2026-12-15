@@ -71,12 +71,12 @@ function submenuButton(which: "roles" | "move", expanded: boolean): string {
   return `<button type="button" id="member-menu-${which}" class="channel-menu-item member-submenu-button" role="menuitem" aria-haspopup="menu" aria-expanded="${expanded}"${expanded ? ' aria-controls="member-context-flyout"' : ""} data-member-action="submenu" data-member-submenu="${which}">${escapeHtml(label)}${icon("chevron-down", { size: 15 })}</button>`;
 }
 
-function volume(userId: string, kind: "voice" | "screen"): string {
+function volume(userId: string, kind: "voice" | "screen" | "music"): string {
   const label = escapeHtml(t(`volume.${kind}`));
   const value = Math.round(participantVolumes.get(userId, kind) * 100);
   return `<div class="voice-volume-group">
     <div class="voice-volume-row"><span class="voice-volume-label">${label}</span><span class="voice-volume-value">${value}%</span></div>
-    <input type="range" min="0" max="200" step="1" value="${value}" class="voice-volume-slider" data-member-volume="${kind}" aria-label="${label}" />
+    <input type="range" min="0" max="${kind === "music" ? 100 : 200}" step="1" value="${value}" class="voice-volume-slider" data-member-volume="${kind}" aria-label="${label}" />
   </div>`;
 }
 
@@ -106,12 +106,12 @@ export function renderMemberContextMenu(): string {
     : submenu === "move" ? destinations.map(channel =>
       item("move", channel.name, `data-destination-id="${escapeHtml(channel.id)}" ${activity}`),
     ).join("") : "";
-  const profile = !bot || bot === "assistant" ? item("profile", t("menu.profile")) : "";
+  const profile = !bot || bot === "assistant" || bot === "music" ? item("profile", t("menu.profile")) : "";
   let contents = profile + (self || bot ? "" : item("dm", t("menu.dm")) + item("call", t("menu.call")));
   if (mention) contents += item("mention", t("menu.mention"));
   if (!bot) contents += item("copy-id", t("menu.copyid"));
   if (voice && !self) {
-    contents += (menu.screenOnly ? "" : volume(menu.userId, "voice")) +
+    contents += (menu.screenOnly ? "" : volume(menu.userId, bot === "music" ? "music" : "voice")) +
       (menu.screenOnly || participant?.screenSharing ? volume(menu.userId, "screen") : "") +
       checkItem("local-mute", t(isLocallyMuted ? "menu.voice.unlocalMute" : "menu.voice.localMute"), isLocallyMuted) +
       item("reset-volume", t("volume.reset"));

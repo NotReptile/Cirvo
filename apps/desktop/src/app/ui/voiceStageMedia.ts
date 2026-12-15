@@ -7,7 +7,7 @@ import { uiContext } from "../state";
 import { openCirvoScreenPip, supportsCirvoScreenPip } from "../tauriScreenPip";
 import { escapeHtml } from "../util/html";
 import { setTransientStatus } from "./helpers";
-import { selectChannel } from "./loaders";
+import { openWorkspaceChannel } from "./loaders";
 import { resolveVoiceAppearance } from "./profileAppearance";
 import { closeVoiceFullscreen } from "./voiceFullscreen";
 import { setStageContext } from "./voiceLayout";
@@ -26,8 +26,11 @@ const endedScreens = new Set<string>();
 
 export function getStageVideoStream(sessionId: string, slot: StageVideoSlot): MediaStream | null {
   const { voiceSnapshot } = uiContext.state;
-  if (!voiceSnapshot?.channelId || !voiceSnapshot.participants.some(p => p.sessionId === sessionId)) return null;
-  return sessionId === voiceSnapshot.selfSessionId
+  const participant = voiceSnapshot?.participants.find(p => p.sessionId === sessionId);
+  if (!voiceSnapshot?.channelId || !participant) return null;
+  const self = sessionId === voiceSnapshot.selfSessionId;
+  if (slot === "screen" && !self && participant.watchingScreen === false) return null;
+  return self
     ? uiContext.voiceMgr.getLocalVideoStream(slot)
     : uiContext.voiceMgr.getRemoteVideoStream(sessionId, slot);
 }
@@ -88,6 +91,21 @@ function closeStreamPip(sessionId: string): void {
   if (fallbackSession === sessionId) fallbackSession = null;
 }
 
+// Detach before the stage layout drops a stopped video. The same browser
+// element may otherwise keep the old stream alive until garbage collection.
+// The manager owns the media tracks; never stop a participant's camera/voice.
+export function stopWatchingScreen(sessionId: string): void {
+  if (sessionId === uiContext.state.voiceSnapshot?.selfSessionId) return;
+  closeStreamPip(sessionId);
+  endedScreens.delete(sessionId);
+  const selector = "video[data-voice-screen-video], video[data-floating-voice-screen]";
+  for (const video of uiContext.rootEl.querySelectorAll<HTMLVideoElement>(selector)) {
+    if ((video.dataset.voiceScreenVideo ?? video.dataset.floatingVoiceScreen) !== sessionId) continue;
+    video.pause();
+    bindStageVideo(video, null);
+  }
+}
+
 export function isScreenInPip(sessionId: string): boolean {
   return fallbackSession === sessionId || (nativeVideo?.dataset.pipSource === sessionId &&
     (cirvoPip?.sessionId === sessionId || document.pictureInPictureElement === nativeVideo));
@@ -102,6 +120,9 @@ export function closeVoicePip(): void {
 
 export function isStageScreenActive(sessionId: string, sharing: boolean): boolean {
   if (!sharing) return false;
+  const snapshot = uiContext.state.voiceSnapshot;
+  if (snapshot && sessionId !== snapshot.selfSessionId &&
+      snapshot.participants.some(p => p.sessionId === sessionId && p.watchingScreen === false)) return false;
   const track = getStageVideoStream(sessionId, "screen")?.getVideoTracks()[0];
   if (track?.readyState === "live") return true;
   return !track && !endedScreens.has(sessionId);
@@ -110,7 +131,7 @@ export function isStageScreenActive(sessionId: string, sharing: boolean): boolea
 function syncScreenLifecycle(): void {
   const snapshot = uiContext.state.voiceSnapshot;
   const shares = new Set(snapshot?.participants.filter(participant => participant.sessionId === snapshot.selfSessionId
-    ? snapshot.screenSharing : participant.screenSharing).map(participant => participant.sessionId));
+    ? snapshot.screenSharing : participant.screenSharing && participant.watchingScreen !== false).map(participant => participant.sessionId));
   for (const id of endedScreens) {
     if (!shares.has(id)) endedScreens.delete(id);
   }
@@ -121,6 +142,8 @@ function syncScreenLifecycle(): void {
     if (watchedTracks.has(track)) continue;
     watchedTracks.add(track);
     track.addEventListener("ended", () => {
+      const currentParticipant = uiContext.state.voiceSnapshot?.participants.find(p => p.sessionId === sid);
+      if (!currentParticipant || currentParticipant.watchingScreen === false) return;
       const current = getStageVideoStream(sid, "screen")?.getVideoTracks()[0];
       if (current && current !== track) return;
       endedScreens.add(sid);
@@ -297,13 +320,8 @@ export function attachVoiceOverlays(): void {
     const channelId = button.dataset.voicePreviewJump;
     if (!channelId || voiceRoom?.channelId !== channelId) return;
     const workspaceId = voiceRoom.workspaceId;
-    uiContext.state.dmMode = false;
     try {
-      if (uiContext.state.selectedWorkspaceId !== workspaceId) {
-        const { selectWorkspace } = await import("./session");
-        await selectWorkspace(workspaceId);
-      }
-      if (uiContext.state.channels.some(channel => channel.id === channelId)) await selectChannel(channelId);
+      await openWorkspaceChannel(workspaceId, channelId);
     } catch (error) {
       setTransientStatus(describeError(error));
     }

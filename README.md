@@ -8,26 +8,32 @@ English | [Русский](#cirvo-на-русском)
 [![desktop-check](https://github.com/NotReptile/Cirvo/actions/workflows/desktop-check.yml/badge.svg)](https://github.com/NotReptile/Cirvo/actions/workflows/desktop-check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Run Cirvo on a Linux server with Docker and connect with the Windows desktop app. One server can host multiple workspaces. Each workspace has its own channels, members and roles.
+Host Cirvo on Linux with Docker. Join from Windows, share a screen or start a listening session in a voice channel. One server can host multiple workspaces with separate channels, members and roles.
 
-Cirvo is in early development. See the [changelog](CHANGELOG.md#changelog) for release notes.
+**[Download the stable client](https://github.com/NotReptile/Cirvo/releases/latest)** · [Try 0.8.0-alpha.7](https://github.com/NotReptile/Cirvo/releases/tag/v0.8.0-alpha.7) · [Host a server](docs/runbooks/single-node.en.md) · [Changelog](CHANGELOG.md#changelog)
 
-![Cirvo chat over a mountain lake in the Prism theme](docs/images/prism-chat.png)
+## Inside the 0.8 preview
 
-![A shared screen above two cameras, with the floating music player and its queue](docs/images/voice-studio.webp)
+The screenshots show the Windows interface with a fictional community, Sunset Radio. New installations start with the Horizon theme. Updates keep your current look.
 
-The listening room shows the same queue to everyone. Select a queued track and press **Play now** to hear it immediately. The other tracks keep their places.
+![A conversation in Sunset Radio with reactions, shared artwork and a voice channel](docs/images/chat-en.webp)
 
-The demo workspace uses Prism with a custom background, 25% panel opacity and no blur. New installations start with Eclipse.
+| Choose which screens to watch | Listen together in a shared queue |
+| --- | --- |
+| [![A shared screen above personal call cards](docs/images/stream-en.webp)](docs/images/stream-en.webp) | [![The floating player with a music library and a five-track queue](docs/images/music-en.webp)](docs/images/music-en.webp) |
 
 <details>
-<summary>More screenshots from the demo</summary>
+<summary>Explore call cards, profiles, themes and server settings</summary>
 
-![An assistant reply with a heading, list and code block in the demo chat](docs/images/prism-assistant.png)
-
-![Mira’s member profile in the Luma Studio demo workspace](docs/images/prism-profile.png)
+| Voice channel | Profile preview |
+| --- | --- |
+| [![Members with custom backgrounds and a music bot in a voice channel](docs/images/voice-en.webp)](docs/images/voice-en.webp) | [![Editing a profile with a live preview and style collection](docs/images/profile-en.webp)](docs/images/profile-en.webp) |
+| **Appearance** | **Server settings** |
+| [![The light Sakura theme and wallpaper controls](docs/images/appearance-en.webp)](docs/images/appearance-en.webp) | [![Sunset Radio settings with tabs for roles, members and invites](docs/images/admin-en.webp)](docs/images/admin-en.webp) |
 
 </details>
+
+To try the preview on an existing server, back up your data and follow the [0.8 upgrade guide](docs/runbooks/single-node.en.md#upgrade-to-08). The new server needs database migrations through `000070`.
 
 ## Features
 
@@ -36,13 +42,13 @@ The demo workspace uses Prism with a custom background, 25% panel opacity and no
 - **Server administration.** Channel access, roles, expiring invitations, an audit log, attachment limits, storage quotas and administrator-created accounts with temporary passwords.
 - **Windows desktop.** Profiles, presence, keyboard shortcuts and signed application updates provided by the server operator.
 
-You can use an image or video as your background, customize your profile, paste attachments into chat, and fold, copy or save code blocks. The owner can enable two bots. Mention `@assistant:` in a text channel to ask the assistant a question. In a voice channel, open **Music** to search the library and any online catalogs enabled by the owner. See the [Windows client guide](docs/runbooks/windows-client.md) and [bot setup](docs/runbooks/single-node.md#боты).
+You can use an image or video as your background, customize your profile, paste attachments into chat, and fold, copy or save code blocks. The owner can enable two bots. Mention `@assistant:` in a text channel to ask the assistant a question. In a voice channel, open **Music** to search the library and any online catalogs enabled by the owner. See the [Windows client guide](docs/runbooks/windows-client.en.md) and [bot setup](docs/runbooks/single-node.en.md#bots).
 
 ## Privacy and hosting
 
 Your server stores messages, files and accounts and enforces access through workspace roles and channel permissions. A configured HTTPS deployment protects API and WebSocket traffic in transit. The server and its operator remain part of the trust model. The Windows client stores session credentials in Windows Credential Manager, and local wallpaper files stay on the device.
 
-The server owner chooses whether to enable the assistant and where inference runs. Cirvo handles each request separately. It sends the text after `@assistant:` and a fixed system prompt to the configured provider, then stores the reply in the same channel. Channel history, earlier answers and attachments stay on the server. An external provider handles the question under its own data policy. Optional external music catalogs receive search queries. See the [security model](docs/security/overview.md) and [bot setup](docs/runbooks/single-node.md#боты).
+The server owner chooses whether to enable the assistant and where inference runs. Cirvo handles each request separately. It sends the text after `@assistant:` and a fixed system prompt to the configured provider, then stores the reply in the same channel. Channel history, earlier answers and attachments stay on the server. An external provider handles the question under its own data policy. Optional external music catalogs receive search queries. See the [security model](docs/security/overview.en.md) and [bot setup](docs/runbooks/single-node.en.md#bots).
 
 ## Architecture
 
@@ -54,7 +60,7 @@ The server owner chooses whether to enable the assistant and where inference run
 | `services/sfu` | Go SFU (pion) for group voice and video | 8095, media on UDP 50000 |
 | `services/worker` | Go background jobs: previews, retention, notifications | - |
 
-The Compose stack uses PostgreSQL for application data, Redis for events and MinIO for files. Caddy serves HTTPS and proxies HTTP and WebSocket traffic. The SFU and coturn handle media traffic. See the [media path](docs/architecture/realtime-and-calls.md).
+The Compose stack uses PostgreSQL for application data, Redis for events and MinIO for files. Caddy serves HTTPS and proxies HTTP and WebSocket traffic. The SFU and coturn handle media traffic. See the [media path](docs/architecture/realtime-and-calls.en.md).
 
 ## Quick start
 
@@ -74,7 +80,7 @@ Set `POSTGRES_PASSWORD`, `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD`, `CIRVO_JWT_SE
 
 Ports to open: `80/tcp`, `443/tcp`, `3478/tcp+udp`, `49160-49200/udp` and `50000/udp`.
 
-See the [single-node runbook](docs/runbooks/single-node.md) for configuration, verification and upgrades (in Russian).
+See the [single-node runbook](docs/runbooks/single-node.en.md) for configuration, verification and upgrades.
 
 ### Develop locally
 
@@ -101,7 +107,7 @@ The [local development runbook](docs/runbooks/local-development.en.md) explains 
 
 ## Desktop client
 
-On 64-bit Windows 10 or 11, install `Cirvo_<version>_x64-setup.exe` from [GitHub Releases](https://github.com/NotReptile/Cirvo/releases) and enter your server address, for example `chat.example.com`. SmartScreen may show a publisher warning. See the [installation guide](docs/runbooks/windows-client.md) for installer verification, certificates and signed updates.
+On Windows 10 or 11 (x64), open the [stable release](https://github.com/NotReptile/Cirvo/releases/latest) or the [0.8 preview](https://github.com/NotReptile/Cirvo/releases/tag/v0.8.0-alpha.7). Download and run the file ending in `x64-setup.exe` under **Assets**. Enter your server address, for example `chat.example.com`. SmartScreen may show a publisher warning. See the [installation guide](docs/runbooks/windows-client.en.md) for installer verification, certificates and signed updates.
 
 ### Build the Windows client
 
@@ -110,7 +116,7 @@ Run the following from the repository root.
 ```bash
 npm ci
 npm run build:desktop                           # web bundle
-npm --workspace apps/desktop run tauri build    # Windows exe; needs Rust and a signing key
+npm --workspace apps/desktop run tauri build -- --bundles nsis  # Windows installer, requires Rust and an updater signing key
 ```
 
 ## Repository layout
@@ -175,26 +181,32 @@ Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 [![desktop-check](https://github.com/NotReptile/Cirvo/actions/workflows/desktop-check.yml/badge.svg)](https://github.com/NotReptile/Cirvo/actions/workflows/desktop-check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Установите сервер Cirvo на Linux через Docker и подключитесь в приложении для Windows. На одном сервере может быть несколько рабочих пространств со своими каналами, участниками и ролями.
+Запустите Cirvo на Linux через Docker. Подключайтесь с Windows, показывайте экран и слушайте музыку вместе в голосовом канале. На одном сервере можно создать несколько пространств со своими каналами, участниками и ролями.
 
-Проект на раннем этапе развития. Что вошло в каждый выпуск, смотрите в [журнале изменений](CHANGELOG.md#история-изменений).
+**[Скачать стабильный клиент](https://github.com/NotReptile/Cirvo/releases/latest)** · [Попробовать 0.8.0-alpha.7](https://github.com/NotReptile/Cirvo/releases/tag/v0.8.0-alpha.7) · [Установить сервер](docs/runbooks/single-node.md) · [Журнал изменений](CHANGELOG.md#история-изменений)
 
-![Чат Cirvo на фоне горного озера в теме «Призма»](docs/images/prism-chat.png)
+## Как выглядит предварительная версия 0.8
 
-![Демонстрация экрана, две камеры и плавающий плеер с очередью в голосовом канале](docs/images/voice-studio.webp)
+На снимках показан интерфейс для Windows на примере вымышленного сообщества Sunset Radio. При первом запуске выбрана тема «Горизонт». При обновлении сохраняется ваше оформление.
 
-У всех в голосовом канале общая очередь. Чтобы сразу послушать выбранный трек, нажмите **Воспроизвести сейчас** на его карточке. Остальные треки сохранят свои места.
+![Переписка в Sunset Radio с реакциями, обложкой плейлиста и голосовым каналом](docs/images/chat-ru.webp)
 
-В демонстрационном пространстве выбрана «Призма» с личным фоном. Непрозрачность панелей — 25%, размытие — 0 пикселей. При первом запуске выбрана тема «Затмение».
+| Выбирайте, чьи экраны смотреть | Слушайте музыку вместе |
+| --- | --- |
+| [![Демонстрация экрана и личные карточки участников](docs/images/stream-ru.webp)](docs/images/stream-ru.webp) | [![Плавающий плеер с медиатекой и очередью из пяти треков](docs/images/music-ru.webp)](docs/images/music-ru.webp) |
 
 <details>
-<summary>Другие снимки демо</summary>
+<summary>Карточки звонка, профиль, темы и настройки сервера</summary>
 
-![Ответ ассистента с заголовком, списком и блоком кода](docs/images/prism-assistant.png)
-
-![Карточка Миры на демонстрационном сервере Luma Studio](docs/images/prism-profile.png)
+| Голосовой канал | Предпросмотр профиля |
+| --- | --- |
+| [![Участники со своими фонами и музыкальный бот в голосовом канале](docs/images/voice-ru.webp)](docs/images/voice-ru.webp) | [![Редактор профиля с предпросмотром и коллекцией стилей](docs/images/profile-ru.webp)](docs/images/profile-ru.webp) |
+| **Оформление** | **Настройки сервера** |
+| [![Светлая тема «Сакура» и управление фоном](docs/images/appearance-ru.webp)](docs/images/appearance-ru.webp) | [![Настройки Sunset Radio с вкладками ролей, участников и приглашений](docs/images/admin-ru.webp)](docs/images/admin-ru.webp) |
 
 </details>
+
+Чтобы попробовать предварительную версию на действующем сервере, сделайте резервную копию и следуйте [инструкции по обновлению до 0.8](docs/runbooks/single-node.md#обновление-до-08). Для запуска сервера нужны миграции по `000070` включительно.
 
 ## Возможности
 
@@ -268,7 +280,7 @@ npm run dev:desktop      # dev-сервер Vite на http://127.0.0.1:1420
 
 ## Десктоп-клиент
 
-На 64-битной Windows 10 или 11 установите `Cirvo_<версия>_x64-setup.exe` из [GitHub Releases](https://github.com/NotReptile/Cirvo/releases) и введите адрес сервера, например `chat.example.com`. SmartScreen может показать предупреждение об издателе. Проверка установщика, сертификаты и подписанные обновления описаны в [руководстве по клиенту Windows](docs/runbooks/windows-client.md).
+На Windows 10 или 11 (x64) откройте [стабильный выпуск](https://github.com/NotReptile/Cirvo/releases/latest) или [предварительную версию 0.8](https://github.com/NotReptile/Cirvo/releases/tag/v0.8.0-alpha.7). В разделе **Assets** скачайте и запустите файл с окончанием `x64-setup.exe`. Введите адрес своего сервера, например `chat.example.com`. SmartScreen может показать предупреждение об издателе. Проверка установщика, сертификаты и подписанные обновления описаны в [руководстве по клиенту Windows](docs/runbooks/windows-client.md).
 
 ### Сборка клиента Windows
 
@@ -277,7 +289,7 @@ npm run dev:desktop      # dev-сервер Vite на http://127.0.0.1:1420
 ```bash
 npm ci
 npm run build:desktop                           # web-бандл
-npm --workspace apps/desktop run tauri build    # exe для Windows; нужны Rust и ключ подписи
+npm --workspace apps/desktop run tauri build -- --bundles nsis  # установщик Windows, нужны Rust и ключ подписи обновлений
 ```
 
 ## Структура репозитория

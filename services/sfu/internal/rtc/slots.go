@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/pion/webrtc/v4"
 )
 
 // PublishedSlots lists the WebRTC track IDs in a publisher's offer. A nil
@@ -31,6 +32,16 @@ type slotState struct {
 	Slots        PublishedSlots `json:"slots"`
 }
 
+// Older publishers have no slots. An unidentified microphone or camera is
+// never silenced just because the viewer has opted out of screen sharing.
+func (s PublishedSlots) isScreen(track webrtc.TrackLocal) bool {
+	id := s.Screen
+	if track.Kind() == webrtc.RTPCodecTypeAudio {
+		id = s.ScreenAudio
+	}
+	return id != nil && *id == track.ID()
+}
+
 func (r *Room) isScreenTrack(owner uuid.UUID, trackID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -52,8 +63,16 @@ func (r *Room) updateSlots(p *Peer, slots PublishedSlots) {
 	r.slotStates[p.sessionID] = state
 	subscribers := r.othersLocked(p.sessionID)
 	var stopped []*publishedTrack
+	var resumed []*publishedTrack
 	for key, track := range r.tracks {
-		if track.owner != p.sessionID || track.remote == nil || slots.has(track.local.ID()) {
+		if track.owner != p.sessionID || track.remote == nil {
+			continue
+		}
+		if slots.has(track.local.ID()) {
+			screen := slots.isScreen(track.local)
+			if track.screen.Swap(screen) && !screen && track.keyframe != nil {
+				resumed = append(resumed, track)
+			}
 			continue
 		}
 		delete(r.tracks, key)
@@ -63,6 +82,9 @@ func (r *Room) updateSlots(p *Peer, slots PublishedSlots) {
 		stopped = append(stopped, track)
 	}
 	r.mu.Unlock()
+	for _, track := range resumed {
+		r.requestOnResume(track)
+	}
 	for _, track := range stopped {
 		_ = track.remote.SetReadDeadline(time.Now())
 	}

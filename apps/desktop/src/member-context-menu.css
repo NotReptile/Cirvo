@@ -47,11 +47,6 @@
   overscroll-behavior: contain;
 }
 
-[data-layered-theme] .voice-volume-menu:is(.member-context-menu, .member-context-submenu) {
-  background: color-mix(in srgb, var(--bg-elev) 74%, var(--prism-pane));
-  backdrop-filter: blur(var(--panel-blur));
-}
-
 .member-context-menu .channel-menu-header {
   margin: 0 3px 4px;
   padding: 6px 6px 9px;
@@ -83,7 +78,7 @@
 }
 
 .member-context-menu .channel-menu-item:is([data-member-action="server-mute"], [data-member-action="server-deafen"], .danger) {
-  color: var(--danger);
+  color: var(--danger-text);
 }
 
 :is(.member-context-menu, .member-context-submenu) .channel-menu-item:disabled {

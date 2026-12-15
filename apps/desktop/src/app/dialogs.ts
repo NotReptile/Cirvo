@@ -1,4 +1,5 @@
 import { t } from "./i18n";
+import { icon, type IconName } from "./icons";
 import { escapeHtml } from "./util/html";
 // K.8: стилизованные confirm/prompt вместо browser-нативных. Живут в
 // отдельном DOM-контейнере поверх всего приложения, не требуют
@@ -24,6 +25,8 @@ interface BaseOpts {
 }
 
 export interface ConfirmOpts extends BaseOpts {
+  focusCancel?: boolean;
+  icon?: IconName;
   // typed-confirm: юзер должен ввести точную строку перед тем как кнопка
   // «Удалить» станет активной. Используется для необратимых операций.
   confirmText?: string;
@@ -37,6 +40,17 @@ export interface PromptOpts extends BaseOpts {
   // Простая валидация — возвращает строку-ошибку или null. Вызывается
   // на каждом keyup; кнопка «OK» дисэйблится пока ошибка.
   validate?: (v: string) => string | null;
+}
+
+// Keep the backdrop interactive until fade-out ends, so clicks cannot
+// reach the page underneath. Don't refocus a closing or covered dialog.
+function focusOnOpen(host: HTMLDivElement, target: HTMLElement, select = false): void {
+  setTimeout(() => {
+    if (host.parentElement?.lastElementChild !== host || host.classList.contains("dlg-fade-out") ||
+        host.contains(document.activeElement)) return;
+    target.focus();
+    if (select && target instanceof HTMLInputElement) target.select();
+  }, 0);
 }
 
 function close(host: HTMLDivElement, onClosed: () => void): void {
@@ -54,7 +68,9 @@ export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
     host.className = "dlg-backdrop";
     const needTyped = !!opts.confirmText;
     host.innerHTML = `
-      <div class="dlg-card" role="dialog" aria-modal="true">
+      <div class="dlg-card${opts.icon ? " dlg-with-icon" : ""}" role="dialog" aria-modal="true"
+        aria-label="${escapeHtml(opts.title)}"${opts.body ? ` aria-description="${escapeHtml(opts.body)}"` : ""}>
+        ${opts.icon ? `<span class="dlg-icon" aria-hidden="true">${icon(opts.icon, { size: 21 })}</span>` : ""}
         <h3 class="dlg-title">${escapeHtml(opts.title)}</h3>
         ${opts.body ? `<p class="dlg-body">${escapeHtml(opts.body)}</p>` : ""}
         ${needTyped
@@ -91,7 +107,11 @@ export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
       if (e.key === "Escape") {
         e.preventDefault();
         finish(false);
-      } else if (e.key === "Enter" && !typedInput && !confirmBtn.disabled) {
+      } else if (e.key === "Enter" && document.activeElement === cancelBtn) {
+        e.preventDefault();
+        finish(false);
+      } else if (e.key === "Enter" && !typedInput && !confirmBtn.disabled &&
+          (!opts.focusCancel || document.activeElement === confirmBtn)) {
         e.preventDefault();
         finish(true);
       }
@@ -108,10 +128,8 @@ export function confirmDialog(opts: ConfirmOpts): Promise<boolean> {
           finish(true);
         }
       });
-      setTimeout(() => typedInput.focus(), 0);
-    } else {
-      setTimeout(() => confirmBtn.focus(), 0);
     }
+    focusOnOpen(host, typedInput ?? (opts.focusCancel ? cancelBtn : confirmBtn));
 
     requestAnimationFrame(() => card.classList.add("dlg-card-in"));
   });
@@ -194,10 +212,7 @@ export function promptDialog(opts: PromptOpts): Promise<string | null> {
     };
     document.addEventListener("keydown", onKey, true);
 
-    setTimeout(() => {
-      input.focus();
-      if (!opts.multiline && input instanceof HTMLInputElement) input.select();
-    }, 0);
+    focusOnOpen(host, input, !opts.multiline);
     requestAnimationFrame(() => card.classList.add("dlg-card-in"));
   });
 }

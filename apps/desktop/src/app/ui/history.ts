@@ -4,6 +4,7 @@ import { uiContext } from "../state";
 import type { Message } from "../types";
 import { setTransientStatus } from "./helpers";
 import { updateMessageList } from "./messageList";
+import { withoutDeletedThread } from "./threadState";
 
 const gaps = new Set<string>();
 const missingOriginals = new Map<string, "deleted" | "unavailable">();
@@ -25,6 +26,10 @@ export function beginInitialHistory(channelId: string): InitialHistory {
 
 export function isCurrentInitialHistory(request: InitialHistory): boolean {
   return request === initialHistory && request.channelId === uiContext.state.selectedChannelId;
+}
+
+export function loadingHistory(): boolean {
+  return !!initialHistory && isCurrentInitialHistory(initialHistory);
 }
 
 export function abandonInitialHistory(request: InitialHistory): void {
@@ -60,6 +65,7 @@ export function updateHistoryMessage(id: string, update: (message: Message) => M
   uiContext.state.messages = uiContext.state.messages.map(message => message.id === id ? update(message) : message);
 }
 function refreshReply(message: Message): Message {
+  message = withoutDeletedThread(message);
   const reply = message.replyTo;
   const missing = reply && missingOriginals.get(reply.messageId);
   if (!reply || !missing || reply.deleted || reply.unavailable && missing === "unavailable") return message;

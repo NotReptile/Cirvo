@@ -183,13 +183,18 @@ func (m *Module) transition(ctx context.Context, actor, sessionID, sourceID, cha
 	if moving {
 		owner = old.owner
 	}
+	// A user switching channels keeps the same switches, including a move by a
+	// moderator. A fresh client sharing this login must not inherit them.
+	preserveAudio := oldActive && owner != nil && old.owner != nil && *owner == *old.owner
 	next := membership{channelID: channelID, workspaceID: *workspaceID, owner: owner}
 	err = tx.QueryRow(ctx, `insert into channel_participants (channel_id, user_id, session_id, lease_owner, lease_expires_at)
 		values ($1, $2, $3, $4, case when $5 then clock_timestamp() + $6::integer * interval '1 second' end)
 		on conflict (session_id) do update set channel_id = excluded.channel_id, membership_id = excluded.membership_id,
-		joined_at = clock_timestamp(), lease_owner = excluded.lease_owner, lease_expires_at = excluded.lease_expires_at
+		joined_at = clock_timestamp(), lease_owner = excluded.lease_owner, lease_expires_at = excluded.lease_expires_at,
+		self_muted = $7 and channel_participants.self_muted, self_deafened = $7 and channel_participants.self_deafened,
+		audio_revision = 0
 		returning membership_id, joined_at`, channelID, userID, sessionID, owner, owner != nil || moving && oldLease != nil,
-		int(voicemembership.Lifetime/time.Second)).Scan(&next.id, &next.joinedAt)
+		int(voicemembership.Lifetime/time.Second), preserveAudio).Scan(&next.id, &next.joinedAt)
 	if err != nil {
 		return joinResponse{}, err
 	}
@@ -207,7 +212,8 @@ func (m *Module) transition(ctx context.Context, actor, sessionID, sourceID, cha
 		})
 	}
 	m.broadcast("voice.joined", next.workspaceID, channelID, participantEnvelope{
-		ChannelID: response.ChannelID, UserID: response.Self.UserID, SessionID: response.Self.SessionID,
+		AudioStatus: response.Self.AudioStatus,
+		ChannelID:   response.ChannelID, UserID: response.Self.UserID, SessionID: response.Self.SessionID,
 		voicePolicy: response.Self.voicePolicy, MembershipID: next.id.String(), Username: response.Self.Username,
 		DisplayName: response.Self.DisplayName, JoinedAt: response.Self.JoinedAt,
 	})

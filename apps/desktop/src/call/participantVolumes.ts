@@ -1,13 +1,24 @@
 // Локальные громкости участников голосового канала. Хранятся на этом клиенте
 // по userId (не по sessionId: sessionId меняется при каждом входе в канал).
-// Два независимых регулятора: голос участника и звук его демонстрации экрана.
-// Диапазон 0..2 (0–200%). Значение по умолчанию 1 (100%) — ключ не хранится.
+// Голос и экран независимы (0–200%). Для музыки храним положение регулятора
+// от 0 до 1. Перевод в коэффициент усиления происходит только в аудиографе.
 
-export type VolumeKind = "voice" | "screen";
+export type VolumeKind = "voice" | "screen" | "music";
 
 export const VOLUME_MIN = 0;
 export const VOLUME_MAX = 2;
 export const VOLUME_DEFAULT = 1;
+export const MUSIC_DEFAULT = 0.38;
+
+// 38% даёт примерно прежние 2%, 47% — 5%. Тихая часть шкалы имеет
+// мелкий шаг без потери точности из-за округления линейного коэффициента.
+export function musicGain(position: number): number {
+  return Math.min(1, Math.max(0, Number.isFinite(position) ? position : MUSIC_DEFAULT)) ** 4;
+}
+
+function musicPosition(value: number): number {
+  return Number.isFinite(value) ? Math.min(1, clampVolume(value)) : MUSIC_DEFAULT;
+}
 
 const STORAGE_KEY = "rucord.participantVolumes.v1";
 
@@ -34,9 +45,9 @@ function parseStored(raw: string | null): Record<string, Entry> {
     for (const [userId, value] of Object.entries(parsed as Record<string, unknown>)) {
       if (!value || typeof value !== "object") continue;
       const entry: Entry = {};
-      for (const kind of ["voice", "screen"] as const) {
+      for (const kind of ["voice", "screen", "music"] as const) {
         const v = (value as Record<string, unknown>)[kind];
-        if (typeof v === "number" && Number.isFinite(v)) entry[kind] = clampVolume(v);
+        if (typeof v === "number" && Number.isFinite(v)) entry[kind] = kind === "music" ? musicPosition(v) : clampVolume(v);
       }
       if ((value as Record<string, unknown>).muted === true) entry.muted = true;
       if (Object.keys(entry).length) out[userId] = entry;
@@ -78,14 +89,23 @@ export function createParticipantVolumeStore(storage: VolumeStorage | null) {
 
   return {
     get(userId: string, kind: VolumeKind): number {
-      return load()[userId]?.[kind] ?? VOLUME_DEFAULT;
+      const entry = load()[userId];
+      if (kind !== "music") return entry?.[kind] ?? VOLUME_DEFAULT;
+      // Учитываем старую ручную настройку только для подтверждённого бота.
+      // Округление вниз не делает запись громче после обновления клиента.
+      return entry?.music ?? (entry?.voice === undefined ? MUSIC_DEFAULT
+        : Math.floor(Math.min(1, entry.voice) ** 0.25 * 100) / 100);
     },
     set(userId: string, kind: VolumeKind, value: number): void {
       const data = load();
-      const clamped = clampVolume(value);
       const entry: Entry = { ...(data[userId] ?? {}) };
-      if (clamped === VOLUME_DEFAULT) delete entry[kind];
-      else entry[kind] = clamped;
+      if (kind === "music") {
+        entry.music = musicPosition(value);
+      } else {
+        const clamped = clampVolume(value);
+        if (clamped === VOLUME_DEFAULT) delete entry[kind];
+        else entry[kind] = clamped;
+      }
       setEntry(userId, entry);
     },
     isMuted(userId: string): boolean {

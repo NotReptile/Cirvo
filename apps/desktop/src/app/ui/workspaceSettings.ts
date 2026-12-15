@@ -1,107 +1,225 @@
-import {chooseImageFile} from "../imageCrop";
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
-import { sessionMediaCache } from "../mediaCache";
 import { t } from "../i18n";
+import { resolveUserPresence } from "../presence";
+import { icon, type IconName } from "../icons";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import type {
-  Me,
-  PendingUpload,
-  Workspace,
-  WorkspaceRole,
-  WorkspaceSettingsTab,
-} from "../types";
+import type { Workspace, WorkspaceRole, WorkspaceSettingsState, WorkspaceSettingsTab } from "../types";
 import { escapeHtml } from "../util/html";
-import { setTransientStatus } from "./helpers";
-import { updateSettingsProfilePreview } from "./profileSettings";
+import { announceAction } from "./helpers";
 import { selectWorkspace } from "./session";
 import { renderAvatar } from "./shell";
-import { isAssistantWorkspaceRole, openWorkspaceRolesModal, renderWorkspaceRolesModal } from "./workspaceRoles";
-import { canWorkspace, unavailablePermissionsModal } from "./capabilities";
+import { guardRoleExit, isAssistantWorkspaceRole, openWorkspaceRolesModal, renderWorkspaceRolesModal } from "./workspaceRoles";
+import { canWorkspace, unavailablePermissionsModal, workspaceCapabilities } from "./capabilities";
+import { bindMemberSearch, memberSearch, noMembers } from "./communityMemberSearch";
+import { changeBar, changesCopy, confirmChanges, failedChanges, resetEditedControls, updateChangeBar } from "./settingsChanges";
+import { memberCountLabel, memberRoleLabel, renderMemberRow } from "./members";
+import { loadInvites, loadMembers } from "./loaders";
+import { renderInvitePanel } from "./channelView";
+import { StagedImage } from "./stagedImage";
+import { profileCopy } from "./profileSettingsCopy";
+import { bindManagementNavigation, deletionPanel, managementPanel } from "./managementPanel";
+
+type WorkspaceDraft = {
+  state: WorkspaceSettingsState;
+  name: string;
+  welcome: string;
+  avatar?: StagedImage | null;
+  memberRole?: string;
+  pending?: boolean;
+};
+
+let draft: WorkspaceDraft | undefined;
+
+function releaseDraft(): void {
+  draft?.avatar?.dispose();
+  draft = undefined;
+}
+
+function workspaceDraft(ws: Workspace): WorkspaceDraft {
+  const state = uiContext.state.workspaceSettings;
+  if (draft?.state !== state) {
+    releaseDraft();
+    draft = { state, name: ws.name, welcome: ws.welcomeChannelId ?? "" };
+  }
+  return draft;
+}
+
+function current(model: WorkspaceDraft): boolean {
+  return uiContext.state.modal === "workspaceSettings" && uiContext.state.workspaceSettings === model.state && draft === model;
+}
+
+function isDirty(model: WorkspaceDraft): boolean {
+  return model.state.draftName.trim() !== model.name || model.state.draftWelcome !== model.welcome || model.avatar !== undefined;
+}
+
+function resetWorkspace(model: WorkspaceDraft): void {
+  model.state.draftName = model.name;
+  model.state.draftWelcome = model.welcome;
+  model.state.error = null;
+  model.avatar?.dispose();
+  delete model.avatar;
+}
+
+export function guardWorkspaceExit(next: () => void): void {
+  const model = draft;
+  if (!model || !current(model)) { next(); return; }
+  if (model.state.saving || model.pending) return;
+  if (model.state.tab === "roles") { guardRoleExit(next); return; }
+  if (!isDirty(model)) { next(); return; }
+  confirmChanges({
+    current: () => current(model),
+    discard: () => resetWorkspace(model),
+    save: () => saveWorkspace(model),
+    next,
+  });
+}
+
+function available(tab: WorkspaceSettingsTab, ws: Workspace): boolean {
+  if (tab === "delete") return canWorkspace("workspace.delete", ws.id);
+  if (tab === "roles") return canWorkspace("role.manage", ws.id);
+  if (tab === "invites") return ws.id === uiContext.state.selectedWorkspaceId && canWorkspace("invite.manage", ws.id);
+  if (tab === "members") return ws.id === uiContext.state.selectedWorkspaceId;
+  return true;
+}
+
+const tabIcons: Record<WorkspaceSettingsTab, IconName> = {
+  overview: "sliders", roles: "shield", members: "users", invites: "user-plus", delete: "trash",
+};
 
 export function renderWorkspaceSettingsModal(): string {
-  const wsSet = uiContext.state.workspaceSettings;
-  const ws = uiContext.state.workspaces.find((w) => w.id === wsSet.workspaceId);
-  if (!ws) return "";
-  if (!canWorkspace("workspace.update", ws.id)) return unavailablePermissionsModal();
-  const isOwner = canWorkspace("workspace.delete", ws.id);
-  const tabs = uiContext.WS_TABS.filter((tab) =>
-    (tab.id !== "delete" || isOwner) && (tab.id !== "roles" || canWorkspace("role.manage", ws.id)));
-  const tabBar = tabs
-    .map((tab) => {
-      const active = tab.id === wsSet.tab ? " active" : "";
-      const danger = tab.id === "delete" ? " danger" : "";
-      return `<button class="ws-settings-tab${active}${danger}" data-ws-tab="${tab.id}">${escapeHtml(t(tab.labelKey))}</button>`;
-    })
-    .join("");
-  let body = "";
-  if (!tabs.some((tab) => tab.id === wsSet.tab) || wsSet.tab === "overview") body = renderWSOverviewTab(ws);
-  else if (wsSet.tab === "roles") body = renderWorkspaceRolesModal(true);
-  else if (wsSet.tab === "delete") body = renderWSDeleteTab(ws);
-  const errBlock = wsSet.error
-    ? `<div class="modal-error">${escapeHtml(wsSet.error)}</div>`
-    : "";
-  return `
-    <input id="ws-settings-avatar-input" type="file" accept="image/*" hidden />
-    <div class="modal-backdrop" data-modal-close>
-      <div class="modal ws-settings-modal" role="dialog">
-        <div class="modal-header">
-          <h3>${t("modal.wssettings")} · ${escapeHtml(ws.name)}</h3>
-          <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">✕</button>
-        </div>
-        <div class="ws-settings-shell">
-          <nav class="ws-settings-tabs">${tabBar}</nav>
-          <div class="ws-settings-body">
-            ${body}
-            ${errBlock}
-          </div>
-        </div>
-      </div>
+  const state = uiContext.state.workspaceSettings;
+  const ws = uiContext.state.workspaces.find(w => w.id === state.workspaceId);
+  if (!ws || !canWorkspace("workspace.update", ws.id)) return unavailablePermissionsModal();
+  const model = workspaceDraft(ws);
+  const tabs = uiContext.WS_TABS.filter(tab => available(tab.id, ws));
+  if (!tabs.some(tab => tab.id === state.tab)) state.tab = "overview";
+  const content = () => {
+    switch (state.tab) {
+      case "overview": return renderWSOverviewTab(ws);
+      case "roles": return renderWorkspaceRolesModal(true);
+      case "members": return workspacePeople(ws);
+      case "invites": return `<section class="settings-section management-invites">
+          ${renderInvitePanel()}
+        </section>`;
+      case "delete": return renderWSDeleteTab(ws);
+    }
+  };
+  const busy = state.saving || !!model.pending;
+  return managementPanel({
+    kind: "workspace", name: ws.name, createdAt: ws.createdAt, glyph: icon("server", {size: 20}),
+    current: state.tab, tabs, icons: tabIcons, busy, body: content(), error: state.error,
+    footer: state.tab === "overview" ? changeBar("ws-settings-save", isDirty(model), busy) : "",
+  });
+}
+
+function workspacePeople(ws: Workspace): string {
+  const { members, membersLoading, wsRoles } = uiContext.state;
+  if (membersLoading) return `<span role="status">${t("common.loading")}</span>`;
+  const canManage = canWorkspace("member.manage_role", ws.id);
+  const canKick = canWorkspace("member.kick", ws.id);
+  const filter = workspaceDraft(ws).memberRole;
+  const roles = new Set([...wsRoles.map(role => role.code), ...members.map(member => member.role)]);
+  return `<section class="community-members ws-members">
+    <div class="ws-member-tools">
+      <h3>${t("modal.members")}
+        <output class="management-count" aria-label="${t("modal.members")}">${members.length}</output>
+      </h3>
+      ${memberSearch()}
+      <select id="ws-role-filter" aria-label="${t("workspace.roleFilter")}">
+        <option value="">${t("workspace.allRoles")}</option>
+        ${Array.from(roles, code => `<option value="${escapeHtml(code)}" ${code === filter ? "selected" : ""}>
+          ${escapeHtml(memberRoleLabel(code))}
+        </option>`).join("")}
+      </select>
     </div>
-  `;
+    <table class="members-table">
+      <thead><tr><th>${t("members.table.user")}</th><th>${t("members.table.role")}
+        ${canManage ? `<span class="ws-member-hint" data-tooltip="${changesCopy().immediate}" tabindex="0"
+          aria-label="${changesCopy().immediate}">${icon("clock", {size: 13})}</span>` : ""}
+      </th><th></th></tr></thead>
+      <tbody>${members.map(m => renderMemberRow(m, ws.ownerId, canManage, canKick, renderAvatar({
+        avatarMediaId: m.avatarMediaId, fallbackText: m.displayName || m.username, sizePx: 34,
+        online: resolveUserPresence(m.userId, m).online,
+      }))).join("")}</tbody>
+    </table>${noMembers()}
+  </section>`;
+}
+
+function overviewLinks(ws: Workspace): string {
+  const { members, membersLoading, wsRoles, selectedWorkspaceId, invites, invitesLoading } = uiContext.state;
+  const selected = ws.id === selectedWorkspaceId;
+  const knownInvites = invites.filter(i => i.workspaceId === ws.id && !i.revokedAt);
+  const links = [
+    ["members", "users", "modal.members", !membersLoading && selected ? members.length : 0],
+    ["roles", "shield", "modal.roles", selected ? wsRoles.length : 0],
+    ["invites", "mail", "modal.invites", !invitesLoading ? knownInvites.length : 0],
+  ] as const;
+  const shortcuts = links.filter(([id]) => available(id, ws)).map(([id, glyph, key, count]) =>
+    `<button type="button" class="ghost" data-workspace-jump="${id}">
+      ${icon(glyph, {size: 19})}<span>${t(key)}</span>${count ? `<b>${count}</b>` : ""}${icon("chevron-down", {size: 15})}
+    </button>`).join("");
+  return shortcuts ? `<div class="ws-shortcuts">${shortcuts}</div>` : "";
 }
 
 export function renderWSOverviewTab(ws: Workspace): string {
-  const wsSet = uiContext.state.workspaceSettings;
-  const avatarBlock = `
-    <div class="ws-settings-avatar-block">
+  const model = workspaceDraft(ws);
+  const state = model.state;
+  const changed = model.avatar !== undefined;
+  const remove = changed ? profileCopy().revert : t("common.delete");
+  const { me, members, membersLoading, selectedWorkspaceId } = uiContext.state;
+  const owner = me?.id === ws.ownerId ? me :
+    selectedWorkspaceId === ws.id ? members.find(m => m.userId === ws.ownerId) : undefined;
+  const ownerName = owner?.displayName || owner?.username;
+  const roster = selectedWorkspaceId === ws.id && !membersLoading ? members : [];
+  const online = roster.filter(m => resolveUserPresence(m.userId, m).online).length;
+  const title = state.draftName.trim() || ws.name;
+  const upload = t((changed ? model.avatar : ws.avatarMediaId) ? "menu.icon.change" : "menu.icon.upload");
+  return `<fieldset class="community-fields management-overview ws-summary" ${state.saving || model.pending ? "disabled" : ""}>
+    <input id="ws-settings-avatar-input" type="file" accept="image/*" hidden />
+    <div class="ws-cover">
       ${renderAvatar({
-        avatarMediaId: ws.avatarMediaId,
-        fallbackText: ws.name,
-        sizePx: 96,
-        className: "ws-settings-avatar",
+        avatarMediaId: changed ? undefined : ws.avatarMediaId,
+        fallbackText: title, sizePx: 62, className: "ws-settings-avatar",
       })}
-      <div class="ws-settings-avatar-actions">
-        <button id="ws-settings-avatar-upload" class="ghost">${ws.avatarMediaId ? t("menu.icon.change") : t("menu.icon.upload")}</button>
-        ${ws.avatarMediaId ? `<button id="ws-settings-avatar-remove" class="ghost danger">${t("common.delete")}</button>` : ""}
-        <div class="cc-field-hint">${t("workspace.iconUploadHint")}</div>
+      <div class="ws-cover-copy">
+        <h3 class="ws-server-name" data-tooltip="${escapeHtml(title)}" dir="auto">${escapeHtml(title)}</h3>
+        <div class="ws-cover-meta">
+          ${roster.length ? `<span>${memberCountLabel(roster.length)} · ${t("workspace.onlineCount", {count: online})}</span>` : ""}
+          ${ownerName ? `<span class="management-context">${icon("shield", {size: 14})}
+            ${t("members.owner")} <bdi data-tooltip="${escapeHtml(ownerName)}">${escapeHtml(ownerName)}</bdi>
+          </span>` : ""}
+        </div>
+      </div>
+      <div class="ws-photo-actions">
+        <button type="button" id="ws-settings-avatar-upload" class="ghost" aria-label="${upload}" data-tooltip="${upload}">
+          ${icon("image", {size:17})}
+        </button>
+        ${changed || ws.avatarMediaId ? `<button type="button" id="ws-settings-avatar-remove" class="ghost" aria-label="${remove}"
+          data-tooltip="${remove}">${icon(changed ? "rewind" : "trash", {size: 16})}</button>` : ""}
       </div>
     </div>
-  `;
-  return `
-    <section class="ws-overview-section">
-    <h4>${t("workspace.general")}</h4>
-    ${avatarBlock}
-    <label class="cc-field">
-      <span class="cc-field-label">${t("workspace.name")}</span>
-      <input id="ws-settings-name" type="text" maxlength="64" value="${escapeHtml(wsSet.draftName)}" />
-    </label>
-    <label class="cc-field">
-      <span class="cc-field-label">${t("workspace.workspaceAddress")}</span>
-      <input type="text" value="${escapeHtml(ws.slug)}" disabled />
-    </label>
+    <section class="ws-overview-row">
+      <div>
+        <h3>${icon("sliders", {size:17})}${t("workspace.general")}</h3>
+        <p>${t("workspace.identity")}</p>
+      </div>
+      <div class="ws-overview-pair">
+        <label class="cc-field"><span class="cc-field-label">${t("workspace.serverName")}</span>
+          <input id="ws-settings-name" type="text" maxlength="64" autocomplete="off" value="${escapeHtml(state.draftName)}" />
+        </label>
+        <label class="cc-field"><span class="cc-field-label">${t("chat.ui.serverSlug")}</span>
+          <span class="management-locked-field">
+            <input type="text" value="${escapeHtml(ws.slug)}" readonly />
+            ${icon("lock", {size: 15})}
+          </span>
+        </label>
+      </div>
     </section>
-    <section class="ws-overview-section">
-      <h4>${t("workspace.welcome")}</h4>
-      ${renderWelcomeChannelSetting(ws)}
-    </section>
-    <div class="modal-footer">
-      <button id="ws-settings-save" class="primary" ${wsSet.saving || !wsSet.draftName.trim() || (wsSet.draftName.trim() === ws.name && wsSet.draftWelcome === (ws.welcomeChannelId ?? "")) ? "disabled" : ""}>
-        ${wsSet.saving ? t("workspace.savingChanges") : t("common.save")}
-      </button>
-    </div>
-  `;
+    ${renderWelcomeChannelSetting(ws)}
+    ${overviewLinks(ws)}
+  </fieldset>`;
 }
 
 function renderWelcomeChannelSetting(ws: Workspace): string {
@@ -119,269 +237,207 @@ function renderWelcomeChannelSetting(ws: Workspace): string {
     ),
   ].join("");
   return `
-    <label class="cc-field">
-      <span class="cc-field-label">${t("workspace.welcomeChannel")}</span>
-      <select id="ws-settings-welcome" class="cc-field-select" ${uiContext.state.workspaceSettings.saving ? "disabled" : ""}>${options}</select>
-      ${uiContext.state.workspaceSettings.saving ? `<span class="cc-field-hint">${t("workspace.savingChanges")}</span>` : ""}
-      <span class="cc-field-hint">${t("workspace.welcomeChannelHint")}</span>
-    </label>
+    <section class="ws-overview-row">
+      <div>
+        <h3>${icon("user-plus", {size:17})}${t("workspace.welcome")}</h3>
+        <p>${t("workspace.welcomeChannelHint")}</p>
+      </div>
+      <label class="cc-field" for="ws-settings-welcome">
+        <span class="cc-field-label">${t("workspace.welcomeChannel")}</span>
+        <select id="ws-settings-welcome" class="cc-field-select" ${uiContext.state.workspaceSettings.saving ? "disabled" : ""}>${options}</select>
+      </label>
+    </section>
   `;
 }
 
 export function renderWSDeleteTab(ws: Workspace): string {
-  const wsSet = uiContext.state.workspaceSettings;
-  const matches = wsSet.deleteTyped.trim() === ws.name;
-  return `
-    <div class="ws-settings-danger">
-      <h4>${t("workspace.deleteWorkspace")}</h4>
-      <p class="modal-hint">${t("workspace.thisActionIs")} <strong>${t("workspace.irreversible")}</strong>${t("workspace.deleteConsequences")}</p>
-      <label class="cc-field">
-        <span class="cc-field-label">${t("workspace.enterToConfirm", { name: escapeHtml(ws.name) })}</span>
-        <input id="ws-settings-delete-input" type="text" autocomplete="off" placeholder="${escapeHtml(ws.name)}" value="${escapeHtml(wsSet.deleteTyped)}" />
-      </label>
-      <div class="modal-footer">
-        <button id="ws-settings-delete-btn" class="danger" ${matches && !wsSet.saving ? "" : "disabled"}>
-          ${wsSet.saving ? t("workspace.deleting") : t("workspace.permanentlyDeleteWorkspace")}
-        </button>
-      </div>
-    </div>
-  `;
+  const panel = uiContext.state.workspaceSettings;
+  return deletionPanel("workspace", ws.name, panel.deleteTyped, panel.saving);
 }
 
 export function attachWorkspaceSettingsHandlers(): void {
-  if (uiContext.state.modal !== "workspaceSettings") return;
-  const wsSet = uiContext.state.workspaceSettings;
-  const ws = uiContext.state.workspaces.find((w) => w.id === wsSet.workspaceId);
-  if (!ws) return;
-
-  delegate<HTMLButtonElement, "click">(
-    uiContext.rootEl,
-    "[data-ws-tab]",
-    "click",
-    (_event, btn) => {
-      const tab = btn.dataset.wsTab as WorkspaceSettingsTab;
-      uiContext.state.workspaceSettings.tab = tab;
-      uiContext.state.workspaceSettings.error = null;
+  const { state, rootEl: root } = uiContext;
+  const panel = state.workspaceSettings;
+  const ws = state.workspaces.find(w => w.id === panel.workspaceId);
+  // During a permissions refresh the editor is hidden until access is known.
+  // Keep the staged photo and the original baseline for this exact editor.
+  const caps = ws && workspaceCapabilities.get(ws.id);
+  if (state.modal === "workspaceSettings" && draft?.state === panel &&
+      (caps?.mode === "pending" || caps?.mode === "error" && !caps.inaccessible)) return;
+  if (state.modal !== "workspaceSettings" || !ws || !canWorkspace("workspace.update", ws.id)) {
+    releaseDraft();
+    return;
+  }
+  const model = workspaceDraft(ws);
+  bindManagementNavigation(root);
+  bindEvent(root.querySelector("[data-cancel-removal]"), "click", () => {
+    root.querySelector<HTMLButtonElement>('[data-ws-tab="overview"]')?.click();
+  }, "workspace-delete-cancel");
+  const memberPanel = root.querySelector(".community-members");
+  const roleFilter = memberPanel?.querySelector<HTMLSelectElement>("#ws-role-filter");
+  if (roleFilter) bindMemberSearch(memberPanel, "tbody tr", {
+    role: roleFilter,
+    select: code => { model.memberRole = code; },
+    assigned: code => state.wsRoles.find(role => role.code === code)?.memberUserIds,
+  });
+  const photo = root.querySelector<HTMLElement>(".ws-settings-avatar");
+  if (photo) model.avatar?.attach(photo);
+  for (const jump of root.querySelectorAll<HTMLButtonElement>("[data-workspace-jump]")) {
+    bindEvent(jump, "click", () => {
+      const tab = root.querySelector<HTMLButtonElement>(`.ws-settings-tab[data-ws-tab="${jump.dataset.workspaceJump}"]`);
+      tab?.focus({ preventScroll: true });
+      tab?.click();
+    }, "workspace-jump");
+  }
+  delegate<HTMLButtonElement, "click">(root, "[data-ws-tab]", "click", (_, button) => {
+    const tab = button.dataset.wsTab as WorkspaceSettingsTab;
+    if (tab === panel.tab || !available(tab, ws)) return;
+    guardWorkspaceExit(() => {
+      panel.tab = tab;
+      panel.error = null;
+      panel.deleteTyped = "";
+      root.querySelector(".ws-settings-modal .ws-settings-body")?.scrollTo({ top: 0 });
       if (tab === "roles") {
         void openWorkspaceRolesModal(ws.id, true);
         return;
       }
+      if (tab === "members" && !state.membersLoading && !state.members.length) void loadMembers();
+      if (tab === "invites" && !state.invitesLoading) void loadInvites();
       render();
-    },
-    "delegate-270011",
-  );
+    });
+  }, "workspace-tab");
 
-  // --- Обзор ---
-  const nameInput =
-    uiContext.rootEl.querySelector<HTMLInputElement>("#ws-settings-name");
-  nameInput
-    ? bindEvent(
-        nameInput,
-        "input",
-        () => {
-          uiContext.state.workspaceSettings.draftName = nameInput.value;
-          // обновим только Save-кнопку (без render() чтобы фокус не слетел)
-          const btn =
-            uiContext.rootEl.querySelector<HTMLButtonElement>(
-              "#ws-settings-save",
-            );
-          if (btn)
-            btn.disabled =
-              uiContext.state.workspaceSettings.saving ||
-              (nameInput.value.trim() === ws.name && wsSet.draftWelcome === (ws.welcomeChannelId ?? "")) ||
-              !nameInput.value.trim();
-        },
-        "bind-270393",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-settings-save")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-settings-save"),
-        "click",
-        () => {
-          void saveWorkspaceName();
-        },
-        "bind-270777",
-      )
-    : undefined;
+  const changed = () => updateChangeBar("ws-settings-save", isDirty(model), panel.saving || !!model.pending);
+  const name = root.querySelector<HTMLInputElement>("#ws-settings-name");
+  if (name) bindEvent(name, "input", () => {
+    panel.draftName = name.value;
+    const preview = root.querySelector<HTMLElement>(".ws-server-name");
+    if (preview) {
+      preview.textContent = name.value.trim() || ws.name;
+      preview.dataset.tooltip = preview.textContent;
+    }
+    const letter = photo?.querySelector(".avatar-letter");
+    if (letter) letter.textContent = Array.from(name.value.trim() || ws.name)[0]?.toUpperCase() ?? "";
+    changed();
+  }, "workspace-name");
+  const welcome = root.querySelector<HTMLSelectElement>("#ws-settings-welcome");
+  if (welcome) bindEvent(welcome, "change", () => {
+    panel.draftWelcome = welcome.value;
+    changed();
+  }, "workspace-welcome");
+  bindEvent(root.querySelector("#ws-settings-save"), "click", () => void saveWorkspace(model), "workspace-save");
+  bindEvent(root.querySelector('[data-reset-changes="ws-settings-save"]'), "click", () => {
+    resetEditedControls(root.querySelector(".ws-settings-modal .community-fields"));
+    resetWorkspace(model);
+    render();
+  }, "workspace-reset");
+  const picker = root.querySelector<HTMLInputElement>("#ws-settings-avatar-input");
+  bindEvent(root.querySelector("#ws-settings-avatar-upload"), "click", () => picker?.click(), "workspace-upload");
+  if (picker) bindEvent(picker, "change", async () => {
+    const file = picker.files?.[0];
+    if (!file || model.pending || panel.saving) return;
+    picker.value = "";
+    model.pending = true;
+    panel.error = null;
+    render();
+    try {
+      if (!file.type.startsWith("image/")) throw new Error(t("workspace.iconFileRequired"));
+      const image = await StagedImage.prepare(file, "avatar");
+      if (!current(model)) { image.dispose(); return; }
+      model.avatar?.dispose();
+      model.avatar = image;
+    } catch (error) {
+      panel.error = describeError(error);
+    } finally {
+      model.pending = false;
+      if (current(model)) render();
+    }
+  }, "workspace-image");
+  bindEvent(root.querySelector("#ws-settings-avatar-remove"), "click", () => {
+    if (model.avatar !== undefined) {
+      model.avatar?.dispose();
+      delete model.avatar;
+    } else model.avatar = null;
+    panel.error = null;
+    render();
+  }, "workspace-remove-avatar");
 
-  // Avatar upload — переиспользуем поток workspaceMenu (POST /uploads
-  // → PUT /workspaces/{id}/avatar). Кнопка триггерит hidden input.
-  uiContext.rootEl.querySelector<HTMLButtonElement>(
-    "#ws-settings-avatar-upload",
-  )
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#ws-settings-avatar-upload",
-        ),
-        "click",
-        () => {
-          uiContext.rootEl
-            .querySelector<HTMLInputElement>("#ws-settings-avatar-input")
-            ?.click();
-        },
-        "bind-271051",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLInputElement>("#ws-settings-avatar-input")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLInputElement>(
-          "#ws-settings-avatar-input",
-        ),
-        "change",
-        async (e) => {
-          const input = e.currentTarget as HTMLInputElement;
-          const file = input.files?.[0];
-          if (!file) return;
-          if (!file.type.startsWith("image/")) {
-            uiContext.state.workspaceSettings.error =
-              t("workspace.iconFileRequired");
-            render();
-            return;
-          }
-          try {
-            uiContext.state.status = t("workspace.uploadingIcon");
-            render();
-            const uploaded =
-              await uiContext.httpClient.uploadFile<PendingUpload>(
-                "/api/v1/uploads",
-                file,
-              );
-            const updated = await uiContext.httpClient.put<Workspace>(
-              `/api/v1/workspaces/${ws.id}/avatar`,
-              { mediaId: uploaded.id },
-            );
-            uiContext.state.workspaces = uiContext.state.workspaces.map((w) =>
-              w.id === ws.id
-                ? { ...w, avatarMediaId: updated.avatarMediaId }
-                : w,
-            );
-            uiContext.state.status = t("workspace.iconUpdated");
-            render();
-          } catch (err) {
-            uiContext.state.workspaceSettings.error = describeError(err);
-            uiContext.state.status = "";
-            render();
-          } finally {
-            input.value = "";
-          }
-        },
-        "bind-271246",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLButtonElement>(
-    "#ws-settings-avatar-remove",
-  )
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#ws-settings-avatar-remove",
-        ),
-        "click",
-        async () => {
-          try {
-            const updated = await uiContext.httpClient.del<Workspace>(
-              `/api/v1/workspaces/${ws.id}/avatar`,
-            );
-            uiContext.state.workspaces = uiContext.state.workspaces.map((w) =>
-              w.id === ws.id
-                ? { ...w, avatarMediaId: updated.avatarMediaId }
-                : w,
-            );
-            uiContext.state.status = t("workspace.iconRemoved");
-            render();
-          } catch (err) {
-            uiContext.state.workspaceSettings.error = describeError(err);
-            render();
-          }
-        },
-        "bind-272241",
-      )
-    : undefined;
-
-  // --- Welcome ---
-  const welcomeSelect = uiContext.rootEl.querySelector<HTMLSelectElement>(
-    "#ws-settings-welcome",
-  );
-  welcomeSelect
-    ? bindEvent(
-        welcomeSelect,
-        "change",
-        () => {
-          wsSet.draftWelcome = welcomeSelect.value;
-          render();
-        },
-        "bind-272843",
-      )
-    : undefined;
-
-  // --- Удалить ---
-  const delInput = uiContext.rootEl.querySelector<HTMLInputElement>(
-    "#ws-settings-delete-input",
-  );
-  delInput
-    ? bindEvent(
-        delInput,
-        "input",
-        () => {
-          uiContext.state.workspaceSettings.deleteTyped = delInput.value;
-          // обновим только кнопку — render() сбросил бы каретку
-          const btn = uiContext.rootEl.querySelector<HTMLButtonElement>(
-            "#ws-settings-delete-btn",
-          );
-          if (btn)
-            btn.disabled =
-              uiContext.state.workspaceSettings.saving ||
-              delInput.value.trim() !== ws.name;
-        },
-        "bind-273922",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#ws-settings-delete-btn")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#ws-settings-delete-btn",
-        ),
-        "click",
-        () => {
-          void deleteWorkspace();
-        },
-        "bind-274272",
-      )
-    : undefined;
+  const input = root.querySelector<HTMLInputElement>("#ws-settings-delete-input");
+  const remove = root.querySelector<HTMLButtonElement>("#ws-settings-delete-btn");
+  if (input && remove) {
+    bindEvent(input, "input", () => {
+      panel.deleteTyped = input.value;
+      remove.disabled = panel.saving || input.value.trim() !== ws.name;
+    }, "workspace-confirm");
+    bindEvent(remove, "click", () => void deleteWorkspace(), "workspace-delete");
+  }
 }
 
-export async function saveWorkspaceName(): Promise<void> {
-  const wsSet = uiContext.state.workspaceSettings;
-  const ws = uiContext.state.workspaces.find((w) => w.id === wsSet.workspaceId);
-  if (!ws) return;
-  const name = wsSet.draftName.trim();
-  if (!name || wsSet.saving) return;
-  const welcome = wsSet.draftWelcome;
-  wsSet.saving = true;
-  wsSet.error = null;
-  render();
-  try {
-    if (name !== ws.name) {
-      const updated = await uiContext.httpClient.patch<Workspace>(`/api/v1/workspaces/${ws.id}`, {name});
-      uiContext.state.workspaces = uiContext.state.workspaces.map(w => w.id === ws.id ? {...w, name: updated.name} : w);
-    }
-    if (welcome !== (ws.welcomeChannelId ?? "")) {
-      const updated = await uiContext.httpClient.put<Workspace>(`/api/v1/workspaces/${ws.id}/welcome-channel`, {channelId: welcome || null});
-      uiContext.state.workspaces = uiContext.state.workspaces.map(w => w.id === ws.id ? {...w, welcomeChannelId: updated.welcomeChannelId} : w);
-    }
-    setTransientStatus(t("workspace.serverSettingsSaved"));
-  } catch (err) {
-    wsSet.error = describeError(err);
-  } finally {
-    wsSet.saving = false;
+async function saveWorkspace(model: WorkspaceDraft): Promise<boolean> {
+  const panel = model.state;
+  const wsId = panel.workspaceId;
+  if (!wsId || !current(model) || panel.saving || model.pending || !canWorkspace("workspace.update", wsId)) return false;
+  const name = panel.draftName.trim();
+  if (!name) {
+    panel.error = t("chat.ui.enterName");
     render();
+    uiContext.rootEl.querySelector<HTMLInputElement>("#ws-settings-name")?.focus();
+    return false;
+  }
+  const client = uiContext.httpClient;
+  const session = client.getTokens()?.sessionId;
+  const active = () => current(model) && client === uiContext.httpClient && session === client.getTokens()?.sessionId;
+  const path = `/api/v1/workspaces/${wsId}`;
+  const update = (patch: Partial<Workspace>) => {
+    uiContext.state.workspaces = uiContext.state.workspaces.map(w => w.id === wsId ? { ...w, ...patch } : w);
+  };
+  const jobs: [string, () => Promise<void>][] = [];
+  if (name !== model.name) jobs.push([changesCopy().title, async () => {
+    const saved = await client.patch<Workspace>(path, { name });
+    if (!active()) return;
+    model.name = panel.draftName = saved.name;
+    update({ name: saved.name });
+  }]);
+  if (panel.draftWelcome !== model.welcome) jobs.push([t("workspace.welcome"), async () => {
+    const saved = await client.put<Workspace>(`${path}/welcome-channel`, { channelId: panel.draftWelcome || null });
+    if (!active()) return;
+    model.welcome = panel.draftWelcome = saved.welcomeChannelId ?? "";
+    update({ welcomeChannelId: saved.welcomeChannelId });
+  }]);
+  if (model.avatar !== undefined) jobs.push([t("pf.media.avatar"), async () => {
+    const saved = model.avatar
+      ? await model.avatar.publish<Workspace>(client, `${path}/avatar`, active)
+      : await client.del<Workspace>(`${path}/avatar`);
+    if (!active() || !saved) return;
+    update({ avatarMediaId: saved.avatarMediaId });
+    model.avatar?.dispose();
+    delete model.avatar;
+  }]);
+  panel.saving = true;
+  panel.error = null;
+  render();
+  const completed: string[] = [];
+  try {
+    for (const [label, job] of jobs) {
+      await job();
+      if (!active()) return false;
+      completed.push(label);
+    }
+    announceAction(t("workspace.serverSettingsSaved"));
+    return true;
+  } catch (error) {
+    panel.error = failedChanges(completed, jobs.slice(completed.length).map(([label]) => label), describeError(error));
+    return false;
+  } finally {
+    panel.saving = false;
+    if (active()) render();
   }
 }
 
 export async function deleteWorkspace(): Promise<void> {
   const wsSet = uiContext.state.workspaceSettings;
   const ws = uiContext.state.workspaces.find((w) => w.id === wsSet.workspaceId);
-  if (!ws) return;
+  if (!ws || wsSet.saving || !canWorkspace("workspace.delete", ws.id)) return;
   if (wsSet.deleteTyped.trim() !== ws.name) return;
   wsSet.saving = true;
   wsSet.error = null;
@@ -402,7 +458,7 @@ export async function deleteWorkspace(): Promise<void> {
       uiContext.state.messages = [];
     }
     uiContext.state.modal = null;
-    uiContext.state.status = t("workspace.workspaceDeleted", { name: ws.name });
+    announceAction(t("workspace.workspaceDeleted", { name: ws.name }));
     if (uiContext.state.workspaces.length > 0) {
       await selectWorkspace(uiContext.state.workspaces[0].id);
     } else {
@@ -415,421 +471,6 @@ export async function deleteWorkspace(): Promise<void> {
   }
 }
 
-// G.10: enter/leave inline-edit mode для поля профиля. Сбрасываем draft'ы
-// и error при каждом переходе — чтобы открытие «Изменить пароль» не показало
-// ошибку от прошлой попытки.
-export function startProfileEdit(
-  field: "displayName" | "password" | "bio" | "bannerColor",
-): void {
-  uiContext.state.profileEdit = {
-    field,
-    draftDisplayName: uiContext.state.me?.displayName ?? "",
-    currentPassword: "",
-    newPassword: "",
-    confirmPassword: "",
-    draftBio: uiContext.state.me?.bio ?? "",
-    draftBannerColor: uiContext.state.me?.bannerColor ?? "",
-    saving: false,
-    error: null,
-    okMessage: null,
-  };
-  render();
-  // фокус на первое поле редактора
-  requestAnimationFrame(() => {
-    const sel =
-      field === "displayName"
-        ? "#profile-display-input"
-        : field === "password"
-          ? "#profile-pw-current"
-          : field === "bio"
-            ? "#profile-bio-input"
-            : field === "bannerColor"
-              ? "#profile-banner-color-input"
-              : "";
-    if (sel)
-      uiContext.rootEl
-        .querySelector<HTMLInputElement | HTMLTextAreaElement>(sel)
-        ?.focus();
-  });
-}
-
-export function cancelProfileEdit(): void {
-  uiContext.state.profileEdit.field = null;
-  uiContext.state.profileEdit.error = null;
-  uiContext.state.profileEdit.okMessage = null;
-  render();
-}
-
-export function attachProfileEditHandlers(): void {
-  if (
-    uiContext.state.modal !== "settings" ||
-    uiContext.state.settings.tab !== "profile"
-  )
-    return;
-
-  delegate<HTMLButtonElement, "click">(
-    uiContext.rootEl,
-    "[data-profile-edit]",
-    "click",
-    (_event, btn) => {
-      const f = btn.dataset.profileEdit as
-        "displayName" | "password" | "bio" | "bannerColor" | undefined;
-      if (f) startProfileEdit(f);
-    },
-    "delegate-277571",
-  );
-  uiContext.rootEl
-    .querySelectorAll<HTMLButtonElement>("[data-profile-cancel]")
-    .forEach((btn) => {
-      bindEvent(btn, "click", () => cancelProfileEdit(), "bind-277920");
-    });
-
-  // --- displayName edit ---
-  const dnInput = uiContext.rootEl.querySelector<HTMLInputElement>(
-    "#profile-display-input",
-  );
-  dnInput
-    ? bindEvent(
-        dnInput,
-        "input",
-        () => {
-          uiContext.state.profileEdit.draftDisplayName = dnInput.value;
-          updateSettingsProfilePreview();
-        },
-        "bind-278101",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#profile-display-save")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#profile-display-save",
-        ),
-        "click",
-        () => {
-          void saveDisplayName();
-        },
-        "bind-278521",
-      )
-    : undefined;
-
-  // --- password edit (live state без render()) ---
-  const pwCur = uiContext.rootEl.querySelector<HTMLInputElement>(
-    "#profile-pw-current",
-  );
-  pwCur
-    ? bindEvent(
-        pwCur,
-        "input",
-        () => {
-          uiContext.state.profileEdit.currentPassword = pwCur.value;
-        },
-        "bind-278790",
-      )
-    : undefined;
-  const pwNew =
-    uiContext.rootEl.querySelector<HTMLInputElement>("#profile-pw-new");
-  pwNew
-    ? bindEvent(
-        pwNew,
-        "input",
-        () => {
-          uiContext.state.profileEdit.newPassword = pwNew.value;
-        },
-        "bind-278961",
-      )
-    : undefined;
-  const pwConfirm = uiContext.rootEl.querySelector<HTMLInputElement>(
-    "#profile-pw-confirm",
-  );
-  pwConfirm
-    ? bindEvent(
-        pwConfirm,
-        "input",
-        () => {
-          uiContext.state.profileEdit.confirmPassword = pwConfirm.value;
-        },
-        "bind-279136",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#profile-pw-save")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>("#profile-pw-save"),
-        "click",
-        () => {
-          void savePassword();
-        },
-        "bind-279240",
-      )
-    : undefined;
-
-  // I.6: bio / bannerColor edits.
-  const bioInput =
-    uiContext.rootEl.querySelector<HTMLTextAreaElement>("#profile-bio-input");
-  bioInput
-    ? bindEvent(
-        bioInput,
-        "input",
-        () => {
-          uiContext.state.profileEdit.draftBio = bioInput.value;
-          // Обновляем счётчик символов без render() (текстарея сохраняет фокус).
-          const hint = bioInput.parentElement?.querySelector<HTMLElement>(
-            ".profile-field-hint",
-          );
-          if (hint)
-            hint.textContent = t("pf.bio.chars", {
-              n: 600 - bioInput.value.length,
-            });
-          updateSettingsProfilePreview();
-        },
-        "bind-279488",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#profile-bio-save")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>("#profile-bio-save"),
-        "click",
-        () => {
-          void saveProfileExtra("bio");
-        },
-        "bind-280076",
-      )
-    : undefined;
-
-  const bcInput = uiContext.rootEl.querySelector<HTMLInputElement>(
-    "#profile-banner-color-input",
-  );
-  bcInput
-    ? bindEvent(
-        bcInput,
-        "input",
-        () => {
-          uiContext.state.profileEdit.draftBannerColor = bcInput.value;
-          const label = uiContext.rootEl.querySelector<HTMLSpanElement>(
-            "#profile-banner-color-val",
-          );
-          if (label) label.textContent = "";
-          updateSettingsProfilePreview();
-        },
-        "bind-280304",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLButtonElement>(
-    "#profile-banner-color-clear",
-  )
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#profile-banner-color-clear",
-        ),
-        "click",
-        () => {
-          uiContext.state.profileEdit.draftBannerColor = "";
-          render();
-        },
-        "bind-280897",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLButtonElement>(
-    "#profile-banner-color-save",
-  )
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#profile-banner-color-save",
-        ),
-        "click",
-        () => {
-          void saveProfileExtra("bannerColor");
-        },
-        "bind-281070",
-      )
-    : undefined;
-
-  // I.6: загрузка/удаление баннер-картинки (двухступенчатый flow как для аватара).
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#profile-banner-upload")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#profile-banner-upload",
-        ),
-        "click",
-        async () => {
-          const clientAtOpen = uiContext.httpClient;
-          const sessionAtOpen = clientAtOpen.getTokens()?.sessionId;
-          const editState = uiContext.state.profileEdit;
-          try {
-            const file = await chooseImageFile();
-            if (!file || clientAtOpen !== uiContext.httpClient || clientAtOpen.getTokens()?.sessionId !== sessionAtOpen) return;
-            editState.mediaStatus = undefined;
-            editState.mediaStatus = { key: "workspace.uploadingBanner" };
-            render();
-            const client = uiContext.httpClient;
-            const sessionId = client.getTokens()?.sessionId;
-            const uploaded =
-              await client.uploadFile<PendingUpload>(
-                "/api/v1/uploads",
-                file,
-              );
-            if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId) return;
-            const updated = await client.put<
-              Me & { updatedAt: string }
-            >("/api/v1/users/me/banner", { mediaId: uploaded.id });
-            if (uiContext.httpClient !== client || client.getTokens()?.sessionId !== sessionId) return;
-            if (uiContext.state.me) {
-              if (updated.bannerMediaId === uploaded.id) {
-                const images = sessionMediaCache(client);
-                await images.load(`/api/v1/media/${uploaded.id}`, "banner", file).catch(() => undefined);
-                if (!images.isActive || uiContext.httpClient !== client || !uiContext.state.me) return;
-              }
-              uiContext.state.me = {
-                ...uiContext.state.me,
-                bannerMediaId: updated.bannerMediaId,
-              };
-            }
-            editState.mediaStatus = { key: "workspace.bannerUpdated" };
-            render();
-          } catch (err) {
-            editState.mediaStatus = { error: describeError(err) };
-            render();
-
-          }
-        },
-        "bind-281497",
-      )
-    : undefined;
-  uiContext.rootEl.querySelector<HTMLButtonElement>("#profile-banner-remove")
-    ? bindEvent(
-        uiContext.rootEl.querySelector<HTMLButtonElement>(
-          "#profile-banner-remove",
-        ),
-        "click",
-        async () => {
-          try {
-            const updated = await uiContext.httpClient.del<
-              Me & { updatedAt: string }
-            >("/api/v1/users/me/banner");
-            if (uiContext.state.me) {
-              uiContext.state.me = {
-                ...uiContext.state.me,
-                bannerMediaId: undefined,
-                bannerColor:
-                  updated.bannerColor ?? uiContext.state.me.bannerColor,
-              };
-            }
-            uiContext.state.status = t("workspace.bannerRemoved");
-            render();
-          } catch (err) {
-            uiContext.state.status = describeError(err);
-            render();
-          }
-        },
-        "bind-282438",
-      )
-    : undefined;
-}
-
-// I.6: общий save для bio/bannerColor — все через PUT /users/me
-// с pointer-полем. Сервер возвращает обновлённый meView, обновляем state.me.
-export async function saveProfileExtra(
-  field: "bio" | "bannerColor",
-): Promise<void> {
-  const pe = uiContext.state.profileEdit;
-  pe.saving = true;
-  pe.error = null;
-  render();
-  const body: Record<string, string> = {};
-  if (field === "bio") body.bio = pe.draftBio.trim();
-  if (field === "bannerColor") body.bannerColor = pe.draftBannerColor.trim();
-  try {
-    const updated = await uiContext.httpClient.put<Me & { updatedAt: string }>(
-      "/api/v1/users/me",
-      body,
-    );
-    uiContext.state.me = {
-      ...(uiContext.state.me as Me),
-      bio: updated.bio,
-      bannerColor: updated.bannerColor,
-      displayName: updated.displayName ?? uiContext.state.me?.displayName,
-      avatarMediaId: updated.avatarMediaId ?? uiContext.state.me?.avatarMediaId,
-      bannerMediaId: updated.bannerMediaId ?? uiContext.state.me?.bannerMediaId,
-    };
-    uiContext.state.profileEdit.field = null;
-    uiContext.state.profileEdit.saving = false;
-    uiContext.state.status =
-      field === "bio" ? t("workspace.bioUpdated") : t("workspace.bannerColorUpdated");
-    render();
-  } catch (err) {
-    pe.saving = false;
-    pe.error = describeError(err);
-    render();
-  }
-}
-
-export async function saveDisplayName(): Promise<void> {
-  const pe = uiContext.state.profileEdit;
-  const trimmed = pe.draftDisplayName.trim();
-  pe.saving = true;
-  pe.error = null;
-  render();
-  try {
-    const updated = await uiContext.httpClient.put<Me & { updatedAt: string }>(
-      "/api/v1/users/me",
-      {
-        displayName: trimmed,
-      },
-    );
-    if (uiContext.state.me)
-      uiContext.state.me = {
-        ...uiContext.state.me,
-        displayName: updated.displayName,
-      };
-    uiContext.state.profileEdit.field = null;
-    uiContext.state.profileEdit.saving = false;
-    uiContext.state.status = t("workspace.nameUpdated");
-    render();
-  } catch (err) {
-    pe.saving = false;
-    pe.error = describeError(err);
-    render();
-  }
-}
-
-export async function savePassword(): Promise<void> {
-  const pe = uiContext.state.profileEdit;
-  if (pe.currentPassword === "") {
-    pe.error = t("workspace.enterYourCurrentPassword");
-    render();
-    return;
-  }
-  if (pe.newPassword.length < 8) {
-    pe.error = t("workspace.passwordMinLength");
-    render();
-    return;
-  }
-  if (pe.newPassword !== pe.confirmPassword) {
-    pe.error = t("workspace.passwordMismatch");
-    render();
-    return;
-  }
-  pe.saving = true;
-  pe.error = null;
-  pe.okMessage = null;
-  render();
-  try {
-    await uiContext.httpClient.post("/api/v1/users/me/password", {
-      currentPassword: pe.currentPassword,
-      newPassword: pe.newPassword,
-    });
-    uiContext.state.profileEdit.field = null;
-    uiContext.state.profileEdit.saving = false;
-    uiContext.state.profileEdit.currentPassword = "";
-    uiContext.state.profileEdit.newPassword = "";
-    uiContext.state.profileEdit.confirmPassword = "";
-    uiContext.state.status = t("workspace.passwordUpdated");
-    render();
-  } catch (err) {
-    pe.saving = false;
-    pe.error = describeError(err);
-    render();
-  }
-}
 
 // H.6: открыть модалку. Параллельно (не блокируя render) тянем список
 // ролей воркспейса — нужны для секции «Доступ» при isPrivate=true.
@@ -867,20 +508,22 @@ export function openCreateChannelModal(
 export async function loadRolesForCreateChannel(
   workspaceId: string,
 ): Promise<void> {
+  const panel = uiContext.state.createChannel;
+  const current = () => panel === uiContext.state.createChannel && panel.workspaceId === workspaceId;
   try {
     const data = await uiContext.httpClient.get<{ items: WorkspaceRole[] }>(
       `/api/v1/workspaces/${workspaceId}/roles`,
     );
-    if (uiContext.state.createChannel.workspaceId !== workspaceId) return; // race-guard
-    uiContext.state.createChannel.roles = (data.items ?? [])
+    if (!current()) return;
+    panel.roles = (data.items ?? [])
       .filter((role) => !isAssistantWorkspaceRole(role))
       .sort((a, b) => b.position - a.position);
-    uiContext.state.createChannel.rolesLoading = false;
+    panel.rolesLoading = false;
     render();
   } catch (err) {
-    if (uiContext.state.createChannel.workspaceId !== workspaceId) return;
-    uiContext.state.createChannel.rolesLoading = false;
-    uiContext.state.createChannel.error = describeError(err);
+    if (!current()) return;
+    panel.rolesLoading = false;
+    panel.error = describeError(err);
     render();
   }
 }

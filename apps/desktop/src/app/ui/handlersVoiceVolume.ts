@@ -6,6 +6,7 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type { VoiceVolumeMenuState } from "../types";
 import { describePeer } from "./callView";
+import { resolveVoiceAppearance } from "./profileAppearance";
 import { syncRemoteAudio } from "./voiceView";
 
 const MENU_WIDTH = 280;
@@ -15,15 +16,26 @@ const MENU_HEIGHT = 260;
 // 1-к-1 собеседника (call-video-tile.remote). Делегирование с корня, а не
 // привязка к каждой плитке: не зависит от порядка перерисовки и флагов на
 // узлах, которые переживают morphdom.
-function openVolumeMenu(ev: MouseEvent, menu: Omit<VoiceVolumeMenuState, "x" | "y">): void {
+function openVolumeMenu(ev: MouseEvent, menu: Omit<VoiceVolumeMenuState, "x" | "y">,
+  left = ev.clientX, top = ev.clientY): void {
   ev.preventDefault();
-  const x = Math.max(8, Math.min(ev.clientX, window.innerWidth - MENU_WIDTH));
-  const y = Math.max(8, Math.min(ev.clientY, window.innerHeight - MENU_HEIGHT));
+  const x = Math.max(8, Math.min(left, window.innerWidth - MENU_WIDTH));
+  const y = Math.max(8, Math.min(top, window.innerHeight - MENU_HEIGHT));
   uiContext.state.voiceVolumeMenu = { ...menu, x, y };
   render();
 }
 
 export function attachVoiceVolumeRegion(): void {
+  delegate<HTMLButtonElement, "click">(uiContext.rootEl, "[data-voice-screen-volume]", "click", (ev, button) => {
+    const snapshot = uiContext.state.voiceSnapshot;
+    const source = snapshot?.participants.find(p => p.sessionId === button.dataset.voiceScreenVolume);
+    if (!source?.screenSharing || source.sessionId === snapshot?.selfSessionId || source.watchingScreen === false) return;
+    const rect = button.getBoundingClientRect();
+    openVolumeMenu(ev, {
+      userId: source.userId, key: source.sessionId, label: resolveVoiceAppearance(source).name, streamOnly: true,
+    }, rect.right - MENU_WIDTH, rect.bottom + 5);
+    uiContext.rootEl.querySelector<HTMLInputElement>('.voice-volume-menu [data-volume-kind="screen"]')?.focus();
+  }, "voice-screen-volume");
   const closeBtn = uiContext.rootEl.querySelector<HTMLElement>("[data-voice-volume-close]");
   if (closeBtn) {
     bindEvent(

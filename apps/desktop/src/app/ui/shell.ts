@@ -1,4 +1,5 @@
 import { roleDisplayName } from "../roleName";
+import { isAvatarFrame } from "../profileCollections";
 import { participantVolumes } from "../../call/participantVolumes";
 export { renderMemberContextMenu as renderMemberMenu } from "./memberContextMenu";
 import { assistantEnabled, assistantOnline } from "./assistantProfile";
@@ -18,7 +19,7 @@ import type {
 } from "../types";
 import { formatTimeSmartShort } from "../util/format";
 import { escapeHtml } from "../util/html";
-import { authorBadge, authorColorStyle, badgeHtml, nameGradientStyle } from "./callView";
+import { authorBadge, authorColorStyle, badgeHtml } from "./callView";
 import { channelPrefix } from "./channelView";
 import { dmsByPeer, membersById } from "./indexes";
 import { isNotifLevel } from "./loaders";
@@ -202,41 +203,50 @@ export function privateStatusDuration(me: Me | null): string {
 }
 
 export function renderStatusMenu(): string {
-  const menu = uiContext.state.statusMenu;
-  if (!menu) return "";
-  const me = uiContext.state.me;
-  const duration = privateStatusDuration(me);
-  const selectedMode = menu.pendingMode ?? me?.presenceMode ?? "online";
-  const options = (["online", "idle", "dnd", "invisible"] as const).map((mode) => {
-    const active = selectedMode === mode;
-    return `
-      <div class="status-mode-row"><button type="button" class="status-menu-option${active ? " active" : ""}" data-status-mode="${mode}" role="radio" aria-checked="${active}" tabindex="${active ? 0 : -1}">
-        <span class="presence-dot ${presenceDotClass(mode)}" aria-hidden="true"></span>
-        <span class="status-menu-label">${escapeHtml(presenceLabel(mode))}</span>
-        ${active && !menu.pendingMode && duration ? `<span class="status-menu-auto">${escapeHtml(duration)}</span>` : ""}
-        <span class="status-menu-check" aria-hidden="true"></span>
-      </button>
-      ${mode === "online" ? "" : `<button type="button" class="status-duration-toggle" aria-label="${t("presence.duration")} · ${presenceLabel(mode)}">›</button>
-      <div class="status-duration-list">${[15,60,480,1440,4320,0].map(minutes => `<button type="button" data-duration-mode="${mode}" data-minutes="${minutes}">${t("presence.duration."+minutes)}</button>`).join("")}</div>`}</div>
-    `;
+  const { statusMenu: menu, me } = uiContext.state;
+  if (!menu || !me) return "";
+  const mode = menu.pendingMode ?? (me.presenceMode === "offline" ? "online" : me.presenceMode) ?? "online";
+  const online = mode === "online";
+  const saving = menu.request === "saving";
+  const custom = menu.draftCustom ?? me.customStatus ?? "";
+  const existing = mode === me.presenceMode && menu.draftMinutes === null && !menu.pendingMode
+    ? privateStatusDuration(me) : "";
+  const selectedMinutes = menu.draftMinutes ?? (existing ? null : 0);
+  const modes = (["online", "idle", "dnd", "invisible"] as const).map(item => {
+    const active = mode === item;
+    return `<button type="button" class="status-menu-option" data-status-mode="${item}" role="radio" aria-checked="${active}" tabindex="${active ? 0 : -1}">
+        <span class="presence-dot ${presenceDotClass(item)}" aria-hidden="true"></span>
+        ${escapeHtml(presenceLabel(item))}
+      </button>`;
+  }).join("");
+  const durations = [15, 60, 480, 1440, 4320, 0].map(minutes => {
+    const active = !online && minutes === selectedMinutes;
+    return `<button type="button" data-minutes="${minutes}" role="radio" aria-checked="${active}" tabindex="${active || (selectedMinutes === null && minutes === 15) ? 0 : -1}">${t("presence.duration." + minutes)}</button>`;
   }).join("");
   return `
-    <div class="status-menu-backdrop" data-status-menu-close></div>
-    <section id="status-menu-panel" class="status-menu" role="dialog" aria-modal="true" aria-labelledby="status-menu-title">
+    <form class="status-menu" aria-busy="${saving}">
       <header class="status-menu-header">
+        <button type="button" class="status-menu-back" data-status-menu-close aria-label="${t("presence.menu.close")}">${icon("chevron-down", { size: 18 })}</button>
         <h2 id="status-menu-title">${t("presence.menu.title")}</h2>
-        <button type="button" class="status-menu-icon ghost" data-status-menu-close aria-label="${t("presence.menu.close")}">${icon("x", { size: 15 })}</button>
       </header>
-      <div class="status-menu-list" role="radiogroup" aria-labelledby="status-menu-title">${options}</div>
-      <form class="status-menu-custom">
-        <label for="status-custom-input">${t("presence.menu.custom")}</label>
-        <div class="status-menu-input-wrap">
-          <input id="status-custom-input" type="text" maxlength="64" autocomplete="off" placeholder="${t("presence.menu.placeholder")}" value="${escapeHtml(menu.draftCustom)}" />
-          <button type="button" class="status-menu-icon ghost" id="status-clear" aria-label="${t("presence.menu.clear")}" ${menu.draftCustom ? "" : "disabled"}>${icon("x", { size: 14 })}</button>
+      <fieldset class="status-menu-body"${saving ? " disabled" : ""}>
+        <div class="status-menu-list" role="radiogroup" aria-labelledby="status-menu-title">${modes}</div>
+        <fieldset class="status-duration" ${online ? "disabled" : ""}>
+          <legend id="status-duration-heading">${t("presence.duration")}</legend>
+          <span class="status-menu-auto">${escapeHtml(existing)}</span>
+          <div class="status-duration-list" role="radiogroup" aria-labelledby="status-duration-heading">${durations}</div>
+        </fieldset>
+        <div class="status-caption">
+          <label for="status-custom-input">${t("presence.menu.custom")}</label>
+          <span role="alert" class="status-menu-error">${menu.request === "error" ? t("presence.menu.error") : ""}</span>
         </div>
-        <div class="status-menu-feedback${menu.customState === "error" ? " is-error" : ""}" data-status-feedback role="status">${t(`presence.menu.${menu.customState}`)}</div>
-      </form>
-    </section>
+        <div class="status-menu-input-wrap">
+          <input id="status-custom-input" type="text" maxlength="64" autocomplete="off" placeholder="${t("presence.menu.placeholder")}" value="${escapeHtml(custom)}" />
+          <button type="button" id="status-clear" aria-label="${t("presence.menu.clear")}" ${custom ? "" : "disabled"}>${icon("x", { size: 15 })}</button>
+        </div>
+        <button type="submit" class="primary status-menu-apply">${icon("check", { size: 16 })}${t(saving ? "common.saving" : "presence.menu.done")}</button>
+      </fieldset>
+    </form>
   `;
 }
 
@@ -301,9 +311,7 @@ export async function loadWsRoles(
 
 export function decorationClass(id: string | undefined | null): string {
   if (!id) return "";
-  return uiContext.AVATAR_DECORATIONS.some((d) => d.id === id)
-    ? ` avatar-deco-${id}`
-    : "";
+  return isAvatarFrame(id) ? ` avatar-deco-${id}` : "";
 }
 
 export function renderAvatar(opts: AvatarOpts): string {
@@ -350,7 +358,7 @@ export function renderAccountIdentity(userId: string, surface: "strip" | "member
     return `
       <span class="user-strip-avatar-wrap">${avatar}${dot}</span>
       <span class="user-strip-name">
-        <span class="user-name"><span${style}>${escapeHtml(name)}</span>${badge}</span>
+        <span class="user-name" data-tooltip="${escapeHtml(name)}"><span${style}>${escapeHtml(name)}</span>${badge}</span>
         <span class="user-sub">${subline}</span>
       </span>`;
   }
@@ -378,17 +386,15 @@ export function renderMemberSidebar(): string {
     const presence = presenceOf(m);
     const cls = `member-sidebar-item${presence.online ? "" : " offline"}`;
     if (m.bot !== "assistant") {
-      return `<li class="${cls}" data-member-user="${escapeHtml(m.userId)}">${renderAccountIdentity(m.userId, "members")}</li>`;
+      return `<li class="${cls}" role="button" tabindex="0" data-member-user="${escapeHtml(m.userId)}">${renderAccountIdentity(m.userId, "members")}</li>`;
     }
     const name = m.displayName || m.username;
-    const grad = nameGradientStyle(m.nameGradient);
-    const color = getUserColor(m.userId, m.role);
-    const style = grad || (color ? ` style="color:${color};"` : "");
+    const style = authorColorStyle(m.userId, resolveAuthorAppearance(m.userId));
     const effMode = presence.mode;
     const subline = presence.customStatus
       ? `<span class="member-sidebar-status">${escapeHtml(presence.customStatus)}</span>`
       : "";
-    const avatar = `<span class="assistant-avatar">${icon("assistant", { size: 16 })}</span>`;
+    const avatar = `<span class="assistant-avatar" aria-hidden="true"></span>`;
     const body = `<span class="member-sidebar-avatar-wrap">
           ${avatar}
           <span class="presence-dot ${presenceDotClass(effMode)}"></span>

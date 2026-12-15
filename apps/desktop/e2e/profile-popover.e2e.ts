@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("the editor previews the published card and saves styling and links separately", async ({ page }) => {
+test("the editor previews the published card and one Save writes only changed sections", async ({ page }) => {
   const account = {
     displayName: "Тестировщик",
     avatarMediaId: "fixture-avatar",
@@ -60,18 +60,23 @@ test("the editor previews the published card and saves styling and links separat
   await page.locator("[data-self-profile-edit]").click();
   const editor = page.locator("#profile-editor-preview");
   expect(await previews(editor)).toEqual(original);
+  const photo = await editor.locator(".user-profile-avatar img").elementHandle();
+  await page.locator('[data-style-preset="sunset"]').click();
+  await expect(editor.locator(".user-profile-avatar")).toHaveClass(/avatar-deco-ember/);
+  expect(await photo!.evaluate(el => el.isConnected)).toBe(true);
+  await page.locator("#profile-reset").click();
+  expect(await previews(editor)).toEqual(original);
   const banner = editor.locator(".user-profile-banner");
   await page.locator("#profile-banner-remove").click();
   await expect(banner).toHaveCSS("background-color", "rgb(100, 74, 152)");
   await expect(banner).not.toHaveAttribute("data-banner-media", /./);
-  await page.locator('[data-profile-edit="bannerColor"]').click();
   await page.locator("#profile-banner-color-input + button").click();
   const colorPicker = page.locator(".cirvo-color-picker");
   await colorPicker.getByLabel("HEX").fill("#256677");
   await colorPicker.getByRole("button", { name: "Применить" }).click();
   await expect(banner).toHaveCSS("background-color", "rgb(37, 102, 119)");
-  await page.locator("[data-profile-cancel]").click();
-  await expect(banner).toHaveCSS("background-color", "rgb(100, 74, 152)");
+  await page.locator("#profile-reset").click();
+  expect(await previews(editor)).toEqual(original);
 
   await page.locator("#ps-badge-picker").click();
   const emoji = page.locator("#cirvo-emoji-picker .ep-card");
@@ -85,16 +90,16 @@ test("the editor previews the published card and saves styling and links separat
   await page.locator("#ps-badge-label").fill("К пилотированию");
   await expect(editor.locator(".profile-badge")).toHaveText("🚀");
   await expect(editor.locator(".profile-badge")).toHaveAttribute("data-tooltip", "К пилотированию");
-  await page.locator("#ps-style-save").click();
-  await expect(page.locator(".profile-style-section .profile-save-feedback")).toHaveText("Стиль сохранён");
+  await page.locator("#profile-save").click();
+  await expect(page.locator(".profile-save-feedback")).toHaveText("Профиль сохранён");
   expect(styling.at(-1)).toMatchObject({ badgeEmoji: "🚀", badgeLabel: "К пилотированию" });
   expect(writes).toHaveLength(0);
 
   await page.locator("#pw-add").click();
   await page.locator("[data-widget-label='0']").fill("Портфолио");
   await page.locator("[data-widget-url='0']").fill("https://example.com");
-  await page.locator("#pw-save").click();
-  await expect(page.locator(".profile-widgets-section .profile-save-feedback")).toHaveText("Виджеты сохранены");
+  await page.locator("#profile-save").click();
+  await expect(page.locator(".profile-save-feedback")).toHaveText("Профиль сохранён");
   expect(styling).toHaveLength(1);
   expect(writes).toHaveLength(1);
 });

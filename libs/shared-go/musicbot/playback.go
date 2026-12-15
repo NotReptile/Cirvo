@@ -13,6 +13,8 @@ import (
 // cannot authenticate or be used as credentials for a RuCord session.
 var userID = uuid.MustParse("0779dbe8-a04c-5f07-a449-75a77449696c")
 
+const DefaultName = "Lyra"
+
 type Participant struct {
 	UserID       string    `json:"userId"`
 	SessionID    string    `json:"sessionId"`
@@ -29,7 +31,7 @@ func MusicParticipant(membershipID uuid.UUID, joinedAt time.Time) Participant {
 	return Participant{
 		UserID: userID.String(), SessionID: membershipID.String(),
 		MembershipID: membershipID.String(),
-		Username:     "music", DisplayName: "Музыкальный бот", JoinedAt: joinedAt, Bot: "music",
+		Username:     "music", DisplayName: DefaultName, JoinedAt: joinedAt, Bot: "music",
 	}
 }
 
@@ -40,9 +42,10 @@ type Querier interface {
 func ActiveParticipant(ctx context.Context, db Querier, channelID uuid.UUID) (*Participant, error) {
 	var since time.Time
 	var membershipID uuid.UUID
-	err := db.QueryRow(ctx, `select p.bot_joined_at, p.bot_membership_id from voice_music_playback p
+	var name string
+	err := db.QueryRow(ctx, `select p.bot_joined_at, p.bot_membership_id, s.music_bot_name from voice_music_playback p
 		join server_settings s on s.id and s.music_enabled
-		where p.channel_id = $1 and (p.idle_until is null or p.idle_until > now())`, channelID).Scan(&since, &membershipID)
+		where p.channel_id = $1 and (p.idle_until is null or p.idle_until > now())`, channelID).Scan(&since, &membershipID, &name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -50,6 +53,7 @@ func ActiveParticipant(ctx context.Context, db Querier, channelID uuid.UUID) (*P
 		return nil, err
 	}
 	participant := MusicParticipant(membershipID, since)
+	participant.DisplayName = name
 	return &participant, nil
 }
 
@@ -86,10 +90,11 @@ func advance(ctx context.Context, tx pgx.Tx, channelID, expectedID, entryID uuid
 			delete from voice_music_queue where channel_id = $1 and sequence = (
 				select sequence from voice_music_queue where channel_id = $1
 				  and ($2::uuid is null or request_id = $2) order by sequence limit 1
-			) returning request_id, requester_session_id, track_id, title, source, location, artwork, duration_ms
+			) returning request_id, requester_session_id, track_id, title, source, location, artwork, duration_ms, contributor_id
 		)
 		update voice_music_playback p set request_id = next.request_id,
 			requester_session_id = next.requester_session_id, track_id = next.track_id,
+			contributor_id = next.contributor_id,
 			title = next.title, source = next.source, location = next.location, artwork = next.artwork, duration_ms = next.duration_ms,
 			requested_at = now(), active_since = null, checkpoint_ms = null, position_ms = 0, paused = false
 		from next where p.channel_id = $1`, channelID, selected)

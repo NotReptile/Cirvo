@@ -1,4 +1,6 @@
 import type { RealtimeEvent } from "../../realtime/realtimeClient";
+import { readAudioUpdate, type VoiceAudioUpdate } from "../../call/voiceAudioStatus";
+import { isApiError } from "../../network/httpClient";
 import { withVoiceModeration, type VoiceModerationState } from "../../call/voiceModeration";
 import { queueRender } from "../runtime";
 import { uiContext } from "../state";
@@ -7,6 +9,7 @@ import type { VoicePeekParticipant } from "../types";
 type Departure = { sessionId: string; membershipId?: string; occurredAt?: string };
 type VoiceChange =
   | { kind: "joined"; participant: VoicePeekParticipant }
+  | { kind: "audio"; status: VoiceAudioUpdate }
   | { kind: "moderation"; moderation: VoiceModerationState }
   | { kind: "left"; departure: Departure; survivor?: VoicePeekParticipant };
 type VoiceRequest = { current: () => boolean; changes: VoiceChange[]; done: Promise<void> };
@@ -34,6 +37,12 @@ function matchesDeparture(row: VoicePeekParticipant, departure: Departure): bool
 
 function applyChange(items: VoicePeekParticipant[], change: VoiceChange): VoicePeekParticipant[] {
   if (change.kind === "joined") return joined(items, change.participant);
+  if (change.kind === "audio") {
+    const { status } = change;
+    const member = items.find(row => row.membershipId === status.membershipId && !row.bot);
+    if (!member || (member.audioRevision ?? -1) >= status.audioRevision) return items;
+    return items.map(row => row === member ? { ...row, ...status } : row);
+  }
   if (change.kind === "moderation") {
     const updated = items.map(participant => participant.userId === change.moderation.userId
       ? withVoiceModeration(participant, change.moderation) : participant);
@@ -63,6 +72,40 @@ export function applyVoiceModerationToPeek(moderation: VoiceModerationState, cha
   }
 }
 
+export function applyAudioToPeek(event: RealtimeEvent): void {
+  const { state } = uiContext;
+  const { channelId, workspaceId } = event;
+  if (!channelId || !workspaceId || workspaceId !== state.selectedWorkspaceId ||
+      !state.channels.some(ch => ch.id === channelId && ch.workspaceId === workspaceId && ch.kind === "voice")) return;
+  const status = readAudioUpdate(event.payload);
+  if (!status || !status.audioRevision) return;
+  const rows = state.voicePeekAll[channelId] ?? [];
+  if (!rows.some(p => p.membershipId === status.membershipId)) {
+    // A status can overtake a join. An authoritative roster supplies identity;
+    // a status alone must never create a participant or revive one who left.
+    void loadVoicePeek(workspaceId, channelId).catch(() => undefined);
+  }
+  const change = { kind: "audio", status } as const;
+  const request = pending.get(channelId);
+  if (request?.current()) request.changes.push(change);
+  setParticipants(channelId, applyChange(rows, change));
+}
+
+export function forgetVoicePeek(channelId: string): void {
+  pending.delete(channelId);
+  delete uiContext.state.voicePeekAll[channelId];
+}
+
+export async function refreshVoicePeeks(workspaceId: string, generation = uiContext.syncGeneration): Promise<void> {
+  const { state } = uiContext;
+  if (generation !== uiContext.syncGeneration || workspaceId !== state.selectedWorkspaceId) return;
+  const visible = new Set(state.channels.filter(c => c.kind === "voice" && c.workspaceId === workspaceId).map(c => c.id));
+  for (const id of [...pending.keys(), ...Object.keys(state.voicePeekAll)]) {
+    if (!visible.has(id)) forgetVoicePeek(id);
+  }
+  await Promise.allSettled(Array.from(visible, id => loadVoicePeek(workspaceId, id, generation)));
+}
+
 function setParticipants(channelId: string, items: VoicePeekParticipant[]): void {
   const { state } = uiContext;
   const previous = state.voicePeekAll[channelId];
@@ -76,8 +119,9 @@ function setParticipants(channelId: string, items: VoicePeekParticipant[]): void
 export function loadVoicePeek(workspaceId: string, channelId: string, generation = uiContext.syncGeneration): Promise<void> {
   const client = uiContext.httpClient;
   const sessionId = client.getTokens()?.sessionId;
+  const cache = uiContext.state.voicePeekAll;
   const current = () => uiContext.syncGeneration === generation && uiContext.state.selectedWorkspaceId === workspaceId &&
-    uiContext.httpClient === client && client.getTokens()?.sessionId === sessionId &&
+    uiContext.httpClient === client && client.getTokens()?.sessionId === sessionId && cache === uiContext.state.voicePeekAll &&
     uiContext.state.channels.some(channel => channel.id === channelId && channel.workspaceId === workspaceId && channel.kind === "voice");
   if (!current()) return Promise.resolve();
   const existing = pending.get(channelId);
@@ -91,10 +135,27 @@ export function loadVoicePeek(workspaceId: string, channelId: string, generation
       .then(data => {
         if (pending.get(channelId) !== request || !current()) return;
         // HTTP may describe the room before events that arrived while it was loading.
-        setParticipants(channelId, changes.reduce(applyChange, data.items ?? []));
+        const known = new Map((cache[channelId] ?? []).map(row => [row.membershipId, row]));
+        const snapshot = (data.items ?? []).map(row => {
+          const previous = row.membershipId && readAudioUpdate(known.get(row.membershipId));
+          return previous && previous.audioRevision > (row.audioRevision ?? -1) ? { ...row, ...previous } : row;
+        });
+        const roster = changes.filter(c => c.kind !== "audio").reduce<VoicePeekParticipant[]>(applyChange, snapshot);
+        // Match switches by the exact generation after applying joins and leaves.
+        setParticipants(channelId, changes.filter(c => c.kind === "audio").reduce<VoicePeekParticipant[]>(applyChange, roster));
       })
       .catch(error => {
-        if (pending.get(channelId) === request && current()) throw error;
+        if (pending.get(channelId) !== request || !current()) return;
+        if (isApiError(error) && (error.status === 403 || error.status === 404)) {
+          // A denied snapshot invalidates earlier rows. Only channel-scoped joins
+          // delivered after the request started can independently supply identity.
+          const live = changes.reduce<VoicePeekParticipant[]>((rows, change) => {
+            if (change.kind === "joined") return joined(rows, change.participant);
+            return change.kind === "left" ? rows.filter(row => !matchesDeparture(row, change.departure)) : rows;
+          }, []);
+          setParticipants(channelId, live);
+        }
+        throw error;
       })
       .finally(() => {
         if (pending.get(channelId) === request) pending.delete(channelId);

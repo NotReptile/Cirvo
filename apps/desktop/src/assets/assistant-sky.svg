@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 240" fill="none">
+  <defs>
+    <linearGradient id="sky" x2=".28" y2="1">
+      <stop stop-color="#08172c"/>
+      <stop offset=".48" stop-color="#144b68"/>
+      <stop offset=".82" stop-color="#30a69c"/>
+      <stop offset="1" stop-color="#afebc6"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#fffac4"/>
+      <stop offset=".43" stop-color="#ffc995" stop-opacity=".5"/>
+      <stop offset="1" stop-color="#fc967d" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#ffe2a3"/>
+      <stop offset=".5" stop-color="#ffac74"/>
+      <stop offset="1" stop-color="#ef6b69"/>
+    </linearGradient>
+    <linearGradient id="trail" x2="1" y2=".3">
+      <stop stop-color="#b5fbe3" stop-opacity="0"/>
+      <stop offset="1" stop-color="#ceffea"/>
+    </linearGradient>
+    <path id="star" d="M0-12Q2-2 12 0 2 2 0 12-2 2-12 0-2-2 0-12Z" fill="#fff3cd"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h760v240H0z"/>
+  <circle cx="542" cy="142" r="205" fill="url(#light)"/>
+  <g fill="#eafff8">
+    <circle cx="73" cy="62" r="2"/><circle cx="135" cy="34" r="1.5"/><circle cx="190" cy="91" r="2.5"/>
+    <circle cx="286" cy="84" r="1.5"/><circle cx="325" cy="29" r="2"/><circle cx="382" cy="70" r="2"/>
+    <circle cx="431" cy="24" r="1.8"/><circle cx="410" cy="110" r="1.8"/><circle cx="535" cy="49" r="1.8"/>
+    <circle cx="639" cy="33" r="1.5"/><circle cx="662" cy="102" r="2"/><circle cx="721" cy="60" r="2"/>
+  </g>
+  <use href="#star" x="244" y="52"/>
+  <use href="#star" transform="translate(95 101)scale(.62)"/>
+  <use href="#star" transform="translate(642 78)scale(.63)"/>
+  <path d="M460 105C615-4 801 30 589 125" stroke="#fff9d1" stroke-width="2.3" opacity=".8"/>
+  <circle cx="540" cy="136" r="71" fill="url(#sun)"/>
+  <path fill="#fff1ba" opacity=".45" d="M470 131C507 130 552 120 605 105 552 130 491 136 470 136Zm100-47-87 30 104-17Z"/>
+  <path d="M0 150C214 253 433 209 615 111" stroke="url(#trail)" stroke-width="3"/>
+  <path d="M201 127C301 132 389 91 442 49" stroke="url(#trail)" stroke-width="3"/>
+  <use href="#star" transform="translate(442 49)scale(1.35)"/>
+  <circle cx="382" cy="189" r="6" fill="#ffdd9e"/>
+  <path fill="#297881" d="m0 103 45 14 46 23 43-12 74 31 37-3 36 20 24-6 69 17 42-4 36 6 55 18 105-33 33-27 21 3 28-18 25-2 41-28v138H0z"/>
+  <path fill="#124660" d="m0 124 59 14 65 35 65-10 38 12 36 23 57-3 65 16 76 8 66 8 60-22 98-47 20 6 55-32v108H0z"/>
+  <path fill="#0c253e" d="m0 162 95 26 19 14 38-2 32 7 125 33H0zm760-11-46 19-25 23-63 7-114 40h248Z"/>
+</svg>

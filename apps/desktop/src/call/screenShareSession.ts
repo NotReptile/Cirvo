@@ -26,6 +26,8 @@ export class ScreenShareSession {
   private active?: ShareTransport;
   private video: MediaStreamTrack | null = null;
   private audio: MediaStreamTrack | null = null;
+  private monitoringMic = false;
+  private restoreAudio = false;
   private settings?: ScreenEncoding;
   private sampleTimer?: ReturnType<typeof setInterval>;
   private history: { time: number; out: OutboundVideoStats }[] = [];
@@ -61,6 +63,15 @@ export class ScreenShareSession {
   get audioTrack() { return this.audio; }
   get encoding() { return this.settings; }
 
+  // Loopback can capture local mic playback. Keep ordinary deafen independent.
+  setMicMonitoring(active: boolean): void {
+    if (active === this.monitoringMic) return;
+    this.monitoringMic = active;
+    if (!this.audio) return;
+    if (active) this.restoreAudio = this.audio.enabled;
+    this.audio.enabled = !active && this.restoreAudio;
+  }
+
   async start(transport: ShareTransport, quality: ScreenShareQualityLike, options = getScreenShareOptions()): Promise<boolean> {
     if (this.picking || this.video) return false;
     this.picking = true;
@@ -83,6 +94,10 @@ export class ScreenShareSession {
       transport.stream.addTrack(track);
       transport.publish(track, this.settings);
       if (audio) {
+        if (this.monitoringMic) {
+          this.restoreAudio = audio.enabled;
+          audio.enabled = false;
+        }
         transport.stream.addTrack(audio);
         transport.publish(audio);
         watchScreenAudio(audio, (notice) => {

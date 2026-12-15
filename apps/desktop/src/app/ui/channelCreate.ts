@@ -8,6 +8,25 @@ import { uiContext } from "../state";
 import type { Channel } from "../types";
 import { escapeHtml } from "../util/html";
 import { selectChannel } from "./loaders";
+import { compareCategories, insertCreatedChannel } from "./channelCollection";
+import { changesCopy, confirmChanges } from "./settingsChanges";
+
+export function guardCreateChannelExit(next: () => void): void {
+  const cc = uiContext.state.createChannel;
+  if (cc.saving) return;
+  if (!cc.name.trim()) { next(); return; }
+  confirmChanges({
+    title: changesCopy().createChannel,
+    submitLabel: t("chat.ui.create"),
+    current: () => uiContext.state.modal === "createChannel" && uiContext.state.createChannel === cc,
+    save: async () => {
+      await submitCreateChannel();
+      return false; // Creation navigates to the new channel on success.
+    },
+    discard: () => { cc.name = ""; },
+    next,
+  });
+}
 
 export function renderCreateChannelModal(): string {
   const cc = uiContext.state.createChannel;
@@ -50,15 +69,16 @@ export function renderCreateChannelModal(): string {
     : "";
   return `
     <div class="modal-backdrop" data-modal-close>
-      <div class="modal cc-modal" role="dialog">
+      <div class="modal cc-modal" role="dialog" aria-labelledby="create-channel-title">
         <div class="modal-header">
-          <h3>${t("chat.ui.createChannel")}<small class="cc-workspace">${escapeHtml(ws.name)}</small></h3>
+          <h3 id="create-channel-title">${t("chat.ui.createChannel")}<small class="cc-workspace">${escapeHtml(ws.name)}</small></h3>
           <button class="ghost modal-close-btn" aria-label="${t("common.close")}" data-modal-close>${icon("x", { size: 18 })}</button>
         </div>
         <div class="modal-body">
+          <fieldset class="community-fields" ${cc.saving ? "disabled" : ""}>
           <div class="cc-field">
-            <span class="cc-field-label">${t("chat.ui.channelType")}</span>
-            <div class="settings-radio-group cc-kind-grid">
+            <span class="cc-field-label" id="cc-kind-label">${t("chat.ui.channelType")}</span>
+            <div class="settings-radio-group cc-kind-grid" role="radiogroup" aria-labelledby="cc-kind-label">
               <label class="settings-radio">
                 <input type="radio" name="cc-kind" value="text" ${cc.kind === "text" ? "checked" : ""} />
                 <span>${icon("channel-text", { size: 14 })} ${t("chat.ui.text")}</span>
@@ -78,6 +98,16 @@ export function renderCreateChannelModal(): string {
             <input id="create-channel-name" type="text" autocomplete="off"
                    maxlength="64" placeholder="${t("chat.ui.channelPlaceholder")}" value="${escapeHtml(cc.name)}" />
           </label>
+          ${uiContext.state.categories.length ? `<div class="cc-field">
+            <label class="cc-field-label" for="create-channel-category">${t("channel.category")}</label>
+            <select id="create-channel-category" class="settings-select">
+              <option value="">${t("channel.uncategorized")}</option>
+              ${[...uiContext.state.categories].sort(compareCategories).map(category =>
+                `<option value="${escapeHtml(category.id)}" ${cc.categoryId === category.id ? "selected" : ""}>
+                  ${escapeHtml(category.name)}
+                </option>`).join("")}
+            </select>
+          </div>` : ""}
           ${
             cc.kind === "forum"
               ? `<div class="modal-hint">${t("chat.ui.forumHelp")}</div>`
@@ -91,6 +121,7 @@ export function renderCreateChannelModal(): string {
           <div class="cc-roles">${rolesBlock}</div>`
           }
           ${errBlock}
+          </fieldset>
         </div>
         <div class="modal-footer">
           <button class="ghost" data-modal-close>${t("common.cancel")}</button>
@@ -105,6 +136,10 @@ export function renderCreateChannelModal(): string {
 
 export function attachCreateChannelHandlers(): void {
   if (uiContext.state.modal !== "createChannel") return;
+  const category = uiContext.rootEl.querySelector<HTMLSelectElement>("#create-channel-category");
+  if (category) bindEvent(category, "change", () => {
+    uiContext.state.createChannel.categoryId = category.value || null;
+  }, "create-channel-category");
   const nameInput = uiContext.rootEl.querySelector<HTMLInputElement>(
     "#create-channel-name",
   );
@@ -212,7 +247,11 @@ export function attachCreateChannelHandlers(): void {
 
 export async function submitCreateChannel(): Promise<void> {
   const cc = uiContext.state.createChannel;
-  if (!cc.workspaceId) return;
+  if (!cc.workspaceId || cc.saving) return;
+  const client = uiContext.httpClient;
+  const session = client.getTokens()?.sessionId;
+  const active = () => cc === uiContext.state.createChannel && cc.workspaceId === uiContext.state.selectedWorkspaceId &&
+    client === uiContext.httpClient && session === client.getTokens()?.sessionId;
   const name = cc.name.trim();
   if (!name) {
     cc.error = t("chat.ui.enterName");
@@ -223,7 +262,7 @@ export async function submitCreateChannel(): Promise<void> {
   cc.error = null;
   render();
   try {
-    const ch = await uiContext.httpClient.post<Channel>(
+    const ch = await client.post<Channel>(
       `/api/v1/workspaces/${cc.workspaceId}/channels`,
       {
         kind: cc.kind,
@@ -232,6 +271,7 @@ export async function submitCreateChannel(): Promise<void> {
         categoryId: cc.categoryId ?? undefined,
       },
     );
+    if (!active()) return;
     // Для приватного канала с выбранными ролями — выдаём channel.view
     // overrides отдельным запросом. owner всегда видит (короткое замыкание
     // в backend permission-резолвере), поэтому его не включаем.
@@ -245,25 +285,24 @@ export async function submitCreateChannel(): Promise<void> {
         }));
       if (overrides.length > 0) {
         try {
-          await uiContext.httpClient.put(
+          await client.put(
             `/api/v1/channels/${ch.id}/permissions`,
             { overrides },
           );
         } catch (err) {
+          if (!active()) return;
           // Канал уже создан — не валим целиком, просто сообщим в status.
           uiContext.state.status = t("chat.ui.partialChannel", { error: describeError(err) });
         }
       }
     }
-    // realtime channel.created может прилететь до того, как POST-ответ
-    // вернулся, и уже вставить канал в state — поэтому здесь дедуп.
-    if (!uiContext.state.channels.some((c) => c.id === ch.id)) {
-      uiContext.state.channels = [...uiContext.state.channels, ch];
-    }
+    if (!active()) return;
+    insertCreatedChannel(uiContext.state, ch);
     uiContext.state.modal = null;
     cc.saving = false;
     await selectChannel(ch.id);
   } catch (err) {
+    if (!active()) return;
     cc.saving = false;
     cc.error = describeError(err);
     render();

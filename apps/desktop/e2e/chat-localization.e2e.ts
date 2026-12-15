@@ -26,7 +26,9 @@ test("language changes update chat navigation, invites and direct messages", asy
   const ttl = page.locator('#create-invite select[name="ttl"]');
   await expect(ttl).toHaveAttribute("aria-label", "Expires after");
   await expect(ttl.locator("option")).toHaveText(["Never", "1 hour", "1 day", "7 days", "30 days"]);
-  await expect(page.locator("#create-invite button[type=submit]")).toHaveText("Create invite");
+  const submit = page.locator("#create-invite button[type=submit]");
+  await expect(submit).toHaveAccessibleName("Create invite");
+  await expect(submit).toHaveText("Create");
   await page.locator(".modal-close-btn").click();
 
   await page.locator("#ws-rail-dm").click();

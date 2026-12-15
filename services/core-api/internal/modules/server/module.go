@@ -229,6 +229,7 @@ func (m *Module) handleGetBots(w http.ResponseWriter, r *http.Request) {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "bot settings unavailable")
 		return
 	}
+	s.MusicCacheAvailable = musicbot.CacheAvailable()
 	sharedhttp.WriteJSON(w, http.StatusOK, s)
 }
 
@@ -243,6 +244,14 @@ func (m *Module) handleUpdateBots(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	bots.MusicCatalogURL = strings.TrimSpace(bots.MusicCatalogURL)
+	if err := bots.NormalizeMusicName(); err != nil {
+		invalid(w, r, err.Error())
+		return
+	}
+	if err := bots.ValidateMusicBanner(); err != nil {
+		invalid(w, r, err.Error())
+		return
+	}
 	if err := serversettings.ValidateMusicCatalog(bots.MusicCatalogURL); err != nil {
 		invalid(w, r, err.Error())
 		return
@@ -262,6 +271,7 @@ func (m *Module) handleUpdateBots(w http.ResponseWriter, r *http.Request) {
 		writeAssistantError(w, r, err)
 		return
 	}
+	bots.MusicCacheAvailable = musicbot.CacheAvailable()
 	sharedhttp.WriteJSON(w, http.StatusOK, bots)
 }
 
@@ -285,9 +295,12 @@ func (m *Module) persistBotSettings(ctx context.Context, userID uuid.UUID, bots 
 		update server_settings set assistant_enabled = $1, assistant_endpoint = $2, assistant_model = $3,
 			music_enabled = $4, music_catalog_url = $5, music_library_folder = $6,
 			updated_at = now(), updated_by_user_id = $7,
-			assistant_provider = $8, assistant_models = $9::jsonb
+			assistant_provider = $8, assistant_models = $9::jsonb, music_bot_name = coalesce($10, music_bot_name),
+			music_auto_save = coalesce($11, music_auto_save), music_show_uploader = coalesce($12, music_show_uploader),
+			music_bot_banner = coalesce($13, music_bot_banner)
 		where id = true`, bots.AssistantEnabled, bots.AssistantEndpoint, bots.AssistantModel,
-		bots.MusicEnabled, bots.MusicCatalogURL, bots.MusicLibraryFolder, userID, bots.AssistantProvider, bots.AssistantModels); err != nil {
+		bots.MusicEnabled, bots.MusicCatalogURL, bots.MusicLibraryFolder, userID, bots.AssistantProvider, bots.AssistantModels,
+		bots.MusicBotName, bots.MusicAutoSave, bots.MusicShowUploader, bots.MusicBotBanner); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {

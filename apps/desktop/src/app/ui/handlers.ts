@@ -1,5 +1,6 @@
 import { attachMusicPlayer } from "./musicPlayer";
 import { uiContext } from "../state";
+import { syncWallpaperPreview } from "../wallpaper";
 import { attachAuditRegion } from "./handlersAudit";
 import { attachCallsRegion } from "./handlersCalls";
 import { attachCategoriesRegion } from "./handlersCategories";
@@ -24,6 +25,9 @@ import { attachWorkspaceMenuRegion } from "./handlersWorkspaceMenu";
 import { hydrateMedia } from "./media";
 
 export function attachShellHandlers(): void {
+  const { modal } = uiContext.state;
+  if (modal === "admin" || modal === "workspaceSettings" || modal === "channelSettings" || modal === "workspaceRoles")
+    syncWallpaperPreview();
   attachPreferencesRegion();
   attachPresenceRegion();
   attachAuditRegion();

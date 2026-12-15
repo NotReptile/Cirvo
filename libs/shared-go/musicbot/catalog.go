@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/google/uuid"
 )
 
 const (
@@ -27,23 +29,42 @@ const (
 	maxAudioBytes     = 256 << 20
 	remoteReadIdle    = 30 * time.Second
 	localManifest     = ".rucord-music.json"
+	CacheIndex        = ".cirvo-online-cache"
 )
 
 // MaxPositionMS is the largest millisecond offset representable by time.Duration.
 const MaxPositionMS = int64(1<<63-1) / int64(time.Millisecond)
 
+type Contributor struct {
+	ID          string `json:"id"`
+	DisplayName string `json:"displayName"`
+}
+
+// CachePolicy is internal SFU metadata, never accepted from a player.
+type CachePolicy struct {
+	Save        bool
+	Contributor string
+}
+
 type Track struct {
-	Artwork    string `json:"artwork,omitempty"`
-	CoverPath  string `json:"-"`
-	DurationMS int64  `json:"durationMs,omitempty"`
-	EntryID    string `json:"entryId,omitempty"`
-	ID         string `json:"id"`
-	Title      string `json:"title"`
-	Source     string `json:"source"`
-	Location   string `json:"-"`
-	Provider   string `json:"provider,omitempty"`
-	SourcePage string `json:"sourcePage,omitempty"`
-	License    string `json:"license,omitempty"`
+	Artwork     string       `json:"artwork,omitempty"`
+	CoverPath   string       `json:"-"`
+	DurationMS  int64        `json:"durationMs,omitempty"`
+	EntryID     string       `json:"entryId,omitempty"`
+	ID          string       `json:"id"`
+	Title       string       `json:"title"`
+	Artist      string       `json:"artist,omitempty"`
+	AddedAt     *time.Time   `json:"addedAt,omitempty"`
+	AddedBy     *Contributor `json:"addedBy,omitempty"`
+	Source      string       `json:"source"`
+	Location    string       `json:"-"`
+	MediaPath   string       `json:"-"`
+	Managed     *ManagedItem `json:"-"`
+	CachePolicy *CachePolicy `json:"-"`
+	CanDelete   bool         `json:"canDelete,omitempty"`
+	Provider    string       `json:"provider,omitempty"`
+	SourcePage  string       `json:"sourcePage,omitempty"`
+	License     string       `json:"license,omitempty"`
 }
 
 type CatalogSearch struct {
@@ -118,6 +139,9 @@ func ListLocal(rootDir, folder string) ([]Track, error) {
 		if err != nil {
 			return err
 		}
+		if entry.IsDir() && entry.Name() == CacheIndex {
+			return fs.SkipDir
+		}
 		visited++
 		if visited > maxCatalogEntries {
 			return fs.SkipAll
@@ -131,6 +155,7 @@ func ListLocal(rootDir, folder string) ([]Track, error) {
 		}
 		if validTitle(title) {
 			track := newTrack(Local, name, title)
+			track.Artist = metadata[name].Artist
 			track.DurationMS = metadata[name].DurationMS
 			readOnlineAttribution(root, &track)
 			for _, cover := range []string{path.Join(path.Dir(name), "cover.webp"), name + ".webp"} {
@@ -150,6 +175,7 @@ func ListLocal(rootDir, folder string) ([]Track, error) {
 
 type localDisplay struct {
 	Title      string
+	Artist     string
 	DurationMS int64
 }
 
@@ -181,7 +207,7 @@ func localMetadata(root *os.Root) map[string]localDisplay {
 			if entry.DurationMS > 0 && entry.DurationMS <= MaxPositionMS {
 				duration = entry.DurationMS
 			}
-			names[entry.Path] = localDisplay{name, duration}
+			names[entry.Path] = localDisplay{name, strings.TrimSpace(entry.Artist), duration}
 		}
 	}
 	return names
@@ -216,6 +242,7 @@ func SearchRemote(ctx context.Context, endpoint, query string) (CatalogSearch, e
 		Items []struct {
 			Path       string `json:"path"`
 			Artwork    string `json:"artwork"`
+			Artist     string `json:"artist"`
 			DurationMS int64  `json:"durationMs"`
 			Title      string `json:"title"`
 			SourcePage string `json:"sourcePage"`
@@ -237,6 +264,9 @@ func SearchRemote(ctx context.Context, endpoint, query string) (CatalogSearch, e
 		}
 		seen[entry.Path] = true
 		track := newTrack(Remote, entry.Path, entry.Title)
+		if validTitle(entry.Artist) {
+			track.Artist = strings.TrimSpace(entry.Artist)
+		}
 		if dynamic {
 			track.Provider = onlineProvider(entry.Path, entry.SourcePage)
 			if track.Provider == "" {
@@ -298,13 +328,15 @@ func Open(ctx context.Context, rootDir, endpoint string, track Track) (io.ReadCl
 		catalog.Path = path.Join(path.Dir(catalog.Path), track.Location)
 		catalog.RawPath = ""
 		headerWindow := 30 * time.Second
+		var policy *CachePolicy
 		if IsSearchCatalog(endpoint) {
 			// The private catalog can fetch and encode a recording before sending headers.
 			headerWindow = 8 * time.Minute
+			policy = track.CachePolicy
 		}
 		streamCtx, cancel := context.WithCancel(ctx)
 		startup := time.AfterFunc(headerWindow, cancel)
-		resp, err := openRemote(streamCtx, catalog, 0)
+		resp, err := openRemoteAudio(streamCtx, catalog, 0, policy)
 		startup.Stop()
 		if err != nil {
 			cancel()
@@ -349,7 +381,7 @@ func ListFolders(rootDir string) ([]string, error) {
 		if name == "." {
 			out = append(out, "")
 		} else if entry.IsDir() {
-			if !validLocation(name) {
+			if entry.Name() == CacheIndex || !validLocation(name) {
 				return fs.SkipDir
 			}
 			out = append(out, name)
@@ -363,7 +395,7 @@ func ValidFolder(rootDir, folder string) bool {
 	if folder == "" {
 		return true
 	}
-	if rootDir == "" || !validLocation(folder) {
+	if rootDir == "" || !validLocation(folder) || strings.Contains("/"+folder+"/", "/"+CacheIndex+"/") {
 		return false
 	}
 	root, err := os.OpenRoot(rootDir)
@@ -416,13 +448,35 @@ func commonsSourcePage(raw string) bool {
 }
 
 func openRemote(ctx context.Context, target *url.URL, timeout time.Duration) (*http.Response, error) {
+	return openRemoteAudio(ctx, target, timeout, nil)
+}
+
+// Never forward the private cache policy or music aliases to a network proxy.
+var sidecarTransport = &http.Transport{DisableKeepAlives: true}
+
+func openRemoteAudio(ctx context.Context, target *url.URL, timeout time.Duration, policy *CachePolicy) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return nil, err
 	}
+	if policy != nil {
+		if policy.Save {
+			req.Header.Set("X-Cirvo-Cache", "save")
+			if id, err := uuid.Parse(policy.Contributor); err == nil && id != uuid.Nil {
+				req.Header.Set("X-Cirvo-Contributor", id.String())
+			}
+		} else {
+			// Old sidecars reject queries on media paths. Fail closed if
+			// an operator disables storage before upgrading the sidecar.
+			req.URL.RawQuery = "temporary=1"
+		}
+	}
 	client := http.Client{
 		Timeout:       timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	if policy != nil {
+		client.Transport = sidecarTransport
 	}
 	resp, err := client.Do(req)
 	if err != nil {

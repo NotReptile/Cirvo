@@ -13,6 +13,40 @@ const destinationSelector = "[data-voice-drop][data-ch]";
 let htmlDrag: VoiceDrag | null = null;
 let pointerDrag: { source: VoiceDrag; element: HTMLElement; id: number; x: number; y: number; dragging: boolean } | null = null;
 let suppressClick = false;
+let preview: { el: HTMLElement; width: number; height: number } | null = null;
+
+function movePreview(x: number, y: number): void {
+  if (!preview) return;
+  const left = x + 15 + preview.width <= window.innerWidth ? x + 15 : x - preview.width - 15;
+  const top = y + 13 + preview.height <= window.innerHeight ? y + 13 : y - preview.height - 13;
+  preview.el.style.transform = `translate3d(${Math.max(4,left)}px,${Math.max(4,top)}px,0)`;
+}
+
+function showPreview(element: HTMLElement, event: MouseEvent): HTMLElement {
+  const el = document.createElement("div");
+  el.className = "voice-drag-preview";
+  el.setAttribute("aria-hidden", "true");
+  const name = document.createElement("span");
+  name.textContent = element.querySelector(".voice-inline-name,.voice-name")?.textContent?.trim() || "";
+  const avatar = document.createElement("span");
+  avatar.className = "avatar-pic";
+  const original = element.querySelector(".avatar-pic");
+  const image = original?.querySelector("img");
+  if (original?.classList.contains("music-avatar")) avatar.classList.add("music-avatar");
+  else if (image?.complete && image.naturalWidth) {
+    // Snapshot one frame. A drag must not start another animated avatar.
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 64;
+    const size = Math.min(image.naturalWidth, image.naturalHeight);
+    canvas.getContext("2d")?.drawImage(image, (image.naturalWidth - size)/2, (image.naturalHeight - size)/2, size, size, 0, 0, 64, 64);
+    avatar.append(canvas);
+  } else avatar.textContent = original?.querySelector(".avatar-letter")?.textContent || [...name.textContent][0] || "";
+  el.append(avatar,name);
+  document.body.append(el);
+  preview = {el, width:el.offsetWidth, height:el.offsetHeight};
+  movePreview(event.clientX,event.clientY);
+  return el;
+}
 
 function usesPointerDrag(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window &&
@@ -48,6 +82,8 @@ function destination(source: VoiceDrag, element: HTMLElement | null): string | n
 }
 
 function clearDragStyles(): void {
+  preview?.el.remove();
+  preview = null;
   uiContext.rootEl.querySelectorAll(".voice-drop-target, .voice-drag-source").forEach(element =>
     element.classList.remove("voice-drop-target", "voice-drag-source"));
 }
@@ -91,7 +127,8 @@ function attachPointerDrag(root: HTMLElement): void {
       suppressClick = true;
       drag.element.setPointerCapture(drag.id);
       drag.element.classList.add("voice-drag-source");
-    }
+      showPreview(drag.element, event);
+    } else movePreview(event.clientX, event.clientY);
     event.preventDefault();
     const hovered = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>(destinationSelector) ?? null;
     for (const element of root.querySelectorAll(".voice-drop-target"))
@@ -109,6 +146,9 @@ function attachPointerDrag(root: HTMLElement): void {
   bindEvent(window, "pointercancel", event => {
     if (event.pointerId === pointerDrag?.id) clearPointerDrag();
   }, "voice-native-pointer-cancel");
+  bindEvent(window, "lostpointercapture", event => {
+    if (event.pointerId === pointerDrag?.id) clearPointerDrag();
+  }, "voice-native-pointer-lost");
   bindEvent(window, "blur", clearPointerDrag, "voice-native-pointer-blur");
   bindEvent(window, "keydown", event => {
     if (event.key === "Escape" && pointerDrag) clearPointerDrag();
@@ -129,6 +169,9 @@ export function attachVoiceDragHandlers(): void {
     htmlDrag = source;
     event.dataTransfer.setData(dragType, source.sessionId);
     event.dataTransfer.effectAllowed = "move";
+    const ghost = showPreview(element,event);
+    event.dataTransfer.setDragImage(ghost, -12, -10);
+    requestAnimationFrame(() => { ghost.remove(); if (preview?.el === ghost) preview = null; });
     element.classList.add("voice-drag-source");
   }, "voice-member-html-start");
   bindEvent(root, "dragend", clear, "voice-member-html-end");

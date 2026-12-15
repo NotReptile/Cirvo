@@ -70,7 +70,8 @@ export async function showDesktopNotification(
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("plugin:notification|notify", { options: { title, body } });
     } else {
-      const notification = new Notification(title, { body, tag });
+      // Cirvo already plays the selected cue and honours the user's volume.
+      const notification = new Notification(title, { body, tag, silent: true });
       notification.onclick = () => {
         window.focus();
         onClick();

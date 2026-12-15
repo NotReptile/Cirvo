@@ -3,6 +3,7 @@ import { describeError } from "../errors";
 import { resolveUserPresence } from "../presence";
 import { t } from "../i18n";
 import { icon } from "../icons";
+import { changesCopy } from "./settingsChanges";
 import {
   INVITE_TTL_OPTIONS,
   inviteExpiryLabel,
@@ -23,8 +24,8 @@ import { escapeHtml } from "../util/html";
 import { authorBadge, authorColorStyle } from "./callView";
 import { slowModeRemainingSec } from "./composer";
 import { loadDraft } from "./helpers";
+import { canDeleteThread } from "./threadDelete";
 import { isChannelMuted, notificationTitle, notificationWorkspace, renderPinsPopup } from "./loaders";
-import { renderMessagesWithDivider } from "./messageList";
 import {
   renderJumpToUnread,
   renderPendingUploads,
@@ -32,13 +33,18 @@ import {
 } from "./messageView";
 import { presenceDotClass, renderAvatar } from "./shell";
 import { resolveVoiceAppearance } from "./profileAppearance";
+import { musicAvatar } from "./musicIdentity";
 import { isVoiceSpeaking } from "./speaking";
 import { voiceDragAttributes } from "./voiceParticipantDrag";
 import { renderVoiceChannelView, voiceAudioBadges } from "./voiceView";
 import { canChannel, canWorkspace } from "./capabilities";
+import { compareCategories, insertCreatedCategory } from "./channelCollection";
 import { channelAgeBadge, needsChannelAgeConfirmation } from "./channelAge";
+import { loadingRows, workspaceLoading } from "./workspaceNavigation";
+import { membersById } from "./indexes";
 
 export function renderEmpty(): string {
+  if (workspaceLoading()) return `<div class="workspace-skeleton" role="status" aria-label="${t("common.loading")}">${loadingRows()}</div>`;
   if (uiContext.state.workspaces.length === 0) {
     return `
       <div class="empty">
@@ -54,13 +60,12 @@ export function renderEmpty(): string {
 // orphans (NULL category_id) идут в специальном блоке «Без категории» сверху,
 // если они есть. Заголовок ws-уровневой «+» создаёт новую категорию.
 export function renderChannelsBlock(): string {
+  if (workspaceLoading()) return loadingRows(4);
   const ws = uiContext.state.workspaces.find(
     (w) => w.id === uiContext.state.selectedWorkspaceId,
   );
   const canManage = !!ws && canWorkspace("channel.update", ws.id);
-  const categories = [...uiContext.state.categories].sort(
-    (a, b) => a.position - b.position || a.createdAt.localeCompare(b.createdAt),
-  );
+  const categories = [...uiContext.state.categories].sort(compareCategories);
   const channelsByCat = new Map<string | null, Channel[]>();
   // Wave 8: архивные каналы не участвуют в категориях — копятся в отдельный
   // сворачиваемый блок внизу sidebar'а.
@@ -274,25 +279,29 @@ export function renderVoiceInlineParticipants(channelId: string): string {
     .map((p) => {
       const { appearance, name } = resolveVoiceAppearance(p);
       const isSelf = selfSessionId !== null && p.sessionId === selfSessionId;
-      const live = !!p.screenSharing || (isSelf && !!voice?.screenSharing);
-      const camera = isSelf ? !!voice?.cameraOn : !!p.cameraOn;
+      const live = joined && (!!p.screenSharing || (isSelf && !!voice?.screenSharing));
+      const camera = joined && (isSelf ? !!voice?.cameraOn : !!p.cameraOn);
       const speaking = joined && isVoiceSpeaking(p.sessionId);
+      const audio = voiceAudioBadges(p, isSelf);
+      const video = (live ? `<span class="voice-inline-live" role="img" aria-label="${t("voice.live")}" data-tooltip="${t("voice.live")}">${icon("screen", {size: 14})}</span>` : "")
+        + (camera ? `<span class="voice-inline-camera" role="img" aria-label="${t("voice.camera.active")}" data-tooltip="${t("voice.camera.active")}">${icon("camera", {size: 14})}</span>` : "");
       const identity = `
-        ${renderAvatar({
+        ${p.bot === "music" ? musicAvatar(24) : renderAvatar({
           avatarMediaId: appearance.avatarMediaId,
           fallbackText: name,
           sizePx: 24,
           decoration: p.bot ? undefined : appearance.avatarDecoration,
         })}
-        <span class="voice-inline-name"${p.bot ? "" : authorColorStyle(p.userId, appearance)}>${escapeHtml(name)}</span>
+        <span class="voice-inline-name"${p.bot === "music" ? " data-music-name" : p.bot ? "" : authorColorStyle(p.userId, appearance)}>${escapeHtml(name)}</span>
         ${p.bot ? "" : authorBadge(p.userId, appearance)}`;
       return `
         <li class="voice-inline-participant${isSelf ? " self" : ""}${speaking ? " speaking" : ""}" data-voice-inline-session="${escapeHtml(p.sessionId)}" data-voice-user="${escapeHtml(p.userId)}"${p.bot ? ' tabindex="0"' : ""}${voiceDragAttributes(p, channelId, isSelf)}>
-          ${p.bot ? identity : `<button type="button" class="voice-inline-profile" data-profile-user="${escapeHtml(p.userId)}" aria-label="${escapeHtml(t("menu.profile"))} ${escapeHtml(name)}">${identity}</button>`}
-          ${p.bot === "music" ? `<span class="voice-music-playing" aria-label="${t("voice.music.playing")}" data-tooltip="${t("voice.music.playing")}">${icon("music", { size: 14 })}</span>` : ""}
-          ${voiceAudioBadges(p, isSelf)}
-          ${live ? `<span class="voice-inline-live" role="img" aria-label="${t("voice.live")}" data-tooltip="${t("voice.live")}"><span class="voice-inline-live-dot" aria-hidden="true"></span></span>` : ""}
-          ${camera ? `<span class="voice-inline-camera" role="img" aria-label="${t("voice.camera.active")}" data-tooltip="${t("voice.camera.active")}">${icon("camera", { size: 14 })}</span>` : ""}
+          ${p.bot && p.bot !== "music" ? identity : `<button type="button" class="voice-inline-profile" data-profile-user="${escapeHtml(p.userId)}" aria-label="${escapeHtml(t("menu.profile"))} ${escapeHtml(name)}">${identity}</button>`}
+          ${p.bot === "music" ? `<span class="voice-music-playing" role="img" aria-label="${t("voice.music.playing")}" data-tooltip="${t("voice.music.playing")}">${icon("music", { size: 14 })}</span>` : ""}
+          ${audio || video ? `<span class="voice-inline-signals">
+            ${audio ? `<span class="voice-inline-audio">${audio}</span>` : ""}
+            ${video ? `<span class="voice-inline-video">${video}</span>` : ""}
+          </span>` : ""}
         </li>
       `;
     })
@@ -356,11 +365,8 @@ export function renderDMSidebarList(): string {
   `;
 }
 
-// G.8: home-экран DM (когда в dm-mode, но никакой DM не выбран).
-// Поле поиска по username + список DM в виде крупных карточек.
-// Wave 3: секция «Друзья» в DM-home. Табы Все/В сети/Ожидание/Заблокированные,
-// форма добавления по username, действия per-row.
 export function renderFriendsSection(): string {
+  const { friendAddOpen, friendAddPending, friendAddError, friendAddOk } = uiContext.state;
   const tab = uiContext.state.friendsTab;
   const accepted = uiContext.state.friends.filter(
     (f) => f.status === "accepted",
@@ -382,7 +388,7 @@ export function renderFriendsSection(): string {
           : blocked;
 
   const tabBtn = (id: FriendsTab, label: string, count?: number) => `
-    <button class="friends-tab${tab === id ? " active" : ""}" data-friends-tab="${id}">
+    <button class="friends-tab${tab === id ? " active" : ""}" data-friends-tab="${id}" aria-pressed="${tab === id}">
       ${label}${count ? ` <span class="friends-tab-badge">${count}</span>` : ""}
     </button>`;
 
@@ -437,16 +443,22 @@ export function renderFriendsSection(): string {
 
   return `
     <section class="friends-section">
-      <header class="friends-heading"><h3>${t("dm.friends")}</h3></header>
-      <details class="friend-add-disclosure"${uiContext.state.friendAddError || uiContext.state.friendAddOk ? " open" : ""}>
-      <summary>${icon("plus", {size:15})} ${t("dm.addFriend")}</summary>
-      <form id="friend-add-form" class="dm-home-find">
-        <input id="friend-add-input" name="username" placeholder="${t("friends.add_placeholder")}" autocomplete="off" maxlength="64" />
-        <button type="submit">${t("friends.send_request")}</button>
-      </form>
-      </details>
-      ${uiContext.state.friendAddError ? `<div class="dm-home-error">${escapeHtml(uiContext.state.friendAddError)}</div>` : ""}
-      ${uiContext.state.friendAddOk ? `<div class="friends-ok">${escapeHtml(uiContext.state.friendAddOk)}</div>` : ""}
+      <header class="friends-heading">
+        <h3>${t("dm.friends")}</h3>
+        <button type="button" class="ghost" id="friend-add-toggle" aria-controls="friend-add-panel" aria-expanded="${friendAddOpen}">
+          <span aria-hidden="${friendAddOpen}">${icon("user-plus", {size:16})}${t("dm.addFriend")}</span>
+          <span aria-hidden="${!friendAddOpen}">${icon("x", {size:16})}${t("common.close")}</span>
+        </button>
+      </header>
+      <div id="friend-add-panel"${friendAddOpen ? "" : " hidden"}>
+        <form id="friend-add-form" class="dm-home-find" aria-busy="${friendAddPending}">
+          <input id="friend-add-input" name="username" aria-label="${t("friends.login")}" placeholder="${t("friends.add_placeholder")}"
+            autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="65" ${friendAddPending ? "readonly" : ""}
+            aria-invalid="${!!friendAddError}" aria-describedby="friend-add-feedback" />
+          <button type="submit" class="primary" ${friendAddPending ? "disabled" : ""}>${t("friends.send_request")}</button>
+        </form>
+        <div id="friend-add-feedback" role="status" class="${friendAddError ? "dm-home-error" : "friends-ok"}">${escapeHtml(friendAddError || friendAddOk || "")}</div>
+      </div>
       <div class="friends-tabs">
         ${tabBtn("all", t("friends.tab.all"))}
         ${tabBtn("online", t("members.online"))}
@@ -470,11 +482,12 @@ export function renderDMHome(): string {
         <form id="dm-find-form" class="dm-home-find">
           <input id="dm-find-input"
                  name="query"
+                 aria-label="${t("dm.home.find_placeholder")}"
                  placeholder="${t("dm.home.find_placeholder")}"
                  autocomplete="off"
-                 maxlength="64"
+                 autocapitalize="none" spellcheck="false" maxlength="65"
                  value="${escapeHtml(uiContext.state.dmFindQuery)}" />
-          <button type="submit" ${uiContext.state.dmOpening ? "disabled" : ""}>${uiContext.state.dmOpening ? "…" : t("dm.home.open")}</button>
+          <button type="submit" class="primary" ${uiContext.state.dmOpening ? "disabled" : ""}>${uiContext.state.dmOpening ? "…" : t("dm.home.open")}</button>
         </form>
         ${errBlock}
       </header>
@@ -513,7 +526,7 @@ export function renderDMChannelView(dm: DMItem): string {
       </div>
       <div class="channel-header-actions">
         <button id="dm-call" class="ghost" data-user-id="${escapeHtml(dm.peer.userId)}" data-tooltip="${t("menu.call")}" aria-label="${t("menu.call")}">${icon("phone")}</button>
-        <button id="open-pins" class="ghost${uiContext.state.pinsPopupOpen ? " active" : ""}" data-tooltip="${t("header.pins")}" aria-label="${t("header.pins")}">${icon("pin")}</button>
+        <button id="open-pins" class="ghost${uiContext.state.pinsPopupOpen ? " active" : ""}" aria-expanded="${uiContext.state.pinsPopupOpen}" aria-haspopup="dialog" data-tooltip="${t("header.pins")}" aria-label="${t("header.pins")}">${icon("pin")}</button>
       </div>
       <div id="region-pins">${uiContext.state.pinsPopupOpen && uiContext.state.channelPinsChannelId === dm.channelId ? renderPinsPopup() : ""}</div>
     </header>
@@ -521,9 +534,7 @@ export function renderDMChannelView(dm: DMItem): string {
       <div class="drop-zone-inner">${t("chat.dropzone")}</div>
     </div>
     <div id="sticky-date" class="sticky-date" hidden></div>
-    <div id="message-list" class="message-list">
-      ${renderMessagesWithDivider()}
-    </div>
+    <div id="message-list" class="message-list"></div>
     ${renderJumpToUnread()}
     ${renderPendingUploads(attachments?.uploads)}
     ${renderReplyBar()}
@@ -577,21 +588,25 @@ export function channelPrefix(ch: Channel): string {
 // Создать канал, Создать категорию. Все эти действия раньше лежали
 // раздельно в sidebar; теперь сгруппированы по верхнему правому глифу.
 export async function createCategoryFlow(wsId: string): Promise<void> {
+  const client = uiContext.httpClient;
+  const sessionId = client.getTokens()?.sessionId;
+  const active = () => uiContext.state.selectedWorkspaceId === wsId &&
+    client === uiContext.httpClient && sessionId === client.getTokens()?.sessionId;
   const raw = await promptDialog({
     title: t("chat.ui.newCategory"),
     label: t("pw.name.ph"),
     placeholder: t("chat.ui.categoryExample"),
   });
   const name = raw?.trim();
-  if (!name) return;
+  if (!name || !active()) return;
   try {
-    const cat = await uiContext.httpClient.post<ChannelCategory>(
+    const cat = await client.post<ChannelCategory>(
       `/api/v1/workspaces/${wsId}/categories`,
       { name },
     );
-    uiContext.state.categories = [...uiContext.state.categories, cat];
-    render();
+    if (active() && insertCreatedCategory(uiContext.state, cat)) render();
   } catch (err) {
+    if (!active()) return;
     uiContext.state.status = describeError(err);
     render();
   }
@@ -614,13 +629,33 @@ export function renderWorkspaceHeaderMenu(
 }
 
 export function renderInviteRow(i: Invite): string {
-  const expiry = inviteExpiryLabel(i.expiresAt);
+  const { me, workspaces, selectedWorkspaceId, channels } = uiContext.state;
+  const author = i.createdBy && (i.createdBy === me?.id ? me : membersById().get(i.createdBy));
+  const name = author && (author.displayName || author.username);
+  const channel = i.channelId && channels.find(c => c.id === i.channelId);
+  const scope = i.channelId ? channel ? "#" + channel.name : t("workspace.currentChannelUnavailable") :
+    workspaces.find(ws => ws.id === selectedWorkspaceId)?.name;
+  const expiry = inviteExpiryLabel(i.expiresAt) || t("chat.ui.noExpiry");
+  const expired = isInviteExpired(i.expiresAt);
+  const spent = i.maxUses > 0 && i.usedCount >= i.maxUses;
+  const uses = t(i.maxUses > 0 ? "workspace.inviteUses" : "workspace.inviteUsesOpen", {used: i.usedCount, total: i.maxUses});
   return `
-    <li data-invite="${escapeHtml(i.id)}"${isInviteExpired(i.expiresAt) ? ` class="invite-expired"` : ""}>
+    <li data-invite="${escapeHtml(i.id)}"${expired || spent ? ` class="invite-expired"` : ""}>
+      <div class="ws-invite-author">
+        ${author && name ? renderAvatar({avatarMediaId: author.avatarMediaId, fallbackText: name, sizePx: 32}) :
+          `<span class="ws-invite-glyph">${icon(channel ? "channel-text" : "mail", {size: 16})}</span>`}
+        <div>
+          <strong data-tooltip="${escapeHtml(name || scope || "")}">${escapeHtml(name || scope || "")}</strong>
+          ${name && scope ? `<small data-tooltip="${escapeHtml(scope)}">${escapeHtml(scope)}</small>` : ""}
+        </div>
+      </div>
       <code class="invite-code">${escapeHtml(i.code)}</code>
-      <span class="invite-meta">${i.usedCount}/${i.maxUses === 0 ? "∞" : i.maxUses}${expiry ? ` · ${escapeHtml(expiry)}` : ""}</span>
-      <button class="ghost invite-copy" data-code="${escapeHtml(i.code)}" data-tooltip="${t("chat.ui.copyInvite")}">⧉</button>
-      <button class="ghost invite-revoke" data-invite="${escapeHtml(i.id)}" data-tooltip="${t("chat.ui.revoke")}">✕</button>
+      <span class="invite-meta ws-invite-uses" data-tooltip="${uses}">${icon("users", {size: 14})}
+        <span aria-label="${uses}">${i.usedCount} / ${i.maxUses ? i.maxUses : "∞"}</span>
+      </span>
+      <span class="invite-meta ws-invite-expiry">${spent ? t("workspace.inviteConsumed") : escapeHtml(expiry)}</span>
+      <button type="button" class="ghost invite-copy" data-code="${escapeHtml(i.code)}" aria-label="${t("chat.ui.copyInvite")}" data-tooltip="${t("chat.ui.copyInvite")}">${icon("copy", { size: 16 })}</button>
+      <button type="button" class="ghost invite-revoke" data-invite="${escapeHtml(i.id)}" aria-label="${t("chat.ui.revoke")}" data-tooltip="${t("chat.ui.revoke")}">${icon("trash", { size: 16 })}</button>
     </li>
   `;
 }
@@ -631,36 +666,47 @@ export function renderInviteTtlSelect(): string {
   ).join("")}</select>`;
 }
 
+export function renderInvitePanel(channelId?: string): string {
+  const copy = changesCopy();
+  const { selectedWorkspaceId, invites, invitesLoading, invitesError } = uiContext.state;
+  const rows = invites.filter(i => !i.revokedAt && (!i.workspaceId || i.workspaceId === selectedWorkspaceId) &&
+    (!channelId || i.channelId === channelId));
+  const content = () => {
+    if (invitesLoading) return `<div class="invites-empty" role="status">${t("common.loading")}</div>`;
+    if (invitesError) return `<div class="ws-invite-error" role="alert">${escapeHtml(invitesError)}
+      <button type="button" id="invite-retry" class="ghost">${t("common.retry")}</button></div>`;
+    if (!rows.length) return `<div class="invites-empty">${icon("mail", {size: 21})}
+      ${t(channelId ? "channel.noInvites" : "chat.ui.noInvites")}</div>`;
+    return `<ul class="invite-list" aria-label="${t("modal.invites")}">${rows.map(renderInviteRow).join("")}</ul>`;
+  };
+  return `<div class="invite-panel ws-invite-panel">
+    <form id="${channelId ? "cs-create-channel-invite" : "create-invite"}" class="new-invite"
+          ${channelId ? `data-invite-channel="${escapeHtml(channelId)}"` : ""}>
+      <h3>${icon("user-plus", {size: 17})}${t("management.newInvite")}</h3>
+      <label class="cc-field"><span class="cc-field-label">${copy.uses}</span>
+        <input name="maxUses" type="number" min="0" max="10000" placeholder="${copy.unlimited}" />
+      </label>
+      <label class="cc-field"><span class="cc-field-label">${copy.validity}</span>${renderInviteTtlSelect()}</label>
+      <button type="submit" class="primary" aria-label="${t("chat.ui.createInvite")}" ${invitesLoading ? "disabled" : ""}>
+        ${icon("plus", { size: 16 })}${t("chat.ui.create")}
+      </button>
+    </form>
+    <div class="invite-feedback" role="status"></div>
+    ${content()}
+  </div>`;
+}
+
 export function renderInvitesModal(): string {
-  const ws = uiContext.state.workspaces.find(
-    (w) => w.id === uiContext.state.selectedWorkspaceId,
-  );
-  // Отозванные не показываем, поэтому пустоту проверяем уже после фильтра:
-  // иначе при одних отозванных инвайтах получался пустой список без подписи.
-  const activeInvites = uiContext.state.invites.filter((i) => !i.revokedAt);
-  const list = uiContext.state.invitesLoading
-    ? `<div class="invites-empty">${t("common.loading")}</div>`
-    : activeInvites.length === 0
-      ? `<div class="invites-empty">${t("chat.ui.noInvites")}</div>`
-      : `<ul class="invite-list">${activeInvites.map(renderInviteRow).join("")}</ul>`;
-  return `
-    <div class="modal-backdrop" data-modal-close>
-      <div class="modal" role="dialog">
-        <div class="modal-header">
-          <h3>${t("modal.invites")} · ${escapeHtml(ws?.name ?? "")}</h3>
-          <button class="ghost modal-close-btn" data-modal-close>✕</button>
-        </div>
-        <div class="modal-body">
-          <form id="create-invite" class="inline-form">
-            <input name="maxUses" type="number" min="0" max="10000" placeholder="${t("chat.ui.maxUses")}" />
-            ${renderInviteTtlSelect()}
-            <button type="submit" class="primary">${t("chat.ui.createInvite")}</button>
-          </form>
-          ${list}
-        </div>
+  const ws = uiContext.state.workspaces.find(w => w.id === uiContext.state.selectedWorkspaceId);
+  return `<div class="modal-backdrop" data-modal-close>
+    <div class="modal invites-modal" role="dialog" aria-labelledby="invites-heading">
+      <div class="modal-header">
+        <h3 id="invites-heading">${t("modal.invites")} · ${escapeHtml(ws?.name ?? "")}</h3>
+        <button class="ghost modal-close-btn" data-modal-close aria-label="${t("common.close")}">${icon("x", {size: 18})}</button>
       </div>
+      <div class="modal-body">${renderInvitePanel()}</div>
     </div>
-  `;
+  </div>`;
 }
 
 // Wave 9: форум-вью — карточки постов (title, автор, превью, счётчик,
@@ -778,7 +824,8 @@ export function renderChannelView(channel: Channel): string {
         ${channel.topic ? `<span class="channel-header-sep">·</span><span class="channel-header-topic">${escapeHtml(channel.topic)}</span>` : ""}
       </div>
       <div class="channel-header-actions">
-        <button id="open-pins" class="ghost${uiContext.state.pinsPopupOpen ? " active" : ""}" data-tooltip="${t("header.pins")}" aria-label="${t("header.pins")}">${icon("pin")}</button>
+        ${canDeleteThread(channel) ? `<button type="button" class="ghost" data-thread-delete="${escapeHtml(channel.id)}" data-tooltip="${t("thread.delete")}" aria-label="${t("thread.delete")}">${icon("trash")}</button>` : ""}
+        <button id="open-pins" class="ghost${uiContext.state.pinsPopupOpen ? " active" : ""}" aria-expanded="${uiContext.state.pinsPopupOpen}" aria-haspopup="dialog" data-tooltip="${t("header.pins")}" aria-label="${t("header.pins")}">${icon("pin")}</button>
         <button id="open-search" class="ghost" data-tooltip="${t("header.search")}" aria-label="${t("modal.search")}">${icon("search")}</button>
         ${canModerate ? `<button id="open-audit" class="ghost" data-tooltip="${t("header.audit")}" aria-label="${t("header.audit")}">${icon("scroll")}</button>` : ""}
         <button id="toggle-member-sidebar" class="ghost" data-tooltip="${uiContext.state.memberSidebarOpen ? t("header.members.hide") : t("header.members.show")}" aria-label="${t("modal.members")}">${icon("users")}</button>
@@ -793,9 +840,7 @@ export function renderChannelView(channel: Channel): string {
         : ""
     }
     <div id="sticky-date" class="sticky-date" hidden></div>
-    <div id="message-list" class="message-list">
-      ${renderMessagesWithDivider()}
-    </div>
+    <div id="message-list" class="message-list"></div>
     ${renderJumpToUnread()}
     ${renderPendingUploads(attachments?.uploads)}
     ${renderReplyBar()}

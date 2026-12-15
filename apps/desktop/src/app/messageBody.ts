@@ -1,5 +1,4 @@
 import {flagMarkup} from "./flags";
-import { highlightCode } from "./codeHighlight";
 import { emojiImage, replaceEmojiTokens } from "./emojiToken";
 import { t } from "./i18n";
 import { icon } from "./icons";
@@ -132,20 +131,50 @@ function renderLegacyFences(text: string, renderText: RenderText, actions: boole
   return result + renderText(text.slice(offset), { startsMidLine: offset > 0 });
 }
 
+let highlight: typeof import("./codeHighlight").highlightCode | undefined;
+let loading = false;
+
+export function syntaxReady(): boolean {
+  return !!highlight;
+}
+
+// Keep the initial chat independent of the syntax grammars. While the module
+// loads, the source is ordinary escaped text, including in collapsed panels.
+function requestSyntax(): void {
+  if (loading || highlight || typeof document === "undefined") return;
+  loading = true;
+  void import("./codeHighlight").then(({highlightCode}) => {
+    highlight = highlightCode;
+    for (const node of document.querySelectorAll<HTMLElement>("code.hljs[data-pending-language]")) {
+      const {html, language} = highlightCode(node.textContent ?? "", node.dataset.pendingLanguage ?? null);
+      if (language) node.innerHTML = html;
+      delete node.dataset.pendingLanguage;
+    }
+  }).catch(() => {
+    // Keep the readable code. A later message can retry a failed module load.
+    loading = false;
+  });
+}
+
 function renderCodeBlock(source: string, lang: string | null, actions: boolean): string {
   const declared = lang && /^[A-Za-z0-9_+#.-]{1,32}$/.test(lang) ? lang : null;
-  const { html, language } = highlightCode(source, declared);
+  const needsSyntax = declared && !/^(?:text|plain|plaintext|txt)$/i.test(declared);
+  const pending = needsSyntax && !highlight ? ` data-pending-language="${declared}"` : "";
+  if (pending) requestSyntax();
+  const {html, language} = needsSyntax && highlight ? highlight(source, declared)
+    : {html:escapeHtml(source), language:needsSyntax ? declared : null};
+  const code = `<code class="hljs"${pending}>${html}</code>`;
   const label = declared ?? t("msg.code.plain");
   const badge = `<span class="md-code-lang">${escapeHtml(label)}</span>`;
   if (!actions) {
-    return `<pre class="md-code-block">${language ? badge : ""}<code class="hljs">${html}</code></pre>`;
+    return `<pre class="md-code-block">${language ? badge : ""}${code}</pre>`;
   }
   const copy = escapeHtml(t("msg.code.copy"));
   const download = escapeHtml(t("msg.code.download"));
   return `<div class="md-code-panel" data-code-source="${escapeHtml(JSON.stringify(source))}">
     <details class="md-code-fold" open>
       <summary class="md-code-head" aria-label="${escapeHtml(t("msg.code.fold", { language: label }))}">${badge}</summary>
-      <pre class="md-code-block"><code class="hljs">${html}</code></pre>
+      <pre class="md-code-block">${code}</pre>
     </details>
     <div class="md-code-actions">
       <button type="button" class="ghost md-code-action" data-code-action="copy" aria-label="${copy}" data-tooltip="${copy}">${icon("copy", { size: 15 })}</button>

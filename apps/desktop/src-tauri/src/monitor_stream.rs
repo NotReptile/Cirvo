@@ -51,6 +51,7 @@ impl Drop for MappedPixels {
 }
 
 struct Read {
+    token: String,
     fps: u32,
     result: oneshot::Sender<Result<Option<PixelFormat>, String>>,
 }
@@ -138,7 +139,7 @@ pub async fn monitor_stream_open(
         .name("cirvo-monitor".into())
         .spawn(move || {
             let monitor = Monitor::from_raw_hmonitor(id as usize as *mut _);
-            let mut capture =
+            let capture =
                 match DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8]) {
                     Ok(capture) => capture,
                     Err(e) => {
@@ -149,7 +150,7 @@ pub async fn monitor_stream_open(
             if started.send(Ok(())).is_err() {
                 return;
             }
-            capture_frames(&mut capture, requests, pixels, width, height);
+            capture_frames(monitor, capture, requests, pixels, width, height);
         })
         .map_err(|e| e.to_string())?;
     ready.await.map_err(|_| "capture worker stopped")??;
@@ -157,13 +158,38 @@ pub async fn monitor_stream_open(
     Ok(())
 }
 
+// A mode switch can invalidate DXGI duplication. Reopen only the selected
+// output. Count consecutive attempts until a real frame has been copied.
+const RETRY_MS: [u64; 7] = [100, 150, 250, 400, 600, 800, 1000];
+
+fn recover_output<T>(
+    attempts: &mut usize,
+    mut wait: impl FnMut(Duration) -> bool,
+    mut open: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    while let Some(&delay) = RETRY_MS.get(*attempts) {
+        *attempts += 1;
+        if !wait(Duration::from_millis(delay)) {
+            return None;
+        }
+        if let Some(output) = open() {
+            return Some(output);
+        }
+    }
+    None
+}
+
 fn capture_frames(
-    capture: &mut DxgiDuplicationApi,
+    monitor: Monitor,
+    capture: DxgiDuplicationApi,
     reads: mpsc::Receiver<Read>,
     pixels: MappedPixels,
     width: u32,
     height: u32,
 ) {
+    let original_name = monitor.device_name().ok();
+    let mut capture = Some(capture);
+    let mut attempts = 0;
     let mut staging = None;
     let mut converter = None;
     let mut attempt_nv12 = width % 2 == 0 && height % 2 == 0;
@@ -173,10 +199,40 @@ fn capture_frames(
         if let Some(wait) = next.checked_duration_since(Instant::now()) {
             std::thread::sleep(wait);
         }
+        let mut invalidated = false;
         let result = (|| -> Result<Option<PixelFormat>, String> {
-            let mut frame = match capture.acquire_next_frame(80) {
+            if capture.is_none() {
+                let expected = original_name
+                    .as_ref()
+                    .ok_or("monitor identity unavailable")?;
+                capture = recover_output(
+                    &mut attempts,
+                    |delay| {
+                        std::thread::sleep(delay);
+                        !request.result.is_closed()
+                            && current().lock().is_ok_and(|session| {
+                                session.as_ref().is_some_and(|s| s.token == request.token)
+                            })
+                    },
+                    || {
+                        if monitor.device_name().ok().as_ref() != Some(expected) {
+                            return None;
+                        }
+                        DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8])
+                            .ok()
+                    },
+                );
+            }
+            let api = capture
+                .as_mut()
+                .ok_or("monitor capture could not recover")?;
+            let mut frame = match api.acquire_next_frame(80) {
                 Ok(f) => f,
                 Err(CaptureError::Timeout) => return Ok(None),
+                Err(CaptureError::AccessLost) => {
+                    invalidated = true;
+                    return Ok(None);
+                }
                 Err(e) => return Err(e.to_string()),
             };
             use windows::Win32::Graphics::Dxgi::Common::{
@@ -190,7 +246,9 @@ fn capture_frames(
                 return Err("display rotation requires compatibility capture".into());
             }
             if (frame.width(), frame.height()) != (width, height) {
-                return Err("display dimensions changed".into());
+                // A temporary resolution change must not write past the mapping.
+                invalidated = true;
+                return Ok(None);
             }
             let dest =
                 unsafe { std::slice::from_raw_parts_mut(pixels.address.as_ptr(), pixels.len) };
@@ -233,6 +291,14 @@ fn capture_frames(
             }
             Ok(Some(PixelFormat::Bgrx))
         })();
+        if invalidated {
+            converter = None;
+            staging = None;
+            capture = None;
+            attempt_nv12 = width % 2 == 0 && height % 2 == 0;
+        } else if matches!(result, Ok(Some(_))) {
+            attempts = 0;
+        }
         let failed = result.is_err();
         if request.result.send(result).is_err() || failed {
             break;
@@ -251,7 +317,7 @@ pub async fn monitor_stream_read(token: String, fps: u32) -> Result<Option<Pixel
             .filter(|s| s.token == token)
             .ok_or("capture closed")?
             .reads
-            .try_send(Read { fps, result })
+            .try_send(Read { token, fps, result })
             .map_err(|_| "capture worker unavailable")?;
     }
     ready.await.map_err(|_| "capture worker closed")?
@@ -263,5 +329,36 @@ pub fn monitor_stream_close(token: String) {
         if session.as_ref().is_some_and(|s| s.token == token) {
             session.take();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recovery_survives_temporary_loss_but_stops_after_repeated_invalidations() {
+        let mut attempts = 0;
+        let mut opens = 0;
+        let output = recover_output(
+            &mut attempts,
+            |_| true,
+            || {
+                opens += 1;
+                (opens == 3).then_some(17)
+            },
+        );
+        assert_eq!(output, Some(17));
+        assert_eq!(attempts, 3);
+        assert_eq!(recover_output(&mut attempts, |_| true, || None::<u8>), None);
+        assert_eq!(attempts, RETRY_MS.len());
+        assert_eq!(recover_output(&mut attempts, |_| true, || Some(17)), None);
+    }
+
+    #[test]
+    fn closed_session_does_not_open_an_output() {
+        let mut attempts = 0;
+        let out: Option<u8> = recover_output(&mut attempts, |_| false, || panic!("cancelled"));
+        assert!(out.is_none());
     }
 }

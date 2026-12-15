@@ -21,15 +21,15 @@ export async function toggleCameraFromUI(kind: "voice" | "call"): Promise<void> 
   activeDialog = dialog;
   dialog.className = "camera-preview-dialog";
   dialog.setAttribute("aria-labelledby", "camera-preview-title");
-  dialog.innerHTML = `<header><h2 id="camera-preview-title">${t("camera.preview.title")}</h2>
+  dialog.innerHTML = `<header>${icon("camera",{size:20})}<h2 id="camera-preview-title">${t("camera.preview.title")}</h2>
     <button type="button" class="camera-close" aria-label="${t("common.cancel")}">${icon("x")}</button></header>
-    <div class="camera-preview-frame"><video muted autoplay playsinline></video>
+    <div class="camera-preview-frame"><video muted autoplay playsinline disablepictureinpicture></video>
     <span role="status"></span></div>
     <div class="camera-preview-options"><label>${t("vs.cam.device")}<select name="camera"></select></label>
     <label>${t("vs.cam.effect")}<select name="effect"></select></label></div>
-    <footer><button type="button" data-retry hidden>${t("camera.preview.retry")}</button>
-    <button type="button" data-cancel>${t("common.cancel")}</button>
-    <button type="button" class="primary" data-start disabled>${t("camera.preview.start")}</button></footer>`;
+    <footer><button type="button" class="ghost" data-retry hidden>${icon("retry",{size:15})}${t("camera.preview.retry")}</button>
+    <button type="button" class="ghost" data-cancel>${t("common.cancel")}</button>
+    <button type="button" class="primary" data-start disabled>${icon("camera",{size:16})}${t("camera.preview.start")}</button></footer>`;
   const video = dialog.querySelector("video")!;
   const status = dialog.querySelector<HTMLElement>('[role="status"]')!;
   const camera = dialog.querySelector<HTMLSelectElement>('[name="camera"]')!;

@@ -4,6 +4,7 @@ import { syncAssistant } from "./assistantProfile";
 import { refreshWallpaper } from "../wallpaper";
 import { getAppearance, updateAppearance } from "../appearance";
 import { bindEvent, patchChildren, patchElement } from "../dom";
+import { syncConversationReads } from "./conversationRead";
 import { canWorkspace } from "./capabilities";
 import { t } from "../i18n";
 import { resolveUserPresence } from "../presence";
@@ -15,7 +16,7 @@ import type { RenderRegion } from "../runtime";
 import { uiContext } from "../state";
 import { hideTooltip } from "../tooltips";
 import { escapeHtml } from "../util/html";
-import { newAdminCreate } from "./admin";
+import { newAdminCreate } from "./adminDraft";
 import {
   renderAuth,
   renderConnectionLost,
@@ -37,7 +38,7 @@ import { attachCallsRegion } from "./handlersCalls";
 import { attachFriendsRegion } from "./handlersFriends";
 import { attachMemberMenuRegion } from "./handlersMemberMenu";
 import { attachMembersRegion } from "./handlersMembers";
-import { attachPresenceRegion, polishStatusMenu } from "./handlersPresence";
+import { attachPresenceRegion } from "./handlersPresence";
 import { attachProfileRegion } from "./handlersProfile";
 import { attachSidebarRegion } from "./handlersSidebar";
 import { attachWorkspaceCreateRegion } from "./handlersWorkspaceCreate";
@@ -50,7 +51,7 @@ import {
   updateTypingLine,
 } from "./loaders";
 import { hydrateMedia } from "./media";
-import { rememberRenderedRows, updateMessageList } from "./messageList";
+import { syncMessageRows, updateMessageList } from "./messageList";
 import { renderModal } from "./modals";
 import {
   polishNativeControls,
@@ -59,7 +60,6 @@ import {
   renderChannelMenu,
   renderMemberMenu,
   renderMemberSidebar,
-  renderStatusMenu,
   renderVoiceVolumeMenu,
   renderWorkspaceMenu,
 } from "./shell";
@@ -145,6 +145,7 @@ export function render(
   }
   if (!regions.has("all") && uiContext.rootEl.querySelector(".shell")) {
     renderRegions(regions);
+    if (regions.has("modal") || regions.has("messages")) syncConversationReads();
     syncAssistant();
     return;
   }
@@ -164,6 +165,7 @@ export function render(
   }
 
   renderShell();
+  syncConversationReads();
   syncAssistant();
 
   // Wave 2: #typing-line пересоздан пустым — восстанавливаем из map.
@@ -220,7 +222,7 @@ export function renderShell(): void {
         : ""
     }
     ${me ? renderUpdateBanner() : ""}
-    <div class="shell${showMembers ? " with-members" : ""}${uiContext.state.callSnapshot?.state === "active" ? " has-call-bar" : ""}">
+    <div class="shell${showMembers ? " with-members" : ""}${uiContext.state.callSnapshot?.state === "active" ? " has-call-bar" : ""}"${uiContext.state.modal === "settings" ? " data-settings-open" : ""}>
       <aside class="ws-rail">
         <button id="ws-rail-dm" class="ws-rail-icon ws-rail-home${dmMode ? " active" : ""}" data-tooltip="${t("dm.home.title")}" aria-label="${t("dm.home.title")}">
           ${icon("users")}
@@ -286,7 +288,8 @@ export function renderShell(): void {
         }
       </main>
       ${showMembers ? renderMemberSidebar() : ""}
-      <div id="region-status">${uiContext.state.status ? `<div class="status-bar">${escapeHtml(uiContext.state.status)}</div>` : ""}</div>
+      <div id="action-feedback" aria-live="polite" aria-atomic="true"></div>
+      <div id="region-status" role="status">${uiContext.state.status ? `<div class="status-bar">${escapeHtml(uiContext.state.status)}</div>` : ""}</div>
       <div id="region-modal">${renderModal()}</div>
       <div id="region-call">${renderCallOverlay()}</div>
       <div id="region-voice-overlays">${renderVoiceOverlays()}</div>
@@ -295,7 +298,6 @@ export function renderShell(): void {
       ${renderMemberMenu()}
       ${renderCategoryMenu()}
       ${renderVoiceVolumeMenu()}
-      <div id="region-status-menu">${renderStatusMenu()}</div>
     </div>
   `,
   );
@@ -305,7 +307,7 @@ export function renderShell(): void {
     updateAppearance({ channelsCollapsed: collapsed });
     panelToggle.setAttribute("aria-expanded", String(!collapsed));
   }, "toggle-channel-panel");
-  rememberRenderedRows();
+  syncMessageRows();
   attachShellHandlers();
   attachVoiceVideoStreams();
   updatePttIndicator();
@@ -314,7 +316,6 @@ export function renderShell(): void {
   polishInputControls(uiContext.rootEl);
   polishModalFocus();
   polishProfilePopover();
-  polishStatusMenu();
 }
 
 export function renderRegions(regions: ReadonlySet<RenderRegion>): void {
@@ -345,7 +346,6 @@ export function renderRegions(regions: ReadonlySet<RenderRegion>): void {
       if (fresh && current) patchElement(current, fresh.outerHTML);
     } else if (uiContext.state.dmMode && !uiContext.state.selectedChannelId) patch("main.content", renderDMHome());
     if (uiContext.state.modal === "userProfile" || uiContext.state.modal === "members") patch("#region-modal", renderModal());
-    patch("#region-status-menu", renderStatusMenu());
     attachPresenceRegion();
     attachProfileRegion();
     attachMembersRegion();
@@ -355,15 +355,16 @@ export function renderRegions(regions: ReadonlySet<RenderRegion>): void {
     attachCallsRegion();
   }
   if (regions.has("messages")) updateMessageList();
-  if (regions.has("pins"))
-    patch(
-      "#region-pins",
-      uiContext.state.pinsPopupOpen &&
-        uiContext.state.channelPinsChannelId ===
-          uiContext.state.selectedChannelId
-        ? renderPinsPopup()
-        : "",
-    );
+  if (regions.has("pins")) {
+    const open = uiContext.state.pinsPopupOpen &&
+      uiContext.state.channelPinsChannelId === uiContext.state.selectedChannelId;
+    const button = uiContext.rootEl.querySelector("#open-pins");
+    button?.setAttribute("aria-expanded", String(open));
+    button?.classList.toggle("active", open);
+    patch("#region-pins", open ? renderPinsPopup() : "");
+    const popup = uiContext.rootEl.querySelector("#channel-pins");
+    if (popup) hydrateMedia(popup);
+  }
   if (regions.has("members")) {
     const el = uiContext.rootEl.querySelector<HTMLElement>(".member-sidebar");
     if (el) patchElement(el, renderMemberSidebar());
@@ -395,7 +396,12 @@ export function renderRegions(regions: ReadonlySet<RenderRegion>): void {
     const strip = uiContext.rootEl.querySelector<HTMLElement>(".user-strip");
     if (strip) patchElement(strip, renderUserStrip());
   }
-  if (regions.has("modal")) patch("#region-modal", renderModal());
+  if (regions.has("modal")) {
+    patch("#region-modal", renderModal());
+    const results = uiContext.rootEl.querySelector("#search-content");
+    if (results) hydrateMedia(results);
+    uiContext.rootEl.querySelector(".shell")?.toggleAttribute("data-settings-open", uiContext.state.modal === "settings");
+  }
   patch(
     "#region-status",
     uiContext.state.status
@@ -420,7 +426,6 @@ export function renderRegions(regions: ReadonlySet<RenderRegion>): void {
   polishInputControls(uiContext.rootEl);
   polishModalFocus();
   polishProfilePopover();
-  polishStatusMenu();
   if (regions.has("members") || regions.has("channels"))
     hydrateMedia(uiContext.rootEl);
   attachVoiceVideoStreams();

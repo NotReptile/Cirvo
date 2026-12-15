@@ -5,10 +5,12 @@ import {
   getVoiceSettings,
   updateVoiceSettings,
 } from "../../call/voiceSettings";
-import type {
-  ScreenCaptureMethod,
-  ScreenShareCodec,
-  ScreenShareMode,
+import {
+  resolveCodec,
+  resolveMode,
+  type ScreenCaptureMethod,
+  type ScreenShareCodec,
+  type ScreenShareMode,
 } from "../../call/screenShareTuning";
 import {
   diagnose,
@@ -16,21 +18,23 @@ import {
   formatOutbound,
 } from "../../call/videoStats";
 import { delegate } from "../dom";
+import { queueRender } from "../runtime";
 import { t } from "../i18n";
 import { uiContext } from "../state";
 import { escapeHtml } from "../util/html";
-import { applyScreenQuality } from "./screenQuality";
+import { applyScreenQuality, screenQualityChoices, selectScreenQuality } from "./screenQuality";
+import { watchAllScreens } from "./screenSubscriptions";
 
 function radioGroup<T extends string>(
   name: string,
   current: T,
-  items: Array<[T, string]>,
+  items: ReadonlyArray<readonly [T, string]>,
 ): string {
   return `<div class="settings-radio-group">${items
     .map(
       ([v, label]) => `
         <label class="settings-radio">
-          <input type="radio" name="${name}" value="${v}" ${current === v ? "checked" : ""} />
+          <input type="radio" id="${name}-${v}" name="${name}" value="${v}" ${current === v ? "checked" : ""} />
           <span>${label}</span>
         </label>`,
     )
@@ -39,43 +43,71 @@ function radioGroup<T extends string>(
 
 export function renderScreenShareSettingsBlock(): string {
   const s = getVoiceSettings();
+  const key = uiContext.state.screenShareQuality;
+  const preset = uiContext.SCREEN_SHARE_PRESETS[key];
+  const priority = resolveMode(s.screenShareMode, preset);
+  const codec = resolveCodec(s.screenShareCodec, preset);
+  const codecLabel = codec === "h264" ? "H.264" : codec.toUpperCase();
+  const quality = `${preset.height === 2160 ? "4K" : preset.height + "p"} · ${preset.frameRate} FPS`;
+  const codecHint = codec === "default"
+    ? t("vs.ss.codec.default", { quality })
+    : t("vs.ss.codec.hint", { quality, codec: codecLabel });
   return `
-    <div class="settings-section">
-      <h3>${t("vs.ss.title")}</h3>
-      <div class="settings-row">
-        <label>${t("vs.ss.mode")}</label>
-        ${radioGroup<ScreenShareMode>("vs-ss-mode", s.screenShareMode, [
-          ["auto", t("vs.ss.mode.auto")],
-          ["smooth", t("vs.ss.mode.smooth")],
-          ["sharp", t("vs.ss.mode.sharp")],
-        ])}
-        <small class="settings-hint">${t("vs.ss.mode.hint")}</small>
-      </div>
-      <div class="settings-row">
-        <label>${t("vs.ss.codec")}</label>
-        ${radioGroup<ScreenShareCodec>("vs-ss-codec", s.screenShareCodec, [
-          ["auto", t("vs.ss.codec.auto")],
-          ["h264", "H.264"],
-          ["vp9", "VP9"],
-          ["vp8", "VP8"],
-        ])}
-        <small class="settings-hint">${t("vs.ss.codec.hint")}</small>
-      </div>
-      <div class="settings-row">
-        <label>${t("vs.ss.capture")}</label>
-        ${radioGroup<ScreenCaptureMethod>("vs-ss-capture", s.screenCaptureMethod, [
-          ["auto", t("vs.ss.capture.auto")],
-          ["native", t("vs.ss.capture.native")],
-        ])}
-        <small class="settings-hint">${t("vs.ss.capture.hint")}</small>
-      </div>
-      <div class="settings-row">
-        <label>${t("vs.ss.stats")}</label>
-        <div id="vs-ss-stats" class="settings-hint" aria-live="off">${t("vs.ss.stats.idle")}</div>
-        <details id="vs-ss-details" hidden><summary>${t("vs.ss.details")}</summary><div class="settings-hint"></div></details>
-      </div>
-    </div>
+      <section class="settings-section vs-share">
+        <h3>${t("vs.ss.title")}</h3>
+        <div class="share-layout">
+          <div class="share-config">
+            <fieldset aria-describedby="share-priority-hint">
+              <legend>${t("vs.ss.mode")}</legend>
+              ${radioGroup<ScreenShareMode>("vs-ss-mode", s.screenShareMode, [
+                ["auto", t("vs.ss.mode.auto")],
+                ["smooth", t("vs.ss.mode.smooth")],
+                ["sharp", t("vs.ss.mode.sharp")],
+              ])}
+              <small id="share-priority-hint" class="settings-hint">${t("vs.ss.priority." + priority)}</small>
+            </fieldset>
+            <fieldset aria-describedby="share-codec-hint">
+              <legend>${t("vs.ss.codec")}</legend>
+              ${radioGroup<ScreenShareCodec>("vs-ss-codec", s.screenShareCodec, [
+                ["auto", t("vs.ss.codec.auto")],
+                ["h264", "H.264"],
+                ["vp9", "VP9"],
+                ["vp8", "VP8"],
+              ])}
+              <small id="share-codec-hint" class="settings-hint">${codecHint}</small>
+            </fieldset>
+            <fieldset aria-describedby="share-capture-hint">
+              <legend>${t("vs.ss.capture")}</legend>
+              ${radioGroup<ScreenCaptureMethod>("vs-ss-capture", s.screenCaptureMethod, [
+                ["auto", t("vs.ss.capture.auto")],
+                ["native", t("vs.ss.capture.native")],
+              ])}
+              <small id="share-capture-hint" class="settings-hint">${t(s.screenCaptureMethod === "native" ? "vs.ss.capture.hint" : "vs.ss.capture.cirvo")}</small>
+            </fieldset>
+          </div>
+          <fieldset class="share-plan">
+            <legend>${t("vs.ss.quality")}</legend>
+            <div class="share-hero" aria-live="polite" aria-atomic="true">
+              <strong>${preset.width} × ${preset.height}</strong>
+              <span>${preset.frameRate} FPS · ${t("vs.ss.ceiling", {rate: preset.maxBitrate / 1_000_000})}</span>
+            </div>
+            ${radioGroup("vs-ss-preset", key, screenQualityChoices())}
+          </fieldset>
+        </div>
+        <label class="settings-check share-watch">
+          <span>${t("vs.ss.autoWatch")}</span>
+          <input id="vs-auto-watch" type="checkbox" ${s.autoWatchScreens ? "checked" : ""} />
+        </label>
+      </section>
   `;
+}
+
+export function renderStreamDiagnostics(): string {
+  return `<section class="settings-section stream-diagnostics">
+    <h3>${t("vs.ss.stats")}</h3>
+    <div id="vs-ss-stats" class="settings-hint" aria-live="off">${t("vs.ss.stats.idle")}</div>
+    <details id="vs-ss-details" hidden><summary>${t("vs.ss.details")}</summary><div class="settings-hint"></div></details>
+  </section>`;
 }
 
 let statsTimer: ReturnType<typeof setInterval> | null = null;
@@ -145,6 +177,13 @@ async function refreshStats(): Promise<void> {
 // Обновляет только текст блока диагностики: перерисовывать вкладку раз в
 // секунду нельзя, это сбрасывало бы фокус и выбранные элементы.
 export function attachScreenShareSettingsHandlers(): void {
+  delegate<HTMLInputElement, "change">(uiContext.rootEl, 'input[name="vs-ss-preset"]', "change", (_, input) => {
+    if (input.checked) selectScreenQuality(input.value);
+  }, "vs-ss-preset");
+  delegate<HTMLInputElement, "change">(uiContext.rootEl, "#vs-auto-watch", "change", (_, input) => {
+    updateVoiceSettings({ autoWatchScreens: input.checked });
+    watchAllScreens(input.checked);
+  }, "voice-auto-watch");
   delegate<HTMLInputElement, "change">(
     uiContext.rootEl,
     'input[name="vs-ss-mode"]',
@@ -154,6 +193,7 @@ export function attachScreenShareSettingsHandlers(): void {
         updateVoiceSettings({ screenShareMode: r.value as ScreenShareMode });
         // Идёт демонстрация — применяем сразу, без переподключения.
         applyScreenQuality();
+        queueRender("modal");
       }
     },
     "vs-ss-mode",
@@ -163,8 +203,10 @@ export function attachScreenShareSettingsHandlers(): void {
     'input[name="vs-ss-codec"]',
     "change",
     (_e, r) => {
-      if (r.checked)
+      if (r.checked) {
         updateVoiceSettings({ screenShareCodec: r.value as ScreenShareCodec });
+        queueRender("modal");
+      }
     },
     "vs-ss-codec",
   );
@@ -173,13 +215,19 @@ export function attachScreenShareSettingsHandlers(): void {
     'input[name="vs-ss-capture"]',
     "change",
     (_e, r) => {
-      if (r.checked)
+      if (r.checked) {
         updateVoiceSettings({
           screenCaptureMethod: r.value as ScreenCaptureMethod,
         });
+        queueRender("modal");
+      }
     },
     "vs-ss-capture",
   );
+  if (!uiContext.rootEl.querySelector("#vs-ss-stats")) {
+    stopStats();
+    return;
+  }
   if (statsTimer === null) {
     statsTimer = setInterval(() => void refreshStats(), 1000);
   }

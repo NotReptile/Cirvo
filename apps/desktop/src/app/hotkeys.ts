@@ -38,13 +38,31 @@ export interface ActionDef {
   description?: string;
 }
 
-interface Binding {
+export type HotkeyScope = "app" | "global";
+
+export interface Binding {
   chord: KeyChord | null;
   enabled: boolean;
+  scope?: HotkeyScope;
+}
+
+export function unmodified(chord: KeyChord): boolean {
+  return !chord.ctrl && !chord.alt && !chord.shift && !chord.meta;
+}
+
+// Старые назначения хранятся без scope. Одиночная буква не должна случайно
+// включить камеру или показ экрана в другой программе после обновления.
+export function scopeOf(id: ActionId, binding: Binding): HotkeyScope {
+  if (ACTIONS_MAP.get(id)?.category !== "voice") return "app";
+  if (binding.scope) return binding.scope;
+  if (id === "push-to-talk") return "global";
+  const c = binding.chord;
+  return c && (!unmodified(c) || /^F([1-9]|1\d|2[0-4])$/.test(c.code)) ? "global" : "app";
 }
 
 type TapHandler = () => void | Promise<void>;
 interface HoldHandler {
+  available?: () => boolean;
   down: () => void;
   up: () => void;
 }
@@ -164,7 +182,8 @@ function loadBindings(): void {
       const def = bindings.get(id as ActionId)!;
       bindings.set(id as ActionId, {
         chord: b.chord === null ? null : (b.chord as KeyChord | undefined) ?? def.chord,
-        enabled: b.enabled ?? true
+        enabled: b.enabled ?? true,
+        scope: b.scope === "global" || b.scope === "app" ? b.scope : undefined,
       });
     }
   } catch {
@@ -213,6 +232,12 @@ export function setBindingEnabled(id: ActionId, enabled: boolean): void {
   saveBindings();
 }
 
+export function setBindingScope(id: ActionId, scope: HotkeyScope): void {
+  if (ACTIONS_MAP.get(id)?.category !== "voice") return;
+  bindings.set(id, { ...getBinding(id), scope });
+  saveBindings();
+}
+
 export function resetBinding(id: ActionId): void {
   const def = ACTIONS_MAP.get(id);
   if (!def) return;
@@ -241,17 +266,14 @@ function matches(chord: KeyChord | null, ev: KeyboardEvent): boolean {
   return true;
 }
 
-// Игнорим хоткеи, когда фокус в редактируемом контроле — иначе K в
-// сообщении триггерил бы quick-switcher. Исключения: Ctrl/Meta-комбинации
-// разрешены (Ctrl+K, Ctrl+F даже из инпута), и hold-action'ы для PTT.
-function shouldIgnore(ev: KeyboardEvent, def: ActionDef): boolean {
-  const target = ev.target as HTMLElement | null;
-  if (!target) return false;
-  const isEditable =
-    target.tagName === "INPUT" ||
-    target.tagName === "TEXTAREA" ||
-    target.isContentEditable;
-  if (!isEditable) return false;
+// Одинаковая проверка для оконного обработчика и одиночных клавиш Windows.
+export function isTextEntry(target: EventTarget | null): boolean {
+  return target instanceof HTMLElement &&
+    (target.matches("input:not([type=checkbox],[type=radio],[type=button],[type=range],[type=color]),textarea") || target.isContentEditable);
+}
+
+function shouldIgnore(ev: KeyboardEvent): boolean {
+  if (!isTextEntry(ev.target)) return false;
   // Tap/hold с модификатором — разрешаем (Ctrl+K, Ctrl+T из любого инпута):
   // комбинация с Ctrl/Meta/Alt не вводит печатный символ, конфликта нет.
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return false;
@@ -265,15 +287,15 @@ function shouldIgnore(ev: KeyboardEvent, def: ActionDef): boolean {
 
 // Возвращает true если событие было обработано — caller может пропустить
 // дальнейшую обработку (например, дефолтный Esc-handler).
-export function dispatchKeyDown(ev: KeyboardEvent): boolean {
+export function dispatchKeyDown(ev: KeyboardEvent, globalHandles?: (id: ActionId) => boolean): boolean {
   for (const def of ACTIONS) {
     const b = getBinding(def.id);
     if (!b.enabled || !b.chord) continue;
     if (!matches(b.chord, ev)) continue;
-    if (shouldIgnore(ev, def)) continue;
+    if (shouldIgnore(ev) || globalHandles?.(def.id)) continue;
     if (def.type === "hold") {
       const h = holdHandlers.get(def.id);
-      if (!h || activeHold.has(def.id)) continue;
+      if (!h || ev.repeat || activeHold.has(def.id) || h.available?.() === false) continue;
       activeHold.add(def.id);
       ev.preventDefault();
       h.down();
@@ -336,7 +358,7 @@ function prettyCode(code: string): string {
     return { Up: "↑", Down: "↓", Left: "←", Right: "→" }[dir] ?? dir;
   }
   const map: Record<string, string> = {
-    Backquote: "~",
+    Backquote: t("hk.key.backquote"),
     Minus: "-",
     Equal: "=",
     BracketLeft: "[",

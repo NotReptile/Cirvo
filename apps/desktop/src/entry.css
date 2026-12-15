@@ -1,0 +1,84 @@
+/* Connection, sign in, registration and recovery share a single frame. */
+:root :is(.onboarding-screen,.auth-screen) {
+  grid-template-columns: minmax(0,1fr);
+  place-items: safe center;
+  background: radial-gradient(ellipse at 34% 10%, color-mix(in srgb,var(--accent) 12%,transparent), transparent 62%);
+  padding: clamp(14px,4vw,36px);
+}
+:root[data-layered-theme] :is(.onboarding-screen,.auth-screen) {
+  background: linear-gradient(120deg, color-mix(in srgb,var(--bg) 17%,transparent), transparent 70%);
+}
+:root :is(.onboarding-card,.auth-card) {
+  width: min(440px,100%);
+  border: 1px solid var(--ui-outline);
+  border-radius: calc(var(--ui-radius) + 6px);
+  box-shadow: var(--ui-highlight), var(--ui-shadow);
+  background: var(--surface-popup);
+  padding: clamp(20px,4vw,32px);
+  gap:20px;
+}
+:root[data-layered-theme] :is(.onboarding-card,.auth-card) {
+  background: color-mix(in srgb,var(--bg-elev) 28%,var(--surface-popup));
+}
+:root[data-layered-theme]:not([data-capture-active],[data-motion-paused]) :is(.onboarding-card,.auth-card) {
+  backdrop-filter:blur(clamp(8px,var(--ui-blur),24px));
+}
+:is(.onboarding-card,.auth-card):has(>.brand-lockup) {
+  display:grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  align-items:center;
+}
+:is(.onboarding-card,.auth-card)>:not(.brand-lockup,.setup-language) {grid-column:1/-1;min-width:0;}
+:is(.onboarding-card,.auth-card)>.brand-lockup {
+  grid-area:1/1; gap:11px; justify-content:start;
+}
+:is(.onboarding-card,.auth-card)>.setup-language {
+  grid-area:1/2; align-self:center;
+  margin:0 0 0 auto; border-color:var(--ui-rule);
+  background:var(--surface-input); border-radius:var(--control-radius);
+}
+:is(.onboarding-card,.auth-card) .setup-language button {
+  min-height:28px; font-size:12px; padding:4px 8px; border-radius:calc(var(--control-radius) * .74);
+}
+:is(.onboarding-card,.auth-card) .setup-language button[aria-pressed=true],
+.auth-card .auth-tab.active {
+  background:var(--ui-selected); color:var(--text-strong);
+  border:1px solid color-mix(in srgb,var(--accent-ink) 28%,transparent);
+}
+:is(.onboarding-card,.auth-card) .brand-mark {width:48px;height:48px;}
+:is(.onboarding-card,.auth-card) .brand-name {font-size:26px; letter-spacing:-.03em;}
+:is(.onboarding-card,.auth-card) .brand-tagline {font-size:10px;letter-spacing:.1em;color:var(--text-channel);}
+.auth-card .auth-tabs {
+  gap:4px; padding:4px; height:44px;
+  border-radius:calc(var(--control-radius) + 3px);
+  background:var(--surface-input); border-color:var(--ui-rule);
+}
+.auth-card .auth-tab { padding:0; border-radius:var(--control-radius); color:var(--text-channel); }
+.auth-card .auth-tab:not(.active):hover { background:var(--ui-hover);color:var(--text-strong); }
+.auth-card .auth-tab.active {color:var(--text-strong);font-weight:620;}
+:root :is(.auth-form,.onboarding-form) label {
+  text-transform:none; letter-spacing:0; font-size:13px;
+  color:var(--text-channel); font-weight:550; gap:7px;
+}
+:root :is(.auth-form,.onboarding-form) input {
+  width:100%; min-width:0; background:var(--surface-input); border-radius:var(--control-radius);
+  font-weight:400;
+}
+:root :is(.auth-form,.onboarding-form) input:focus {
+  outline:2px solid var(--ui-focus); outline-offset:1px;
+}
+:root .auth-server-strip { margin-top:0; border-color:var(--ui-rule); padding-top:16px; }
+:root .auth-server-strip code {background:var(--surface-input); font-family:inherit; font-weight:600;}
+:root .onboarding-hint {color:var(--text-channel);line-height:1.55;}
+:root .onboarding-card h1 {margin:6px 0 -12px; letter-spacing:-.02em;}
+:root .onboarding-footer {border-top:1px solid var(--ui-rule);padding-top:16px;}
+@media (max-width:460px) {
+  :is(.onboarding-card,.auth-card):has(>.brand-lockup) {display:flex;align-items:stretch;}
+  :is(.onboarding-card,.auth-card)>.setup-language {margin:0 auto;}
+  :is(.onboarding-card,.auth-card)>.brand-lockup {justify-content:center;}
+}
+@media (max-height:680px) {
+  :root :is(.onboarding-screen,.auth-screen) {padding:14px;}
+  :root :is(.onboarding-card,.auth-card) {padding-block:20px;gap:14px;}
+  :root .onboarding-card h1 {margin:3px 0 -5px;}
+}

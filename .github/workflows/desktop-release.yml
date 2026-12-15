@@ -1,7 +1,7 @@
 # Release-сборка desktop-клиента на тег v*.
 #
-# По умолчанию собирается только Windows (.msi + NSIS .exe): это основная
-# платформа пользователей, а macOS-сборка заметно дольше. macOS и Linux
+# По умолчанию собирается только Windows (NSIS .exe и для стабильных тегов .msi).
+# Сборки для macOS и Linux
 # включаются вручную: Actions → desktop-release → Run workflow → platforms = all.
 #
 # Результат — draft-релиз в GitHub Releases. Проверяешь артефакты руками и
@@ -74,8 +74,13 @@ jobs:
       - id: matrix
         env:
           PLATFORMS: ${{ inputs.platforms }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           win='{"platform":"windows-latest","args":""}'
+          # MSI не различает alpha.N и будущий стабильный выпуск с той же базовой версией.
+          if [[ "$RELEASE_TAG" == *-* ]]; then
+            win='{"platform":"windows-latest","args":"--bundles nsis"}'
+          fi
           mac='{"platform":"macos-latest","args":"--target universal-apple-darwin"}'
           lin='{"platform":"ubuntu-22.04","args":""}'
           if [ "$PLATFORMS" = "all" ]; then
@@ -97,24 +102,22 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
 
-      # Версия приложения живёт в трёх файлах и должна совпадать с тегом,
-      # иначе updater сравнивает версии неправильно. Суффикс после «-»
-      # (v0.1.1-test) при сравнении отбрасывается.
+      # Сверяем полную версию, включая alpha.N. Для сборочной пробы
+      # разрешён дополнительный суффикс -test у тега.
       - name: Check version matches tag
         shell: bash
         run: |
           node -e '
             const fs = require("fs");
-            const tag = process.env.RELEASE_TAG.replace(/^v/, "").split("-")[0];
+            const tag = process.env.RELEASE_TAG.replace(/^v/, "");
             const pkg = JSON.parse(fs.readFileSync("apps/desktop/package.json", "utf8")).version;
             const tauri = JSON.parse(fs.readFileSync("apps/desktop/src-tauri/tauri.conf.json", "utf8")).version;
             const cargo = /^version\s*=\s*"([^"]+)"/m.exec(fs.readFileSync("apps/desktop/src-tauri/Cargo.toml", "utf8"))[1];
-            const bad = Object.entries({ package: pkg, tauri, cargo }).filter(([, v]) => v !== tag);
-            if (bad.length) {
-              console.error(`Тег ${process.env.RELEASE_TAG} ожидает версию ${tag}, а в файлах: ${JSON.stringify({ package: pkg, tauri, cargo })}`);
+            if (pkg !== tauri || pkg !== cargo || (tag !== pkg && tag !== pkg + "-test")) {
+              console.error(`Тег ${process.env.RELEASE_TAG} не соответствует версиям ${JSON.stringify({ package: pkg, tauri, cargo })}`);
               process.exit(1);
             }
-            console.log(`Версия ${tag} совпадает во всех трёх файлах`);
+            console.log(`Версия ${pkg} совпадает во всех трёх файлах`);
           '
 
       # npm workspace: lock-файл и node_modules живут в корне репозитория.
@@ -175,5 +178,5 @@ jobs:
             Артефакты собраны CI из тега `${{ env.RELEASE_TAG }}`.
           # Draft: проверяешь артефакты руками и публикуешь сам.
           releaseDraft: true
-          prerelease: ${{ inputs.prerelease || false }}
+          prerelease: ${{ inputs.prerelease || contains(env.RELEASE_TAG, '-') }}
           args: ${{ matrix.args }}

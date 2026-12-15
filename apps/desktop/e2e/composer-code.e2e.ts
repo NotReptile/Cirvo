@@ -17,6 +17,13 @@ test("assistant cards share message actions and immediately update deleted quota
   const pinned = page.waitForRequest(r => r.method() === "PUT" && r.url().endsWith("/messages/answer/pin"));
   await bot.locator(".action-pin").click();
   await pinned;
+  const action = page.locator("#action-feedback");
+  await expect(action).toHaveText("Закреплено");
+  await expect(action).toHaveCSS("clip-path", "inset(50%)");
+  await expect(page.locator(".status-bar")).toHaveCount(0);
+  await page.evaluate(() => (window as any).__CIRVO_QA__.render());
+  await expect(action).toHaveText("Закреплено");
+  await expect(page.locator(".status-bar")).toHaveCount(0);
   await bot.locator(".action-reply").click();
   await expect(page.locator(".reply-bar")).toContainText("Ассистент Cirvo");
   await page.evaluate(() => {
@@ -149,6 +156,24 @@ test("Shift+Enter adds a line and Enter sends the fenced source unchanged", asyn
     request.method() === "POST" && request.url().endsWith("/channels/qa-chat/messages"));
   await input.press("Enter");
   expect((await sent).postDataJSON().body).toBe(body);
+});
+
+test("code stays escaped and usable if loading the syntax module fails", async ({ page }) => {
+  const url = "**/src/app/codeHighlight.ts*";
+  await page.route(url, route=>route.abort());
+  const request = page.waitForRequest(url);
+  const source = 'const tag = "<img onerror=alert(1)>";';
+  await page.evaluate(source=>{
+    const qa = (window as any).__CIRVO_QA__;
+    const first = qa.state().messages[0];
+    qa.state().messages = [{...first,body:"```js\n"+source+"\n```"}];
+    qa.render();
+  },source);
+  await request;
+  await expect(page.locator("#message-list .md-code-block code")).toHaveText(source);
+  await expect(page.locator("#message-list :is(.md-code-block img,script)")).toHaveCount(0);
+  await page.locator("#message-list .md-code-head").click();
+  await expect(page.locator("#message-list .md-code-block")).toBeHidden();
 });
 
 test("user and assistant code is highlighted, collapsible and downloadable as text", async ({ page }) => {

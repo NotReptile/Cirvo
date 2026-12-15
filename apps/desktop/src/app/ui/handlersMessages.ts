@@ -7,7 +7,7 @@ import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import { toggleReaction } from "./events";
-import { setTransientStatus } from "./helpers";
+import { announceAction, setTransientStatus } from "./helpers";
 import { removeHistoryMessage } from "./history";
 import { attachDropZoneHandlers, uploadFiles } from "./voiceView";
 
@@ -24,7 +24,7 @@ export function attachMessagesRegion(): void {
       if (button.dataset.codeAction === "copy") {
         try {
           await navigator.clipboard.writeText(source);
-          setTransientStatus(t("msg.code.copied"));
+          announceAction(t("msg.code.copied"));
         } catch {
           setTransientStatus(t("msg.code.copy_failed"));
         }
@@ -125,10 +125,10 @@ export function attachMessagesRegion(): void {
       try {
         if (wasPinned) {
           await uiContext.httpClient.del(`/api/v1/messages/${id}/pin`);
-          setTransientStatus(t("chat.ui.unpinned"));
+          announceAction(t("chat.ui.unpinned"));
         } else {
           await uiContext.httpClient.put(`/api/v1/messages/${id}/pin`);
-          setTransientStatus(t("chat.ui.pinned"));
+          announceAction(t("chat.ui.pinned"));
         }
       } catch (err) {
         uiContext.state.status = describeError(err);

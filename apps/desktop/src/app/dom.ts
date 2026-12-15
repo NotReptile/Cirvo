@@ -33,7 +33,20 @@ export function patchChildren(element: HTMLElement, html: string): void {
     childrenOnly: true,
     getNodeKey: nodeKey,
     onBeforeElUpdated(from, to) {
-      if (from instanceof HTMLCanvasElement && from.id === "wallpaper-preview-frame") return false;
+      // The message list owns its keyed rows. The shell only creates or removes
+      // the container and reconciles the visible window after this pass.
+      if (from.id === "message-list" && to.id === "message-list") return false;
+      // Announcements must survive a realtime repaint in the same frame.
+      if (from.id === "action-feedback" && to.id === "action-feedback") return false;
+      if (from instanceof HTMLCanvasElement && (from.id === "wallpaper-preview-frame" ||
+          (from.classList.contains("management-wallpaper") && to.classList.contains("management-wallpaper")))) return false;
+      if (from.dataset.bannerLoaded && from.dataset.bannerLoaded === to.dataset.bannerMedia &&
+          from.classList.contains("voice-card-banner") === to.classList.contains("voice-card-banner")) {
+        // Keep the decoded banner while still morphing new effects, classes
+        // and palette variables around it. The media cache owns the blob URL.
+        to.style.backgroundImage = from.style.backgroundImage;
+        to.dataset.bannerLoaded = from.dataset.bannerLoaded;
+      }
       if (from instanceof HTMLDetailsElement && to instanceof HTMLDetailsElement &&
           from.classList.contains("md-code-fold") &&
           from.parentElement?.dataset.codeSource === to.parentElement?.dataset.codeSource) {
@@ -49,8 +62,12 @@ export function patchChildren(element: HTMLElement, html: string): void {
         from.dataset.avatarMedia &&
         from.dataset.avatarMedia === to.dataset.avatarMedia &&
         from.querySelector("img")
-      )
+      ) {
+        // Keep the decoded image and its playback state when only a frame changed.
+        if (from.classList.contains("avatar-pic") && from.className !== to.className)
+          from.className = to.className;
         return false;
+      }
       if (from.classList.contains("speaking") && from.matches(".call-video-tile, .call-bar-info"))
         to.classList.add("speaking");
       if (
@@ -59,7 +76,9 @@ export function patchChildren(element: HTMLElement, html: string): void {
       )
         to.classList.add("revealed");
       if (
-        ((from instanceof HTMLInputElement && from.type !== "file") ||
+        // Radio and checkbox values identify actions. A focused node can be
+        // reused for a different choice when the list is reordered.
+        ((from instanceof HTMLInputElement && !["file", "radio", "checkbox", "range", "color"].includes(from.type)) ||
           from instanceof HTMLTextAreaElement) &&
         (from === document.activeElement ||
           (from.value !== from.defaultValue &&

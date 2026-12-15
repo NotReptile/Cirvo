@@ -25,6 +25,13 @@ export function setTransientStatus(msg: string): void {
   render(new Set(["status"]));
 }
 
+// Successful actions are already visible in the affected control. Announce
+// them to assistive technology without placing a toast over the composer.
+export function announceAction(message: string): void {
+  const live = uiContext.rootEl.querySelector("#action-feedback");
+  if (live) live.textContent = message;
+}
+
 export function loadDraft(channelId: string | null | undefined): string {
   if (!channelId) return "";
   try {

@@ -6,6 +6,7 @@ import { describeError } from "../errors";
 import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
+import { announceAction } from "./helpers";
 import type { MemberMenuState } from "../types";
 import { insertMention } from "./composer";
 import { applyPttModeToActiveSessions, manualToggleMute, openDMWith, sendProfileMessage, toggleDeafen } from "./loaders";
@@ -188,7 +189,7 @@ export function attachMemberMenuRegion(): void {
   delegate<HTMLInputElement, "input">(rootEl, "[data-member-volume]", "input", (_event, slider) => {
     const { memberMenu } = state;
     const kind = slider.dataset.memberVolume;
-    if (!memberMenu || (kind !== "voice" && kind !== "screen")) return;
+    if (!memberMenu || (kind !== "voice" && kind !== "screen" && kind !== "music")) return;
     const value = Number(slider.value);
     participantVolumes.set(memberMenu.userId, kind, value / 100);
     const label = slider.closest(".voice-volume-group")?.querySelector(".voice-volume-value");
@@ -234,7 +235,7 @@ export function attachMemberMenuRegion(): void {
         closeMenu(true);
         try {
           await navigator.clipboard.writeText(userId);
-          uiContext.state.status = t("profile.memberIdCopied");
+          announceAction(t("profile.memberIdCopied"));
         } catch {
           uiContext.state.status = t("profile.copyFailed");
         }

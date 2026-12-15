@@ -24,6 +24,7 @@ test("profile presets, effects and a saved app palette work at narrow and wide s
     expect(await page.locator(".settings-content-body").evaluate(e => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
   }
   await page.locator('[data-settings-tab="appearance"]').click();
+  await page.locator('.settings-exit-dialog button[value="discard"]').click();
   await page.locator('#ap-theme-catalog').click();
   await page.locator(".theme-forest").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "forest");
@@ -176,7 +177,10 @@ test("channel player uses shared commands and retains the local search during st
   const music = page.getByRole("button", { name: "Музыка", exact: true });
   const leaveButton = page.locator('.voice-strip [data-voice-action="leave"]');
   const panelColor = await page.locator(".ch-panel").evaluate(el => getComputedStyle(el).backgroundColor);
-  await expect(music).toHaveCSS("background-color", panelColor);
+  await expect(music).toBeVisible();
+  await expect(music.locator("svg:first-child")).toBeVisible();
+  await expect(music).not.toHaveCSS("background-color", panelColor);
+  await expect(music).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await expect(leaveButton).toHaveCSS("background-color", panelColor);
   await expect(leaveButton).toHaveCSS("width", "34px");
   for (const width of [800, 1366]) {
@@ -191,8 +195,12 @@ test("channel player uses shared commands and retains the local search during st
   const player = page.locator("dialog.music-dialog");
   await expect(player.getByText("Не удалось открыть каталог музыки.")).toBeVisible();
   await expect(player.getByText("Ничего не найдено")).toHaveCount(0);
+  const retry = player.getByRole("button", { name: "Повторить" });
+  await expect(retry.locator("svg")).toBeVisible();
+  await expect(retry).toHaveCSS("border-top-width", "0px");
+  await expect(player.locator(".music-feedback")).toBeInViewport({ ratio: 0.99 });
   catalogAvailable = true;
-  await player.getByRole("button", { name: "Повторить" }).click();
+  await retry.locator("svg").click();
   await expect(player.locator(".music-feedback")).toBeHidden();
   await page.locator("#send-form textarea").fill("Текст во время воспроизведения");
   await page.keyboard.press("Escape");
@@ -223,7 +231,8 @@ test("channel player uses shared commands and retains the local search during st
   releaseSearch();
   await expect(player.locator(".music-origin.local")).toHaveText("На сервере");
   await expect(player.locator(".music-origin.online")).toHaveText("Онлайн");
-  await expect(player.locator(".music-result-meta").first()).toHaveText("На сервере");
+  await expect(player.locator(".music-result-meta").first()).toContainText("На сервере");
+  await expect(player.locator(".music-result-meta").first().locator(".music-duration")).toHaveText("2:00");
   const search = player.getByRole("searchbox");
   const originalSearch = await search.elementHandle();
   for (const [locale, placeholder, heading, empty, badge, close] of [
@@ -346,10 +355,9 @@ test("channel player uses shared commands and retains the local search during st
   await expect(player.getByRole("searchbox")).toHaveValue("Тестовая");
   await page.locator("[data-action=pause]").click();
   await expect(page.locator("[data-action=resume]")).toBeVisible();
-  await page.locator(".music-seek input").fill("0:24");
-  await page.locator(".music-seek button").click();
+  const timeline = player.getByRole("slider", { name: "Позиция воспроизведения" });
+  await timeline.fill("24000");
   await expect.poll(() => seek).toBe(24000);
-  const timeline = player.locator(".music-timeline");
   await expect(timeline).toHaveValue("24000");
   await expect.poll(() => timeline.evaluate(el => el.style.getPropertyValue("--val"))).toContain("20%");
   await page.locator("[data-action=resume]").click();

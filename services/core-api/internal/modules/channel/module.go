@@ -66,6 +66,7 @@ func (m *Module) RegisterRoutes(router routing.Router) {
 	// Wave 10: тред из сообщения text-канала. Идемпотентен: повторный POST
 	// возвращает существующий тред. См. thread.go.
 	router.Protected("POST /api/v1/channels/{channelId}/messages/{messageId}/thread", m.handleThreadCreate)
+	router.Protected("DELETE /api/v1/channels/{channelId}/threads/{threadId}", m.handleThreadDelete)
 }
 
 // publish — фан-аут в workspace, channelID опционально (для delete/update
@@ -109,8 +110,9 @@ type channelView struct {
 	ParentChannelID *string `json:"parentChannelId,omitempty"`
 	// Wave 10 (треды): для kind='thread' с якорем на сообщение text-канала —
 	// id корневого сообщения. Клиент вешает чип «N ответов» на это сообщение.
-	RootMessageID *string  `json:"rootMessageId,omitempty"`
-	Actions       []string `json:"actions,omitempty"`
+	RootMessageID   *string    `json:"rootMessageId,omitempty"`
+	ThreadCreatorID *uuid.UUID `json:"threadCreatorId,omitempty"`
+	Actions         []string   `json:"actions,omitempty"`
 }
 
 type createRequest struct {
@@ -172,7 +174,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 	//     соответствующего channel_role_overrides. base_action_mask на приватные
 	//     каналы НЕ распространяется (H.6).
 	rows, err := m.db.Query(r.Context(),
-		`select c.id, c.workspace_id, c.kind, c.name, coalesce(c.topic, ''), c.is_private, c.position, c.created_at, c.slow_mode_seconds, c.is_nsfw, c.category_id, c.archived_at, coalesce(c.name_color, ''), c.parent_channel_id, c.root_message_id, c.voice_join_sound, c.voice_leave_sound
+		`select c.id, c.workspace_id, c.kind, c.name, coalesce(c.topic, ''), c.is_private, c.position, c.created_at, c.slow_mode_seconds, c.is_nsfw, c.category_id, c.archived_at, coalesce(c.name_color, ''), c.parent_channel_id, c.root_message_id, c.voice_join_sound, c.voice_leave_sound, c.thread_creator_id
 		 from channels c
 		 where c.workspace_id = $1
 		 order by c.position, c.created_at`,
@@ -189,7 +191,7 @@ func (m *Module) handleList(w http.ResponseWriter, r *http.Request) {
 		var v channelView
 		var id, wsID uuid.UUID
 		var catUUID, parentUUID, rootMsgUUID *uuid.UUID
-		if err := rows.Scan(&id, &wsID, &v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &catUUID, &v.ArchivedAt, &v.NameColor, &parentUUID, &rootMsgUUID, &v.VoiceJoinSound, &v.VoiceLeaveSound); err != nil {
+		if err := rows.Scan(&id, &wsID, &v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &catUUID, &v.ArchivedAt, &v.NameColor, &parentUUID, &rootMsgUUID, &v.VoiceJoinSound, &v.VoiceLeaveSound, &v.ThreadCreatorID); err != nil {
 			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "row scan failed")
 			return
 		}
@@ -385,6 +387,12 @@ type updateRequest struct {
 	VoiceLeaveSound *string `json:"voiceLeaveSound"`
 }
 
+// Смена позиции не меняет права. Любые дополнительные поля, в том числе
+// categoryId с наследуемыми ограничениями, сохраняют полную перепроверку.
+func (r updateRequest) positionOnly() bool {
+	return r.Position != nil && r == (updateRequest{Position: r.Position})
+}
+
 // nameColorRe — синхронен с CHECK channels_name_color_chk (миграция 37).
 var nameColorRe = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
@@ -538,10 +546,10 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 	var v channelView
 	var reloadCat, reloadParent, reloadRoot *uuid.UUID
 	err = m.db.QueryRow(r.Context(),
-		`select id, workspace_id, kind, name, coalesce(topic, ''), is_private, position, created_at, slow_mode_seconds, is_nsfw, category_id, archived_at, coalesce(name_color, ''), parent_channel_id, root_message_id, voice_join_sound, voice_leave_sound
+		`select id, workspace_id, kind, name, coalesce(topic, ''), is_private, position, created_at, slow_mode_seconds, is_nsfw, category_id, archived_at, coalesce(name_color, ''), parent_channel_id, root_message_id, voice_join_sound, voice_leave_sound, thread_creator_id
 		 from channels where id = $1`,
 		channelID,
-	).Scan(&v.ID, &v.WorkspaceID, &v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &reloadCat, &v.ArchivedAt, &v.NameColor, &reloadParent, &reloadRoot, &v.VoiceJoinSound, &v.VoiceLeaveSound)
+	).Scan(&v.ID, &v.WorkspaceID, &v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &reloadCat, &v.ArchivedAt, &v.NameColor, &reloadParent, &reloadRoot, &v.VoiceJoinSound, &v.VoiceLeaveSound, &v.ThreadCreatorID)
 	if reloadCat != nil {
 		s := reloadCat.String()
 		v.CategoryID = &s
@@ -567,7 +575,9 @@ func (m *Module) handleUpdate(w http.ResponseWriter, r *http.Request) {
 		TargetID:    channelID.String(),
 	})
 	m.publish("channel.updated", scope.WorkspaceID, channelID.String(), v)
-	permission.PublishChanged(r.Context(), m.publisher, scope.WorkspaceID)
+	if !req.positionOnly() {
+		permission.PublishChanged(r.Context(), m.publisher, scope.WorkspaceID)
+	}
 	// H.9.iii: system-плашка при переименовании text-канала.
 	if oldKind == "text" && m.messages != nil && req.Name != nil && *req.Name != oldName {
 		body := "Канал переименован: #" + oldName + " → #" + v.Name
@@ -619,6 +629,22 @@ func (m *Module) handleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Устаревший путь для администраторов тоже должен оповестить родителя.
+	if scope.Kind == "thread" {
+		var parentID uuid.UUID
+		err := m.db.QueryRow(r.Context(), `select p.id from channels p
+			join channels c on c.parent_channel_id = p.id and c.workspace_id = p.workspace_id
+			where c.id = $1 and p.kind = 'text'`, channelID).Scan(&parentID)
+		if err == nil {
+			m.deleteMessageThread(w, r, parentID, channelID)
+			return
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+			return
+		}
+	}
+
 	// Audit ДО delete, чтобы actor+target ссылки ещё были валидны на момент
 	// записи (consistent с server/admin.go delete user pattern).
 	auditlog.Record(r.Context(), m.db, m.logger, auditlog.Entry{
@@ -661,10 +687,10 @@ func (m *Module) handleGet(w http.ResponseWriter, r *http.Request) {
 	var v channelView
 	var getCat, getParent, getRoot *uuid.UUID
 	err := m.db.QueryRow(r.Context(),
-		`select kind, name, coalesce(topic, ''), is_private, position, created_at, slow_mode_seconds, is_nsfw, category_id, archived_at, coalesce(name_color, ''), parent_channel_id, root_message_id, voice_join_sound, voice_leave_sound
+		`select kind, name, coalesce(topic, ''), is_private, position, created_at, slow_mode_seconds, is_nsfw, category_id, archived_at, coalesce(name_color, ''), parent_channel_id, root_message_id, voice_join_sound, voice_leave_sound, thread_creator_id
 		 from channels where id = $1`,
 		channelID,
-	).Scan(&v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &getCat, &v.ArchivedAt, &v.NameColor, &getParent, &getRoot, &v.VoiceJoinSound, &v.VoiceLeaveSound)
+	).Scan(&v.Kind, &v.Name, &v.Topic, &v.IsPrivate, &v.Position, &v.CreatedAt, &v.SlowModeSeconds, &v.IsNsfw, &getCat, &v.ArchivedAt, &v.NameColor, &getParent, &getRoot, &v.VoiceJoinSound, &v.VoiceLeaveSound, &v.ThreadCreatorID)
 	if getCat != nil {
 		s := getCat.String()
 		v.CategoryID = &s

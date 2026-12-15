@@ -231,7 +231,7 @@ func (m *Module) commitEvents(ctx context.Context, tx pgx.Tx, events []realtimeb
 	defer cancel()
 	for _, e := range queued {
 		if err := m.publisher.PublishQueued(publishCtx, e); err != nil {
-			m.logger.Warn("voice moderation event remains in outbox", "error", err)
+			m.logger.Warn("voice event remains in outbox", "error", err)
 			break
 		}
 	}

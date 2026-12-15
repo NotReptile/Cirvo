@@ -1,9 +1,20 @@
-.assistant-avatar {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  background:
-    radial-gradient(ellipse at 18% 0%, color-mix(in srgb, var(--accent) 65%, transparent), transparent 70%),
-    color-mix(in srgb, var(--accent) 17%, var(--bg-elev));
-  color: var(--text-strong);
+.assistant-avatar:is(span,button) {
+  display: inline-block;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #144760 url("./assets/assistant.svg") center/cover no-repeat;
+  box-shadow: inset 0 0 0 1px #e1fbff29;
+}
+.assistant-profile .user-profile-banner {
+  height: 104px;
+  background: #103456 url("./assets/assistant-sky.svg") center/cover no-repeat;
+}
+.assistant-profile .assistant-avatar {
+  box-shadow: 0 0 0 2px #8ce2ce, 0 4px 14px #062d4630;
 }
 
 [data-assistant-indicator]:is([data-state=ready], [data-state=available]) {
@@ -18,7 +29,8 @@
 .assistant-profile-details {
   display: grid;
   gap: 10px;
-  padding: 14px 18px 18px;
+  padding-top: 12px;
+  margin-top: 4px;
   border-top: 1px solid var(--border);
 }
 .assistant-profile-status {
@@ -38,22 +50,36 @@
 .assistant-profile-details .assistant-profile-roles { margin: 0; }
 
 .assistant-message .assistant-avatar {
-  width: 40px;
-  height: 40px;
-  padding: 0;
-  border-radius: 13px;
+  width: var(--chat-avatar, 40px);
+  height: var(--chat-avatar, 40px);
 }
 .assistant-message .assistant-avatar:hover {
-  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-ink);
 }
 .assistant-message-card {
+  --sea: color-mix(in srgb, #26b7a3 10%, var(--bg-elev));
   flex: 0 1 52rem;
-  gap: 8px;
-  padding: 12px 14px;
-  border: 1px solid color-mix(in srgb, var(--accent) 25%, var(--border));
-  border-inline-start: 3px solid color-mix(in srgb, var(--accent) 72%, var(--border));
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--accent) 6%, var(--bg-elev));
+  min-width: 0;
+  gap: 9px;
+  padding: 13px 16px 15px;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius);
+  background:
+    radial-gradient(ellipse 180px 72px at 100% 0, #68f2cf19, transparent) padding-box,
+    linear-gradient(114deg, var(--sea), var(--bg-elev) 78%) padding-box,
+    linear-gradient(115deg, #5bc4ba88, var(--ui-outline) 36% 76%, #f8b77690) border-box;
+  color: var(--text);
+}
+.assistant-message-card .message-meta:not(.message-meta-grouped)::after {
+  content: "";
+  width: 38px;
+  height: 14px;
+  margin-inline-start: auto;
+  background: url("./assets/assistant-stars.svg") center/contain no-repeat;
+  pointer-events: none;
+}
+@media (max-width: 940px) {
+  .assistant-message-card .message-meta::after { display: none; }
 }
 .assistant-message-card .message-meta { flex-wrap: wrap; }
 .assistant-message-body {

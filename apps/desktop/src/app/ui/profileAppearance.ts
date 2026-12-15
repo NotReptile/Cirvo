@@ -1,10 +1,16 @@
 import { uiContext } from "../state";
 import type { MessageCardPreset } from "../types";
+import { isProfileCard } from "../profileCollections";
 import { dmsByPeer, friendsById, membersById } from "./indexes";
+import { musicBotName } from "./musicIdentity";
 
 type AppearancePatch = {
   displayName?: string;
   avatarMediaId?: string;
+  bannerMediaId?: string;
+  bannerColor?: string;
+  callCard?: string;
+  callCardMediaId?: string;
   profileTheme?: string;
   nameGradient?: string;
   avatarDecoration?: string;
@@ -17,13 +23,14 @@ type AppearancePatch = {
 const appearanceKeys = [
   "displayName", "avatarMediaId", "profileTheme", "nameGradient", "avatarDecoration",
   "profileEffect", "badgeEmoji", "badgeLabel", "messageCard",
+  "callCard", "callCardMediaId", "bannerMediaId", "bannerColor",
 ] as const;
 
 let revision = 0;
 const updates = new Map<string, { revision: number; patch: AppearancePatch; timestamp: number }>();
 
 export function normalizeMessageCard(value: unknown): MessageCardPreset {
-  return value === "outline" || value === "glass" || value === "ribbon" || value === "paper" ? value : "";
+  return isProfileCard(value) ? value : "";
 }
 
 export function profileAppearanceRevision(): number {
@@ -103,15 +110,17 @@ export function resolveAuthorAppearance(userId: string) {
 
 export function resolveVoiceAppearance(participant: {
   userId: string;
+  bot?: string;
   displayName?: string;
   username?: string;
 }) {
   const appearance = resolveAuthorAppearance(participant.userId);
+  if (participant.bot === "music") return { appearance, name: musicBotName(participant.displayName) };
   const displayName = (appearance.displayName ?? participant.displayName)?.trim();
   const name = displayName || appearance.username || participant.username || participant.userId.slice(0, 8);
   return { appearance, name };
 }
 
 export function messageCardClass(preset: MessageCardPreset): string {
-  return preset ? ` message-card message-card-${preset}` : "";
+  return isProfileCard(preset) ? ` message-card message-card-${preset}` : "";
 }

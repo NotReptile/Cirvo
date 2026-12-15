@@ -1,14 +1,18 @@
 import type { RealtimeEvent } from "../../realtime/realtimeClient";
 import { describeError } from "../errors";
-import { requestRender as render } from "../runtime";
+import { queueRender, requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import { removeHistoryMessage, updateHistoryMessage } from "./history";
+import { acknowledgeRead, forgetUnread, receiveMessage, removeUnreadMessage } from "./conversationRead";
+import { applyThreadDeletion } from "./threadDelete";
+import { insertCreatedCategory, insertCreatedChannel } from "./channelCollection";
+import { wasThreadDeleted, withoutDeletedThread } from "./threadState";
 import { invalidatePermissions } from "./capabilities";
 import { applyPresenceEvent } from "../presence";
 import { applySelfPresenceUpdate } from "./loaders";
 import { noteAssistantActivity } from "./assistantActivity";
 import { applyUserAppearanceUpdate } from "./profileAppearance";
-import { applyVoiceModerationToPeek, applyVoicePeekEvent } from "./voicePeeks";
+import { applyAudioToPeek, applyVoiceModerationToPeek, applyVoicePeekEvent, forgetVoicePeek, refreshVoicePeeks } from "./voicePeeks";
 import { readVoiceModeration } from "../../call/voiceModeration";
 import type {
   Channel,
@@ -23,17 +27,29 @@ import type {
 import {
   clearTyping,
   handleIncomingNotification,
-  isChannelMuted,
+  maybePlayIncomingMessage,
   loadDMs,
   loadForumPosts,
   loadFriends,
-  markChannelRead,
   noteTyping,
   resyncAfterReconnect,
   updateTypingLine,
 } from "./loaders";
 
+// Broadcast channel snapshots omit the viewer's personal actions. Only keep
+// them for a pure position change, never for a different category or ACL.
+function sameExceptPosition(previous: Channel, next: Channel): boolean {
+  const keys = new Set([...Object.keys(previous), ...Object.keys(next)] as (keyof Channel)[]);
+  keys.delete("position");
+  if (next.actions === undefined) keys.delete("actions");
+  for (const key of keys) {
+    if ((previous[key] ?? null) !== (next[key] ?? null)) return false;
+  }
+  return true;
+}
+
 export function handleRealtimeEvent(event: RealtimeEvent): void {
+  if (wasThreadDeleted(event.channelId)) return;
   if (event.event === "presence.snapshot") {
     const users = (event.payload as { users?: Array<{ userId: string; mode: PresenceMode; customStatus?: string; updatedAt?: string }> } | null)?.users;
     if (Array.isArray(users)) {
@@ -79,6 +95,8 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
       void resyncAfterReconnect(
         Number.isSafeInteger(cursor) && cursor >= 0 ? cursor : undefined,
       );
+    } else if (uiContext.state.me && uiContext.state.selectedWorkspaceId) {
+      void refreshVoicePeeks(uiContext.state.selectedWorkspaceId);
     }
     return;
   }
@@ -173,6 +191,10 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
     applyVoicePeekEvent(event);
     return;
   }
+  if (event.event === "voice.audio_updated") {
+    applyAudioToPeek(event);
+    return;
+  }
   if (event.event === "voice.moderation_updated") {
     const moderation = readVoiceModeration(event.payload);
     if (moderation) applyVoiceModerationToPeek(moderation, event.channelId);
@@ -180,9 +202,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
   }
   if (event.event === "channel.created") {
     const ch = event.payload as Channel;
-    if (ch.workspaceId !== uiContext.state.selectedWorkspaceId) return;
-    if (uiContext.state.channels.some((c) => c.id === ch.id)) return;
-    uiContext.state.channels = [...uiContext.state.channels, ch];
+    if (wasThreadDeleted(ch?.id) || !insertCreatedChannel(uiContext.state, ch)) return;
     if (
       ch.kind === "thread" &&
       ch.parentChannelId &&
@@ -191,22 +211,10 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
       // Wave 10: тред на сообщении открытого text-канала — вешаем чип на
       // корневое сообщение сразу (агрегаты придут при следующем refetch'е).
       if (ch.rootMessageId) {
-        const idx = uiContext.state.messages.findIndex(
-          (m) => m.id === ch.rootMessageId,
-        );
-        if (idx >= 0 && !uiContext.state.messages[idx].thread) {
-          const next = uiContext.state.messages.slice();
-          next[idx] = {
-            ...next[idx],
-            thread: {
-              threadId: ch.id,
-              title: ch.name,
-              messageCount: 0,
-              lastActivityAt: ch.createdAt,
-            },
-          };
-          uiContext.state.messages = next;
-        }
+        updateHistoryMessage(ch.rootMessageId, m => m.thread?.threadId === ch.id ? m : {
+          ...m,
+          thread: { threadId: ch.id, title: ch.name, messageCount: 0, lastActivityAt: ch.createdAt },
+        });
       } else {
         // Wave 9: новый пост в открытом форуме — перечитываем карточки.
         void loadForumPosts(ch.parentChannelId, /*keepCurrent*/ true);
@@ -219,6 +227,16 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
   if (event.event === "channel.updated") {
     const ch = event.payload as Channel;
     if (ch.workspaceId !== uiContext.state.selectedWorkspaceId) return;
+    const previous = uiContext.state.channels.find(c => c.id === ch.id);
+    if (!previous) return;
+    if (sameExceptPosition(previous, ch)) {
+      if (previous.position !== ch.position) {
+        uiContext.state.channels = uiContext.state.channels.map(c =>
+          c === previous ? { ...c, position: ch.position } : c);
+        queueRender("channels");
+      }
+      return;
+    }
     uiContext.state.channels = uiContext.state.channels.map((c) =>
       c.id === ch.id ? ch : c,
     );
@@ -226,7 +244,11 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
     return;
   }
   if (event.event === "channel.deleted") {
-    const p = event.payload as { channelId: string; workspaceId: string };
+    const p = event.payload as { channelId: string; workspaceId: string; parentChannelId?: string; rootMessageId?: string };
+    if (p.parentChannelId) {
+      applyThreadDeletion({ ...p, parentChannelId: p.parentChannelId });
+      return;
+    }
     if (p.workspaceId !== uiContext.state.selectedWorkspaceId) return;
     uiContext.state.channels = uiContext.state.channels.filter(
       (c) => c.id !== p.channelId,
@@ -236,27 +258,23 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
       uiContext.state.messages = [];
     }
     delete uiContext.state.unread[p.channelId];
+    forgetUnread(p.channelId);
+    forgetVoicePeek(p.channelId);
     render();
     return;
   }
-  // J.5: realtime category events.
-  if (
-    event.event === "category.created" ||
-    event.event === "category.updated"
-  ) {
+  if (event.event === "category.created") {
+    if (insertCreatedCategory(uiContext.state, event.payload as ChannelCategory)) render();
+    return;
+  }
+  if (event.event === "category.updated") {
     const cat = event.payload as ChannelCategory;
     if (cat.workspaceId !== uiContext.state.selectedWorkspaceId) return;
-    if (
-      event.event === "category.created" &&
-      !uiContext.state.categories.some((c) => c.id === cat.id)
-    ) {
-      uiContext.state.categories = [...uiContext.state.categories, cat];
-    } else {
-      uiContext.state.categories = uiContext.state.categories.map((c) =>
-        c.id === cat.id ? cat : c,
-      );
-    }
-    render();
+    const previous = uiContext.state.categories.find(c => c.id === cat.id);
+    if (!previous || (previous.name === cat.name && previous.position === cat.position)) return;
+    uiContext.state.categories = uiContext.state.categories.map(c => c === previous ? cat : c);
+    if (previous.name === cat.name) queueRender("channels");
+    else render();
     return;
   }
   if (event.event === "category.deleted") {
@@ -283,6 +301,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
   }
   if (event.event === "message.created" && event.channelId) {
     const msg = event.payload as Message;
+    maybePlayIncomingMessage(event.channelId, msg);
     if (msg.kind === "bot_assistant" && msg.replyTo && event.workspaceId) {
       noteAssistantActivity({
         ...event, payload: { requestId: msg.replyTo.messageId, phase: "done" },
@@ -290,6 +309,11 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
     } else if (msg.kind === "user" || !msg.kind) {
       clearTyping(event.channelId, msg.authorId);
     }
+  }
+  if (event.event === "channel.read") {
+    const p = event.payload as { userId: string; channelId: string; lastMessageId?: string; lastReadAt?: string };
+    if (p.userId === uiContext.state.me?.id && acknowledgeRead(p.channelId, p.lastMessageId, p.lastReadAt)) render();
+    return;
   }
   // C.5: события для не-активных каналов обрабатываем отдельно (unread).
   if (
@@ -334,95 +358,34 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
           void loadForumPosts(threadCh.parentChannelId!, /*keepCurrent*/ true);
         }
       }
-      // Замьюченный канал — не инкрементим unread (Discord-like: канал
-      // в списке остаётся серым, без badge'а). Mentions всё равно приходят
-      // через notification.created, обрабатываются выше.
-      if (
-        msg.authorId !== uiContext.state.me?.id &&
-        !isChannelMuted(event.channelId)
-      ) {
-        uiContext.state.unread[event.channelId] =
-          (uiContext.state.unread[event.channelId] ?? 0) + 1;
-        // G.8: если канал — DM, синхронно обновим DMItem (unread + lastMessageAt)
-        // и перечитаем суммарный counter для badge на DM-rail-иконке.
-        const dmIdx = uiContext.state.dms.findIndex(
-          (d) => d.channelId === event.channelId,
-        );
-        if (dmIdx >= 0) {
-          const next = uiContext.state.dms.slice();
-          next[dmIdx] = {
-            ...next[dmIdx],
-            unreadCount: (next[dmIdx].unreadCount ?? 0) + 1,
-            lastMessageAt: msg.createdAt,
-          };
-          uiContext.state.dms = next;
-          uiContext.state.dmUnreadTotal = uiContext.state.dms.reduce(
-            (acc, d) => acc + (d.unreadCount ?? 0),
-            0,
-          );
-        }
-        render();
-      } else if (msg.authorId === uiContext.state.me?.id) {
-        // Своё сообщение в фоновом DM — обновляем только lastMessageAt
-        // (для сортировки списка), unread не трогаем.
-        const dmIdx = uiContext.state.dms.findIndex(
-          (d) => d.channelId === event.channelId,
-        );
-        if (dmIdx >= 0) {
-          const next = uiContext.state.dms.slice();
-          next[dmIdx] = { ...next[dmIdx], lastMessageAt: msg.createdAt };
-          uiContext.state.dms = next;
-          render();
-        }
-      }
-    } else if (event.event === "channel.read") {
-      const p = event.payload as { userId: string; channelId: string };
-      if (p.userId === uiContext.state.me?.id) {
-        uiContext.state.unread[p.channelId] = 0;
-        // G.8: синхронизация DM-айтема (мульти-клиент: прочитал на телефоне).
-        const dmIdx = uiContext.state.dms.findIndex(
-          (d) => d.channelId === p.channelId,
-        );
-        if (dmIdx >= 0) {
-          const next = uiContext.state.dms.slice();
-          next[dmIdx] = { ...next[dmIdx], unreadCount: 0 };
-          uiContext.state.dms = next;
-          uiContext.state.dmUnreadTotal = uiContext.state.dms.reduce(
-            (acc, d) => acc + (d.unreadCount ?? 0),
-            0,
-          );
-        }
-        render();
-      }
+      receiveMessage(event.channelId, msg);
+      if (msg.authorId !== uiContext.state.me?.id || uiContext.state.dms.some(dm => dm.channelId === event.channelId)) render();
     }
     return;
   }
   if (event.channelId !== uiContext.state.selectedChannelId) return;
   switch (event.event) {
     case "message.created": {
-      const msg = event.payload as Message;
+      const msg = withoutDeletedThread(event.payload as Message);
       if (uiContext.state.messages.some((m) => m.id === msg.id)) return;
+      receiveMessage(event.channelId, msg);
       uiContext.state.messages = [
         ...uiContext.state.messages,
         { ...msg, reactions: msg.reactions ?? {} },
       ];
-      // Активный канал + юзер у низа → отмечаем прочитанным (своё сообщение
-      // тоже двигает курсор, чтобы при возврате не висел divider от старого).
-      if (uiContext.state.stickToBottom && uiContext.state.selectedChannelId) {
-        void markChannelRead(uiContext.state.selectedChannelId, msg.id);
-      }
       render(new Set(["messages"]));
       break;
     }
     case "message.deleted": {
       const payload = event.payload as { id: string };
       const wasReplying = uiContext.state.replyingTo?.messageId === payload.id;
+      removeUnreadMessage(event.channelId, payload.id);
       removeHistoryMessage(payload.id);
       render(wasReplying ? undefined : new Set(["messages"]));
       break;
     }
     case "message.updated": {
-      const msg = event.payload as Message;
+      const msg = withoutDeletedThread(event.payload as Message);
       updateHistoryMessage(msg.id, m => ({ ...msg, reactions: msg.reactions ?? m.reactions ?? {} }));
       render(new Set(["messages"]));
       break;
@@ -456,7 +419,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
       break;
     }
     case "message.pinned": {
-      const msg = event.payload as Message;
+      const msg = withoutDeletedThread(event.payload as Message);
       updateHistoryMessage(msg.id, m => ({ ...m, isPinned: true, pinnedAt: msg.pinnedAt }));
       if (uiContext.state.channelPinsChannelId === msg.channelId) {
         // Кладём в начало (свежеприкреплённое выше). Если уже есть — replace.

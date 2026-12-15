@@ -86,3 +86,24 @@ func TestMessageCardProfile(t *testing.T) {
 		t.Fatalf("expected clear event for the author, workspace and DM peer, got %d", resetRecipients)
 	}
 }
+
+func TestProfileCollection(t *testing.T) {
+	author := registerFresh(t)
+	for _, id := range []string{
+		"horizon", "singularity", "depth", "sakura", "storm",
+		"cyberpunk", "obsidian", "emerald", "cassette", "moonlight",
+	} {
+		body := map[string]string{"messageCard": id, "avatarDecoration": id, "profileEffect": id, "callCard": id}
+		code, raw := doReq(t, http.MethodPut, "/api/v1/users/me", author.AccessToken, body)
+		if code != http.StatusOK {
+			t.Fatalf("saving %s failed with HTTP %d", id, code)
+		}
+		var saved map[string]any
+		mustJSON(t, raw, &saved)
+		for key, expected := range body {
+			if saved[key] != expected {
+				t.Fatalf("saving %s returned %s=%v", id, key, saved[key])
+			}
+		}
+	}
+}

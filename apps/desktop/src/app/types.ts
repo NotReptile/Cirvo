@@ -3,14 +3,22 @@ import type { CallSnapshot } from "../call/callManager";
 import type { IceCheckResult } from "../call/iceCheck";
 import type { VoiceSnapshot } from "../call/voiceChannelManager";
 import type { VoiceModerationState } from "../call/voiceModeration";
+import type { VoiceAudioFlags } from "../call/voiceAudioStatus";
+import type { CardId } from "./profileCollections";
 
 // H.8: presenceMode — выбранный юзером режим. "online"/"idle"/"dnd"/
 // "invisible". Для других юзеров invisible маскируется на бэке как
 // "offline" (см. effective_mode). У state.me хранится реальный режим.
 export type PresenceMode = "online" | "idle" | "dnd" | "invisible" | "offline";
-export type MessageCardPreset = "" | "outline" | "glass" | "ribbon" | "paper";
+export type MessageCardPreset = "" | CardId;
 
-export interface Me {
+// Public style chosen by the author. Older servers omit both fields.
+export interface CallCardStyle {
+  callCard?: string;
+  callCardMediaId?: string;
+}
+
+export interface Me extends CallCardStyle {
   id: string;
   email: string;
   username: string;
@@ -44,7 +52,7 @@ export interface Me {
 // I.6: ответ GET /users/{id} (profile.handleGetUser). Лениво подтягивается
 // в user-profile-popup для не-self юзеров — member-листы расширенные
 // поля не отдают (экономим bandwidth).
-export interface UserProfileData {
+export interface UserProfileData extends CallCardStyle {
   id: string;
   username: string;
   displayName?: string;
@@ -108,6 +116,8 @@ export interface Channel extends ChannelSoundSettings {
   // Wave 10 (треды): kind='thread' с якорем на сообщение text-канала —
   // id корневого сообщения (чип «N ответов» вешается на него).
   rootMessageId?: string | null;
+  // Only for message threads with a known creator. The root author may differ.
+  threadCreatorId?: string | null;
 }
 
 // Wave 9: карточка поста в форум-вью (GET /channels/{id}/forum/posts).
@@ -271,7 +281,7 @@ export interface Invite {
   channelId?: string;
 }
 
-export interface Member {
+export interface Member extends CallCardStyle {
   userId: string;
   bot?: "assistant";
   username: string;
@@ -311,12 +321,15 @@ export interface AuditEntry {
 
 // G.8: личные сообщения. peer — то же, что приходит из бэка (peerView).
 // Online/presence маскируется на бэке (invisible → offline).
-export interface DMPeer {
+export interface DMPeer extends CallCardStyle {
   userId: string;
   username: string;
   displayName?: string;
   online: boolean;
   avatarMediaId?: string;
+  bannerMediaId?: string;
+  bannerColor?: string;
+  profileTheme?: string;
   presenceMode?: PresenceMode;
   customStatus?: string;
   nameGradient?: string;
@@ -375,7 +388,7 @@ export type ModalKind =
 // (G.10). Остальные табы — placeholder'ы под I.2-I.8/I.11.
 export type SettingsTab =
   | "profile"
-  | "privacy"
+  | "account"
   | "voice"
   | "notifications"
   | "hotkeys"
@@ -392,7 +405,7 @@ export interface SettingsState {
 // H.10: workspaceSettings — модалка с табами Обзор/Welcome/Роли/Удалить.
 // Для не-owner'а вкладка «Удалить» скрыта (permission.WorkspaceDelete
 // выдаётся только owner-роли).
-export type WorkspaceSettingsTab = "overview" | "roles" | "delete";
+export type WorkspaceSettingsTab = "overview" | "roles" | "members" | "invites" | "delete";
 
 export interface WorkspaceSettingsState {
   workspaceId: string | null;
@@ -403,8 +416,7 @@ export interface WorkspaceSettingsState {
   // typed-confirm: имя воркспейса должно быть набрано точно, чтобы
   // активировалась кнопка «Удалить» (anti-mistake).
   deleteTyped: string;
-  // PATCH /welcome-channel редактируется отдельно — без отдельного draft'а,
-  // потому что save идёт сразу при смене <select>.
+  // Сохраняется вместе с названием, через отдельный endpoint.
   draftWelcome: string;
 }
 
@@ -486,6 +498,8 @@ export interface ChannelSettingsState {
   channelId: string | null;
   // J.3: текущий таб в модалке.
   tab: ChannelSettingsTab;
+  deleteTyped?: string;
+  deleteFromMenu?: boolean;
   loading: boolean;
   saving: boolean;
   error: string | null;
@@ -558,6 +572,32 @@ export interface AdminBotsSettings {
   assistantProvider?: "chat_completions" | "ollama";
   assistantModels?: AssistantModel[];
   musicEnabled: boolean;
+  musicBotName?: string;
+  musicBotBanner?: string;
+  musicAutoSave?: boolean;
+  musicShowUploader?: boolean;
+  musicCacheAvailable?: boolean;
+  musicCatalogUrl: string;
+  musicLibraryFolder: string;
+}
+
+export type AdminLimits = Record<"maxUsers" | "maxWorkspaces" | "maxChannelsPerWorkspace" |
+  "maxMessageBytes" | "maxAttachmentMb" | "storageQuotaMb" | "messageRetentionDays", string> & {
+  registrationOpen: boolean;
+};
+
+export interface AdminBotDraft {
+  assistantEnabled: boolean;
+  assistantProvider: "chat_completions" | "ollama";
+  assistantEndpoint: string;
+  assistantModel: string;
+  managedModel: string;
+  musicEnabled: boolean;
+  musicBotName: string;
+  musicBotBanner: string;
+  musicAutoSave: boolean;
+  musicShowUploader: boolean;
+  musicSource: "library" | "commons" | "custom";
   musicCatalogUrl: string;
   musicLibraryFolder: string;
 }
@@ -597,7 +637,8 @@ export interface AdminState {
   botsBusy: boolean;
   botsError: string | null;
   settings: ServerSettings | null;
-  settingsDraft: Partial<ServerSettings> | null;
+  settingsDraft: AdminLimits | null;
+  botsDraft: AdminBotDraft | null;
   settingsSaving: boolean;
   settingsError: string | null;
   users: AdminUser[];
@@ -605,6 +646,7 @@ export interface AdminState {
   usersLoading: boolean;
   usersTotal: number;
   metrics: ServerMetrics | null;
+  metricsFetchedAt?: string;
   metricsLoading: boolean;
   error: string | null;
   retentionRunning: boolean;
@@ -650,6 +692,7 @@ export interface SearchHit {
 }
 
 export interface SearchState {
+  workspaceId?: string;
   query: string;
   loading: boolean;
   hits: SearchHit[];
@@ -681,6 +724,7 @@ export interface AppState {
   invitesOpen: boolean;
   invites: Invite[];
   invitesLoading: boolean;
+  invitesError?: string;
   modal: ModalKind;
   members: Member[];
   membersLoading: boolean;
@@ -690,9 +734,12 @@ export interface AppState {
   pinsPopupOpen: boolean;
   channelPins: Message[];
   channelPinsLoading: boolean;
+  channelPinsError?: string;
   channelPinsChannelId: string | null;
   auditEntries: AuditEntry[];
   auditLoading: boolean;
+  auditError?: string;
+  auditExport?: { pending: boolean; error?: string };
   attachmentDrafts: Map<string, AttachmentDraft>;
   callSnapshot: CallSnapshot | null;
   voiceSnapshot: VoiceSnapshot | null;
@@ -709,7 +756,7 @@ export interface AppState {
   restoreScrollBottom: number | null; // one-shot: после render() восстановить «расстояние до низа»
   // C.5: unread indicators
   unread: Record<string, number>; // channelId → count
-  selectedChannelLastReadAt: string | null; // фриз lastReadAt на момент входа — для divider'а
+  firstUnreadId: string | null; // Граница текущего просмотра, независимая от серверного курсора.
   // Wave 9: форум. Посты выбранного форум-канала (грузятся в selectChannel)
   // + state модалки «Новый пост» (title/body/saving/error).
   forumPosts: ForumPost[];
@@ -753,10 +800,11 @@ export interface AppState {
   // voice-канала: громкости голоса и звука демонстрации хранятся по нему.
   voiceVolumeMenu: VoiceVolumeMenuState | null;
   statusMenu: {
-    pendingMode: PresenceMode | null;
-    draftCustom: string;
-    customDirty: boolean;
-    customState: "idle" | "saving" | "saved" | "error";
+    pendingMode: Exclude<PresenceMode, "offline"> | null;
+    // null сохраняет текущий срок на сервере, 0 явно снимает ограничение.
+    draftMinutes: number | null;
+    draftCustom: string | null;
+    request: "idle" | "saving" | "error";
   } | null;
   // J.5: dropdown под заголовком воркспейса (Discord-pattern) — содержит
   // Пригласить / Настройки сервера / Создать канал / Создать категорию.
@@ -801,6 +849,8 @@ export interface AppState {
   friends: FriendItem[];
   friendsLoading: boolean;
   friendsTab: FriendsTab;
+  friendAddOpen: boolean;
+  friendAddPending: boolean;
   friendAddError: string | null;
   friendAddOk: string | null;
   blockedIds: Set<string>;
@@ -813,25 +863,16 @@ export interface AppState {
   createChannel: CreateChannelState;
   // H.10: модалка настроек воркспейса (шестерёнка в ch-panel-header).
   workspaceSettings: WorkspaceSettingsState;
-  // G.10: профиль-модалка в Discord-стиле. profileEdit определяет какое
-  // поле в режиме inline-edit (null = просмотр). Все draft'ы / ошибка
-  // живут тут, а не в отдельной модалке-форме — UI остаётся одной картой.
+  // Изменение пароля выполняется отдельно от черновика публичного профиля.
   profileEdit: ProfileEditState;
-  // I.1: settings-shell (полноэкранная модалка с табами). Содержимое
-  // таба «profile» = бывший G.10 (использует profileEdit).
   settings: SettingsState;
 }
 
 export interface ProfileEditState {
-  mediaStatus?: { key: string } | { error: string };
-  field: "displayName" | "password" | "bio" | "bannerColor" | null;
-  draftDisplayName: string;
+  field: "password" | null;
   currentPassword: string;
   newPassword: string;
   confirmPassword: string;
-  // I.6: drafts расширенных полей профиля
-  draftBio: string;
-  draftBannerColor: string;
   saving: boolean;
   error: string | null;
   // one-shot status под кнопкой сохранения (например, «Пароль обновлён»),
@@ -847,7 +888,7 @@ export type ScreenShareQualityKey =
   | "1440p60"
   | "4k30";
 
-export interface VoicePeekParticipant {
+export interface VoicePeekParticipant extends VoiceAudioFlags {
   userId: string;
   sessionId: string;
   membershipId?: string;
@@ -857,8 +898,6 @@ export interface VoicePeekParticipant {
   joinedAt: string;
   screenSharing?: boolean;
   cameraOn?: boolean;
-  selfMuted?: boolean;
-  selfDeafened?: boolean;
   serverMuted?: boolean;
   serverDeafened?: boolean;
   revision?: number;
@@ -914,14 +953,6 @@ export interface SpeakingNode {
   isSpeaking: boolean;
 }
 
-// G.10: профиль-модалка в Discord-стиле — карточка с акцентным баннером
-// (там же кнопка change-avatar), крупным аватаром поверх границы баннера,
-// именем+username под ним, и списком inline-edit полей. Только один field
-// активен одновременно (state.profileEdit.field), остальные показывают
-// статичное значение и кнопку «Изменить».
-// I.1: SETTINGS_TABS — порядок и группировка табов в sidebar'е. Каждая
-// группа отрисовывается своим заголовком. Содержимое табов кроме
-// `profile` пока заглушки.
 export interface SettingsTabDef {
   id: SettingsTab;
   label: string;
@@ -962,9 +993,6 @@ export interface SessionView {
   current: boolean;
 }
 
-// Wave 7 (I.17–I.19): секция «Стиль профиля». Draft живёт в module-level
-// profileStyleDraft (а не state) — input'ы пишут в него без render(),
-// чтобы не терять фокус; сбрасывается при закрытии настроек и после save.
 export interface ProfileStyleDraft {
   themeOn: boolean;
   themeA: string;
@@ -983,8 +1011,7 @@ export interface ProfileStyleDraft {
 export interface ProfileFieldOpts {
   label: string;
   value: string;
-  field:
-    "displayName" | "username" | "email" | "password" | "bio" | "bannerColor";
+  field: "username" | "email" | "password";
   editing: boolean;
   disabled?: boolean;
   disabledHint?: string;

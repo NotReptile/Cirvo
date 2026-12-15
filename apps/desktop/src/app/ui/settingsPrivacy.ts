@@ -5,6 +5,7 @@ import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 
 import { t } from "../i18n";
+import { icon } from "../icons";
 
 import { requestRender as render } from "../runtime";
 
@@ -31,7 +32,7 @@ export function ensureSessionsLoaded(): void {
       uiContext._sessionsError = null;
       if (
         uiContext.state.modal === "settings" &&
-        uiContext.state.settings.tab === "privacy"
+        uiContext.state.settings.tab === "account"
       )
         render();
     })
@@ -40,7 +41,7 @@ export function ensureSessionsLoaded(): void {
       uiContext._sessionsError = describeError(err);
       if (
         uiContext.state.modal === "settings" &&
-        uiContext.state.settings.tab === "privacy"
+        uiContext.state.settings.tab === "account"
       )
         render();
     });
@@ -64,6 +65,7 @@ export function renderSettingsPrivacyTab(): string {
               .map(
                 (s) => `
               <li class="sessions-item${s.current ? " current" : ""}">
+                <span class="account-symbol">${icon("screen",{size:19})}</span>
                 <div class="sessions-item-info">
                   <div class="sessions-item-label">
                     ${escapeHtml(describeDeviceLabel(s.deviceLabel) || t("pv.sessions.device"))}
@@ -85,27 +87,13 @@ export function renderSettingsPrivacyTab(): string {
               .join("")}
           </ul>`;
   return `
-    <div class="settings-section">
+    <div class="settings-section sessions-panel">
       <h3>${t("pv.sessions.title")}</h3>
-      <small class="settings-hint">
-        ${t("pv.sessions.hint")}
-      </small>
       ${sessionsBlock}
-    </div>
-    <div class="settings-section">
-      <h3>${t("pv.logoutall.title")}</h3>
-      <small class="settings-hint">
-        ${t("pv.logoutall.hint")}
-      </small>
-      <div class="admin-actions">
+      ${list.some(s => !s.current) || uiContext._sessionsError ? `<div class="sessions-end-others">
+        <small class="settings-hint">${t("pv.logoutall.hint")}</small>
         <button id="privacy-logout-all" class="danger">${t("pv.logoutall.title")}</button>
-      </div>
-    </div>
-    <div class="settings-section">
-      <h3>${t("pv.export.title")}</h3>
-      <small class="settings-hint">
-        ${t("pv.export.hint")}
-      </small>
+      </div>` : ""}
     </div>
   `;
 }
@@ -113,7 +101,7 @@ export function renderSettingsPrivacyTab(): string {
 export function attachSettingsPrivacyHandlers(): void {
   if (
     uiContext.state.modal !== "settings" ||
-    uiContext.state.settings.tab !== "privacy"
+    uiContext.state.settings.tab !== "account"
   )
     return;
   bindEvent(

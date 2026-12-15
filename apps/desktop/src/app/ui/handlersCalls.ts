@@ -2,9 +2,8 @@ import { bindEvent } from "../dom";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
-import type { ScreenShareQualityKey } from "../types";
 import { syncCallTimer } from "./callView";
-import { applyScreenQuality, toggleScreenShare } from "./screenQuality";
+import { selectScreenQuality, toggleScreenShare } from "./screenQuality";
 import { toggleCameraFromUI } from "./cameraPreview";
 import {
   applyPttModeToActiveSessions,
@@ -156,19 +155,7 @@ export function attachCallsRegion(): void {
     bindEvent(
       sel,
       "change",
-      () => {
-        const v = sel.value;
-        if (v in uiContext.SCREEN_SHARE_PRESETS) {
-          uiContext.state.screenShareQuality = v as ScreenShareQualityKey;
-          try {
-            localStorage.setItem("cirvo:screenShareQuality", v);
-          } catch {
-            /* ignore */
-          }
-          // Если уже шарим — переприменяем encoding без переподключения.
-          applyScreenQuality();
-        }
-      },
+      () => selectScreenQuality(sel.value),
       "bind-452280",
     );
   }

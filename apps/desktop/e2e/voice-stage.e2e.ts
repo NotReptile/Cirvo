@@ -51,6 +51,100 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+test("the author's call card keeps its still in the participant strip without another download", async ({ page }, testInfo) => {
+  await page.setViewportSize({ width: 1100, height: 720 });
+  let requests = 0;
+  await page.route("**/api/v1/media/qa-static-banner", route => {
+    requests++;
+    return route.fulfill({ contentType:"image/gif", body:Buffer.from("R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==","base64") });
+  });
+  const setStyle = (mode: "glass" | "profile" | "banner") => page.evaluate(async style => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().me.callCard = style;
+    qa.state().me.profileTheme = "#fb5e3d,#be6aff";
+    qa.state().me.bannerMediaId = "qa-static-banner";
+    qa.render();
+  }, mode);
+  const self = page.locator('[data-voice-tile="qa-session"]');
+  const banner = self.locator(".voice-card-banner");
+  await setStyle("glass");
+  await expect(self.locator(".voice-card-wash")).toHaveCount(0);
+  await setStyle("profile");
+  await expect(self.locator(".voice-card-wash")).toHaveCSS("--card-start","#fb5e3d");
+  await expect(banner).toHaveCount(0);
+  expect(requests).toBe(0);
+  expect(await self.evaluate(el => getComputedStyle(el).borderColor)).toBe(
+    await page.locator('[data-voice-tile="peer-0"]').evaluate(el => getComputedStyle(el).borderColor));
+  await self.evaluate(el => el.classList.add("speaking"));
+  await expect(self.locator(".voice-dot")).toBeVisible();
+  await page.locator(".voice-room").screenshot({path:testInfo.outputPath("profile-tile.png")});
+  await self.evaluate(el => el.classList.remove("speaking"));
+  await page.mouse.move(0, 0);
+  await setStyle("banner");
+  await expect(banner).toHaveAttribute("data-banner-loaded","qa-static-banner");
+  await expect(banner).toHaveCSS("background-size", "cover");
+  await expect(banner).toHaveCSS("background-position", "50% 50%");
+  await expect(banner).toHaveCSS("opacity", "1");
+  const mime = await banner.evaluate(async el => {
+    const url = getComputedStyle(el).backgroundImage.slice(5,-2);
+    return (await (await fetch(url)).blob()).type;
+  });
+  expect(mime).toBe("image/png");
+  await expect(self.locator("video")).toHaveCount(1);
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().voiceSnapshot.screenSharing = true;
+    qa.render();
+  });
+  await expect(banner).toHaveAttribute("data-banner-loaded", "qa-static-banner");
+  await expect(self.locator("[data-still-card]")).toBeVisible();
+  expect(requests).toBe(1);
+});
+
+test("screen picker exposes the selected source and audio choice to pointer and keyboard", async ({page}, testInfo) => {
+  const open = () => page.evaluate(async () => {
+    const path = "/src/call/screenSharePicker.ts";
+    const { chooseScreenSource } = await import(path);
+    const canvas = document.createElement("canvas");
+    canvas.width = 160;
+    canvas.height = 90;
+    const ctx = canvas.getContext("2d")!;
+    const gradient = ctx.createLinearGradient(0,0,160,90);
+    gradient.addColorStop(0,"#262752");
+    gradient.addColorStop(1,"#ec8953");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0,0,160,90);
+    const screen = {kind:"screen", width:2560, height:1440, thumbnail:canvas.toDataURL("image/jpeg").split(",")[1]};
+    (window as any).pick = chooseScreenSource([
+      {...screen, id:"left", name:"1"},
+      {...screen, id:"right", name:"2", width:1920, height:1080, thumbnail:""},
+      {...screen, id:"desk", name:"<рабочая заметка> " + "длинное название ".repeat(8), kind:"window"},
+    ],true);
+  });
+  const trigger = page.locator('.voice-room [data-voice-action="screen"]');
+  await trigger.focus();
+  await open();
+  const panel = page.locator(".ssp-card");
+  await expect(panel.locator(".ssp-source.selected small")).toHaveText("2560 × 1440");
+  await panel.locator('[data-source-id="left"]').focus();
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Space");
+  await expect(panel.locator(".ssp-source.selected")).toHaveAttribute("data-source-id","right");
+  await panel.screenshot({path:testInfo.outputPath("screen-picker.png")});
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  expect(await page.evaluate(() => (window as any).pick)).toBeNull();
+  await open();
+  await panel.locator('[data-tab="screen"]').focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(panel.locator(".ssp-name")).toContainText("<рабочая заметка>");
+  await panel.locator("#ssp-audio").uncheck();
+  await panel.locator(".ssp-confirm").click();
+  const picked = await page.evaluate(() => (window as any).pick);
+  expect([picked.source.id,picked.includeAudio]).toEqual(["desk",false]);
+});
+
 test("age-restricted voice channels warn before the preview and direct join", async ({ page }) => {
   let historyRequests = 0;
   await page.route(/\/qa-chat\/messages\?/, route => {
@@ -128,6 +222,129 @@ test("three participants and three shares form two centered rows of landscape ti
     await expect(page.locator(".voice-tile-live")).toHaveCount(0);
     await page.screenshot({path:testInfo.outputPath(sharing ? "three-shares.png" : "three-people.png")});
   }
+});
+
+test("each speaker owns the background, and GIFs follow speaking, hover, focus and camera visibility", async ({ page }) => {
+  let requests = 0;
+  await page.route("**/api/v1/media/card-image", route => {
+    requests++;
+    return route.fulfill({ contentType:"image/gif", body:Buffer.from(
+      "R0lGODlhDAAIAIEAAP8AAAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQABwAAACwAAAAADAAIAAAIEgABCBxIsKDBgwgTKlzIsGHBgAAh+QQBDAABACwAAAAADAAIAIEAAP8AAAAAAAAAAAAIEgABCBxIsKDBgwgTKlzIsGHBgAA7","base64") });
+  });
+  const peer = page.locator('[data-voice-tile="peer-0"]');
+  const self = page.locator('[data-voice-tile="qa-session"]');
+  const banner = peer.locator(".voice-card-banner");
+  const source = () => banner.evaluate(async el => {
+    const url = getComputedStyle(el).backgroundImage.match(/url\("(.*)"\)/)?.[1];
+    return url ? (await (await fetch(url)).blob()).type : "";
+  });
+  const speaking = (active: boolean) => peer.evaluate(async (el, active) => {
+    const url = "/src/app/motion.ts";
+    el.classList.toggle("speaking", active);
+    (await import(url)).refreshProfileMotion(el);
+  }, active);
+  await page.mouse.move(0,0);
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().me.callCard = "moonlight";
+    qa.event({ event: "user.updated", payload: { userId: "qa-user-0", callCard: "custom", callCardMediaId: "card-image" } });
+  });
+  await expect(self.locator('[data-call-card="moonlight"]')).toBeVisible();
+  await expect(banner).toHaveAttribute("data-banner-loaded", "card-image");
+  await expect.poll(source).toBe("image/png");
+  const video = await peer.locator("video").elementHandle();
+  await speaking(true);
+  await expect.poll(source).toBe("image/gif");
+  for (const sharing of [true, false]) {
+    await page.evaluate(active => {
+      const qa = (window as any).__CIRVO_QA__;
+      qa.state().voiceSnapshot.screenSharing = active;
+      qa.render();
+    }, sharing);
+    await speaking(true);
+    await expect.poll(source).toBe(sharing ? "image/png" : "image/gif");
+  }
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  await expect.poll(source).toBe("image/png");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(source).toBe("image/gif");
+  await speaking(false);
+  await expect.poll(source).toBe("image/png");
+  await peer.hover();
+  await expect.poll(source).toBe("image/gif");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect.poll(source).toBe("image/png");
+  await peer.locator(".voice-tile-avatar-button").click({ trial: true });
+  await peer.locator(".voice-name").click({ trial: true });
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    const snapshot = qa.state().voiceSnapshot;
+    snapshot.participants = snapshot.participants.map((p: any) => p.sessionId === "peer-0" ? { ...p, cameraOn: true } : p);
+    qa.render();
+  });
+  await expect(banner).toHaveCount(0);
+  expect(await video!.evaluate(el => el.isConnected)).toBe(true);
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().voiceSnapshot.participants.find((p: any) => p.sessionId === "peer-0").cameraOn = false;
+    qa.event({ event: "user.updated", payload: { userId: "qa-user-0", callCard: "glass", callCardMediaId: "" } });
+  });
+  await expect(peer.locator(".voice-card-wash")).toHaveCount(0);
+  await expect(self.locator('[data-call-card="moonlight"]')).toBeVisible();
+  expect(requests).toBe(1);
+});
+
+test("direct calls read an outside peer's public card from DMs and update it without changing audio or video", async ({ page }) => {
+  const photo = Buffer.from(await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1920;
+    canvas.height = 1080;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#0170a9";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL().split(",")[1];
+  }), "base64");
+  await page.route("**/api/v1/media/peer-photo", route => route.fulfill({ contentType: "image/png", body: photo }));
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__, s = qa.state();
+    s.voiceSnapshot = null;
+    s.selectedChannelId = "qa-chat";
+    s.dms = [{ channelId: "peer-dm", peer: {
+      userId: "outside-peer", username: "other", displayName: "Луна", callCard: "banner", bannerMediaId: "peer-photo",
+    } }];
+    s.callSnapshot = { state: "outgoing", peerUserId: "outside-peer", muted: false, cameraOn: false, screenSharing: false };
+    qa.replaceCallManager({
+      getSnapshot: () => s.callSnapshot, isActive: () => s.callSnapshot.state === "active",
+      getLocalStream: () => null, getRemoteStream: () => null, setDeafened: () => {}, setPttGate: () => {},
+    });
+    qa.render();
+  });
+  await expect(page.locator(".call-card .voice-card-banner")).toHaveAttribute("data-banner-loaded", "peer-photo");
+  expect(await page.locator(".call-card .voice-card-banner").evaluate(async el => {
+    const url = getComputedStyle(el).backgroundImage.slice(5, -2);
+    const image = await createImageBitmap(await (await fetch(url)).blob());
+    try { return [image.width, image.height]; } finally { image.close(); }
+  })).toEqual([1280, 720]);
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().callSnapshot.state = "active";
+    qa.render();
+  });
+  const bar = page.locator(".call-bar");
+  await expect(bar.locator(".voice-card-banner")).toHaveAttribute("data-banner-loaded", "peer-photo");
+  const video = await page.locator("[data-call-remote]").elementHandle();
+  await bar.locator("[data-call-action=mute]").click({ trial: true });
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.event({ event: "user.updated", payload: { userId: "outside-peer", callCard: "#223366,#ee5544" } });
+  });
+  await expect(bar.locator(".voice-card-banner")).toHaveCount(0);
+  await expect(bar.locator(".voice-card-wash")).toHaveCSS("--card-start", "#223366");
+  expect(await video!.evaluate(el => el.isConnected)).toBe(true);
+  await page.evaluate(() => (window as any).__CIRVO_QA__.event({
+    event: "user.updated", payload: { userId: "outside-peer", callCard: "unknown-from-future-server" },
+  }));
+  await expect(bar.locator(".voice-card-wash")).toHaveCount(0);
 });
 
 test("voice stage fills available space and keeps controls at its bottom at every window size", async ({ page }, testInfo) => {
@@ -273,7 +490,7 @@ test("participant menu distinguishes personal, self and server voice controls", 
   await page.keyboard.press("Escape");
 
   await page.locator('[data-voice-inline-session="music-session"]').click({ button: "right" });
-  await expect(menu.getByRole("slider", { name: "Голос" })).toBeVisible();
+  await expect(menu.getByRole("slider", { name: "Громкость музыки" })).toHaveValue("38");
   await expect(menu.locator('[data-member-action^="server-"], [data-member-submenu="roles"]')).toHaveCount(0);
   await menu.locator('[data-member-action="disconnect"]').click();
   await expect.poll(() => operations).toContainEqual({ path: "disconnect", method: "POST",
@@ -431,6 +648,12 @@ test("screen sharing gets available stage space and rearranges tiles without rep
 });
 
 test("stage and self-strip audio controls stay synchronized and preserve remote video identity", async ({ page }) => {
+  const icons = page.locator('[data-voice-inline-session="qa-session"] .voice-tile-audio-status');
+  const self = page.locator('[data-voice-tile="qa-session"]');
+  const peer = page.locator('[data-voice-tile="peer-0"]');
+  const border = (tile: typeof self) => tile.evaluate(el => getComputedStyle(el).borderTopColor);
+  expect(await border(self)).toBe(await border(peer));
+  await expect(icons).toHaveCount(0);
   await expect(page.locator('[data-voice-action="mute"]')).toHaveCount(2);
   await expect(page.locator('[data-voice-action="deafen"]')).toHaveCount(2);
   await page.evaluate(() => { (window as any).__keptVideo = document.querySelector('video[data-voice-peer="peer-0"]'); });
@@ -439,6 +662,8 @@ test("stage and self-strip audio controls stay synchronized and preserve remote 
   await page.locator('.user-strip [data-voice-action="mute"]').click();
   await expect(page.locator('[data-voice-action="mute"][aria-pressed="false"]')).toHaveCount(2);
   await page.locator('.user-strip [data-voice-action="deafen"]').click();
+  await expect(icons).toHaveCount(2);
+  await expect(self.locator(".voice-tile-audio-status")).toHaveCount(2);
   await expect(page.locator('[data-voice-action="deafen"][aria-pressed="true"]')).toHaveCount(2);
   await expect(page.locator('[data-voice-action="mute"][aria-pressed="true"]')).toHaveCount(2);
   // Звук участников идёт через remoteAudioRouter, поэтому <video> всегда без звука,
@@ -451,11 +676,14 @@ test("stage and self-strip audio controls stay synchronized and preserve remote 
   expect(await routerDeafened()).toBe(true);
   expect(await videoMuted()).toBe(true);
   await page.locator('.voice-room-actions [data-voice-action="deafen"]').click();
+  await expect(icons).toHaveCount(0);
   await expect(page.locator('[data-voice-action="deafen"][aria-pressed="false"]')).toHaveCount(2);
   await expect(page.locator('[data-voice-action="mute"][aria-pressed="false"]')).toHaveCount(2);
   await page.locator('.user-strip [data-voice-action="mute"]').click();
   await page.locator('.user-strip [data-voice-action="deafen"]').click();
+  await expect(icons).toHaveCount(2);
   await page.locator('.user-strip [data-voice-action="deafen"]').click();
+  await expect(icons).toHaveCount(1);
   await expect(page.locator('[data-voice-action="mute"][aria-pressed="true"]')).toHaveCount(2);
   expect(await routerDeafened()).toBe(false);
   expect(await videoMuted()).toBe(true);
@@ -510,7 +738,7 @@ test("switching text channels leaves a compact connection panel and functioning 
   await expect(page.locator(".voice-strip")).toHaveCount(0);
 });
 
-test("direct-call audio controls share one state between call bar and self strip", async ({ page }) => {
+test("direct-call audio controls share one state between call bar and self strip", async ({ page }, testInfo) => {
   await page.evaluate(() => {
     const qa = (window as any).__CIRVO_QA__, s = qa.state();
     s.voiceSnapshot = null;
@@ -548,6 +776,7 @@ test("direct-call audio controls share one state between call bar and self strip
   await expect(page.locator('[data-call-action="mute"]')).toHaveCount(2);
   await expect(page.locator('[data-call-action="deafen"]')).toHaveCount(2);
   await expect(page.locator(".call-video-tile.self")).toBeVisible();
+  await page.locator(".call-bar").screenshot({path:testInfo.outputPath("direct-toolbar.png")});
   await expect.poll(() => page.locator("video[data-call-self]").evaluate((video: HTMLVideoElement) => {
     if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || video.videoWidth !== 160) return false;
     const pixel = document.createElement("canvas").getContext("2d")!;
@@ -586,6 +815,77 @@ test("direct-call audio controls share one state between call bar and self strip
   await page.locator("#call-hangup").click();
   await expect(page.locator('[data-call-action="mute"]')).toHaveCount(0);
 });
+
+test("the screen panel shares presets with the call bar and shows the cap and preferred codec", async ({ page }) => {
+  const quality = page.locator('.voice-room-actions [role="combobox"]');
+  await quality.click();
+  await page.getByRole("option", { name: "1440p60" }).click();
+  await page.locator("#open-profile").click();
+  await page.locator('[data-settings-tab="voice"]').click();
+  await page.locator("#vs-tab-share").click();
+  const summary = page.locator(".share-hero");
+  await expect(page.locator("#vs-ss-preset-1440p60")).toBeChecked();
+  await expect(summary).toContainText("2560 × 1440");
+  await expect(summary).toContainText("60 FPS · до 18 Мбит/с");
+  await expect(page.locator("#share-codec-hint")).toHaveText("1440p · 60 FPS · в приоритете VP9");
+  await expect(page.locator("#share-priority-hint")).toContainText("детали");
+  const settings = page.locator(".share-layout");
+  for (const width of [1280, 800]) {
+    await page.setViewportSize({ width, height: 720 });
+    const config = await settings.locator(".share-config").boundingBox();
+    const plan = await settings.locator(".share-plan").boundingBox();
+    if (width === 1280) expect(plan!.x).toBeGreaterThan(config!.x + config!.width);
+    else expect(plan!.y).toBeGreaterThan(config!.y + config!.height);
+    expect(await settings.evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  }
+  await settings.getByText("1080p60", { exact:true }).click();
+  await expect(summary).toContainText("1920 × 1080");
+  await expect(summary).toContainText("60 FPS · до 10 Мбит/с");
+  await expect(page.locator("#share-codec-hint")).toContainText("H.264");
+  const preset = page.locator("#vs-ss-preset-1080p60");
+  await preset.press("ArrowLeft");
+  await expect(page.locator("#vs-ss-preset-1080p30")).toBeFocused();
+  await expect(summary).toContainText("30 FPS · до 6 Мбит/с");
+  await expect(page.locator("#share-codec-hint")).toHaveText("1080p · 30 FPS · кодек подберёт WebRTC");
+  await settings.getByText("VP8", { exact:true }).click();
+  await settings.getByText("Плавность", { exact:true }).click();
+  await settings.getByText("Системный выбор", { exact:true }).click();
+  await settings.getByText("4K30", { exact:true }).click();
+  await expect(summary).toContainText("3840 × 2160");
+  await expect(page.locator("#share-priority-hint")).toContainText("движении");
+  await expect(page.locator("#share-codec-hint")).toContainText("VP8");
+  await expect(page.locator("#share-capture-hint")).toContainText("Windows");
+  await page.locator(".settings-close").click();
+  await expect(quality).toContainText("4K30");
+  expect(await page.evaluate(() => localStorage.getItem("cirvo:screenShareQuality"))).toBe("4k30");
+});
+
+for (const active of ["voiceMgr", "callMgr"] as const) {
+  test(`changing the screen preset updates only the current ${active} share without recapture`, async ({ page }) => {
+    await page.locator("#open-profile").click();
+    await page.locator('[data-settings-tab="voice"]').click();
+    await page.locator("#vs-tab-share").click();
+    await page.locator("#vs-ss-preset-1080p30").check();
+    await page.evaluate(async which => {
+      const url = "/src/app/state.ts";
+      const { uiContext } = await import(url);
+      const updates: unknown[] = (window as any).__presetUpdates = [];
+      for (const key of ["voiceMgr", "callMgr"]) {
+        const mgr = uiContext[key];
+        const previous = mgr.getSnapshot.bind(mgr);
+        mgr.getSnapshot = () => ({ ...previous(), screenSharing: key === which });
+        mgr.applyScreenShareQuality = async (value: object) => { updates.push([key, value]); };
+        mgr.toggleScreenShare = async () => { updates.push("recapture"); };
+      }
+    }, active);
+    await page.locator("#vs-ss-preset-1440p60").check();
+    await expect(page.locator(".share-hero")).toContainText("2560 × 1440");
+    await page.locator("#vs-ss-preset-1440p60").check();
+    expect(await page.evaluate(() => (window as any).__presetUpdates)).toEqual([
+      [active, { width: 2560, height: 1440, frameRate: 60, maxBitrate: 18_000_000 }],
+    ]);
+  });
+}
 
 test("stream tiles can be pinned, unpinned and expanded after switching layouts", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 600 });

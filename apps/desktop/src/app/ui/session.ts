@@ -1,12 +1,14 @@
 import { createRoomSoundTracker } from "../../call/voiceChannelSounds";
+import { wasThreadDeleted } from "./threadState";
 import { t } from "../i18n";
 import type { CallManager } from "../../call/callManager";
 import type { VoiceChannelManager } from "../../call/voiceChannelManager";
 import type { ApiError, HttpClient } from "../../network/httpClient";
 import { isSessionRejected, isTransientError } from "../../network/httpClient";
 import type { RealtimeClient } from "../../realtime/realtimeClient";
-import { applyAppearance, watchSystemTheme } from "../appearance";
-import { enableCallAudio, playVoiceSound } from "../notificationSettings";
+import { applyAppearance, selectServerLook, watchSystemTheme } from "../appearance";
+import { watchLookSchedule } from "../lookSchedule";
+import { enableCallAudio, playActivitySound, playRoomSound, playShareTransition } from "../notificationSettings";
 import { describeError } from "../errors";
 import { isConversationActive, resetPresence } from "../presence";
 import { installQaHarness } from "../qaHarness";
@@ -21,11 +23,12 @@ import type {
 } from "../types";
 import { loadPublicConfig } from "./authentication";
 import { handleRealtimeEvent } from "./events";
+import { observeConversationReads, resetConversationReads } from "./conversationRead";
 import { setTransientStatus } from "./helpers";
+import { beginWorkspaceLoad, finishWorkspaceLoad, rememberChannel, workspaceTarget } from "./workspaceNavigation";
 import { VOICE_CONNECTION_FAILED } from "../../call/mediaConfig";
 import {
   applyPttModeToActiveSessions,
-  readOpenChannelNotifications,
   initUpdateCheck,
   installGlobalKeyboardShortcuts,
   loadDMs,
@@ -44,7 +47,9 @@ import { createConnectionGate } from "../../realtime/connectionGrace";
 import { installNativeGuards, loadWsRoles } from "./shell";
 import { applyAppearanceSnapshot, profileAppearanceRevision, resetProfileAppearance } from "./profileAppearance";
 import { attachVoiceVideoStreams } from "./voiceView";
-import { loadVoicePeek } from "./voicePeeks";
+import { stopMicTest } from "./voiceSettings";
+import { stopClientUpdates } from "./clientUpdates";
+import { refreshVoicePeeks } from "./voicePeeks";
 import { loadWorkspaceCapabilities, workspaceCapabilities, channelCapabilities } from "./capabilities";
 
 export function saveCollapsedCategories(): void {
@@ -82,6 +87,10 @@ export function renderApp(
   // I.5: применяем тему/density/accent ДО первого рендера, иначе мерцает
   // дефолтная dark-тема пока юзер настроил light. watchSystemTheme нужен
   // для режима "auto" — переключаться при смене OS-темы.
+  selectServerLook(http.baseUrl || window.location.origin);
+  watchLookSchedule(() => {
+    if (uiContext.state.modal === "settings" && uiContext.state.settings.tab === "appearance") render();
+  });
   applyAppearance();
   watchSystemTheme();
   enableCallAudio();
@@ -95,11 +104,26 @@ export function renderApp(
   // Плашка появляется только если обрыв длится дольше grace-периода, и
   // обновляется точечно: полный render() сбрасывал бы полноэкранный режим
   // стрима, открытые настройки и текст в поле ввода.
+  const canNotify = () => !!uiContext.state.me && uiContext.state.me.presenceMode !== "dnd" && !!http.getTokens();
+  let connected = false, announcedLoss = false;
   const gate = createConnectionGate((visible) => {
     uiContext.connState = visible ? "reconnecting" : "connected";
+    if (visible && connected && canNotify()) {
+      playActivitySound("lost");
+      announcedLoss = true;
+    }
     syncConnectionBanner();
   });
-  realtime.onConnectionStateChange((s) => gate.push(s));
+  realtime.onConnectionStateChange((s) => {
+    if (s === "connected") {
+      if (announcedLoss && canNotify()) playActivitySound("restored");
+      announcedLoss = false;
+      connected = true;
+    } else if (s === "offline" || s === "connecting") {
+      connected = announcedLoss = false;
+    }
+    gate.push(s);
+  });
   // После переподключения статус мог измениться без нас (другое устройство,
   // пропущенные события): сверяем себя с сервером.
   realtime.onConnectionStateChange((s) => {
@@ -110,18 +134,27 @@ export function renderApp(
   };
   window.addEventListener("online", nudgeReconnect);
   document.addEventListener("visibilitychange", nudgeReconnect);
-  document.addEventListener("visibilitychange", readOpenChannelNotifications);
+  observeConversationReads();
   callManager.subscribe((snap) => {
     const wasActive = isConversationActive(uiContext.state.voiceSnapshot?.state, uiContext.state.callSnapshot?.state);
     const next = snap.state === "idle" ? null : snap;
     const changed =
       JSON.stringify(uiContext.state.callSnapshot) !== JSON.stringify(next);
+    playShareTransition(uiContext.state.callSnapshot, next);
+    if (uiContext.state.callSnapshot?.callId && uiContext.state.callSnapshot.callId !== next?.callId) stopMicTest();
+    const previous = uiContext.state.callSnapshot;
     uiContext.state.callSnapshot = next;
+    if (previous?.callId !== next?.callId || previous?.state !== next?.state || previous?.muted !== next?.muted) {
+      applyPttModeToActiveSessions();
+    }
     if (wasActive !== isConversationActive(uiContext.state.voiceSnapshot?.state, next?.state)) notePresenceActivity();
     if (changed) queueRender("call");
     attachVoiceVideoStreams();
   });
-  const roomSounds = createRoomSoundTracker();
+  const roomSounds = createRoomSoundTracker(cue => {
+    if ((cue.event === "otherJoin" || cue.event === "otherLeave") && !canNotify()) return;
+    playRoomSound(cue);
+  });
   voiceManager.subscribe((snap) => {
     if ((snap.state === "joining" || snap.state === "active") && uiContext.state.status === t(VOICE_CONNECTION_FAILED)) {
       setTransientStatus("");
@@ -131,10 +164,14 @@ export function renderApp(
     const next = snap.state === "idle" ? null : snap;
     const changed =
       JSON.stringify(previous) !== JSON.stringify(next);
+    if (previous?.selfSessionId && previous.selfSessionId !== next?.selfSessionId) stopMicTest();
     uiContext.state.voiceSnapshot = next;
-    for (const cue of roomSounds(next)) playVoiceSound(cue);
+    roomSounds(next);
+    playShareTransition(previous, next);
     if (wasActive !== isConversationActive(next?.state, uiContext.state.callSnapshot?.state)) notePresenceActivity();
-    if (!previous?.channelId && next?.channelId) applyPttModeToActiveSessions();
+    if (previous?.selfSessionId !== next?.selfSessionId || previous?.state !== next?.state || previous?.muted !== next?.muted) {
+      applyPttModeToActiveSessions();
+    }
     if (next?.channelId && previous?.channelId && next.channelId !== previous.channelId &&
         previous.channelId === uiContext.state.selectedChannelId &&
         uiContext.state.channels.some((ch) => ch.id === next.channelId)) {
@@ -145,7 +182,10 @@ export function renderApp(
   });
   http.onTokensChanged((tokens) => {
     if (!tokens) {
+      stopClientUpdates();
+      stopMicTest();
       resetPresence();
+      resetConversationReads();
       resetProfileAppearance();
       uiContext.userNoteCache.clear();
       workspaceCapabilities.clear();
@@ -177,9 +217,15 @@ export function renderApp(
         dmFindQuery: "",
         dmFindError: null,
         friends: [],
+        friendsTab: "all",
+        friendAddOpen: false,
+        friendAddPending: false,
+        friendAddError: null,
+        friendAddOk: null,
         blockedIds: new Set<string>(),
         revealedBlocked: new Set<string>(),
       });
+      applyPttModeToActiveSessions();
       render();
       void loadPublicConfig();
     }
@@ -263,23 +309,29 @@ export async function loadWorkspaces(generation?: number): Promise<void> {
   ) {
     uiContext.state.selectedWorkspaceId = null;
   }
+  // Sync needs an initial workspace. An explicit invite will select its own
+  // workspace and channel without briefly opening the first conversation.
   if (
-    !uiContext.state.selectedWorkspaceId &&
+    generation !== undefined && !uiContext.state.selectedWorkspaceId &&
     uiContext.state.workspaces.length > 0
   ) {
-    await selectWorkspace(
-      uiContext.state.workspaces[0].id,
-      generation !== undefined,
-    );
+    await selectWorkspace(uiContext.state.workspaces[0].id, true);
   }
 }
 
 export async function selectWorkspace(
   id: string,
   preserveSyncGeneration = false,
+  targetChannel?: string,
 ): Promise<void> {
-  if (!preserveSyncGeneration) uiContext.syncGeneration += 1;
+  if (!preserveSyncGeneration) {
+    uiContext.syncGeneration += 1;
+    uiContext.state.dmMode = false;
+    uiContext.state.dmFindError = null;
+  }
   const generation = uiContext.syncGeneration;
+  rememberChannel();
+  beginWorkspaceLoad(generation);
   uiContext.state.selectedWorkspaceId = id;
   uiContext.state.memberMenu = null;
   uiContext.state.selectedChannelId = null;
@@ -288,6 +340,8 @@ export async function selectWorkspace(
   uiContext.state.messages = [];
   uiContext.state.invitesOpen = false;
   uiContext.state.invites = [];
+  uiContext.state.invitesLoading = false;
+  uiContext.state.invitesError = undefined;
   uiContext.state.members = [];
   uiContext.state.unread = {};
   uiContext.state.wsRoles = [];
@@ -303,34 +357,32 @@ export async function selectWorkspace(
       .get<{ items: ChannelCategory[] }>(`/api/v1/workspaces/${id}/categories`)
       .catch(() => ({ items: [] })),
     loadWorkspaceCapabilities(id),
-  ]);
-  if (
-    uiContext.state.selectedWorkspaceId !== id ||
-    (preserveSyncGeneration && generation !== uiContext.syncGeneration)
-  ) return;
-  uiContext.state.channels = channelsResp.items ?? [];
+  ]).catch((error: unknown) => {
+    finishWorkspaceLoad(generation);
+    if (generation === uiContext.syncGeneration) render();
+    throw error;
+  });
+  finishWorkspaceLoad(generation);
+  if (uiContext.state.selectedWorkspaceId !== id || generation !== uiContext.syncGeneration) return;
+  uiContext.state.channels = (channelsResp.items ?? []).filter(c => !wasThreadDeleted(c.id));
   uiContext.state.categories = categoriesResp.items ?? [];
   // Резолвинг authorId → имя в сообщениях. Не блокируем загрузку каналов.
   void loadMembers();
   void loadUnread(id);
   void loadWsRoles(id);
   void loadAllVoicePeeks(id);
-  if (uiContext.state.channels.length > 0) {
-    await selectChannel(uiContext.state.channels[0].id);
-  } else {
-    render();
-  }
+  if (uiContext.state.dmMode) return;
+  const target = workspaceTarget(id, targetChannel);
+  if (target) await selectChannel(target.id);
+  else render();
 }
 
 // Прелоад участников всех voice-каналов воркспейса — чтобы под voice-каналом
 // в sidebar сразу был виден список «кто в канале», без необходимости туда
-// заходить. Дальше поддерживается realtime'ом через voice.joined/voice.left.
+// заходить. Realtime обновляет состав, состояние звука и модерацию.
 export async function loadAllVoicePeeks(
   workspaceId: string,
   generation = uiContext.syncGeneration,
 ): Promise<void> {
-  const voiceChannels = uiContext.state.channels.filter(
-    (c) => c.kind === "voice" && c.workspaceId === workspaceId,
-  );
-  await Promise.allSettled(voiceChannels.map(channel => loadVoicePeek(workspaceId, channel.id, generation)));
+  await refreshVoicePeeks(workspaceId, generation);
 }
