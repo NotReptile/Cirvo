@@ -1,5 +1,7 @@
 import { setFrameTitle } from "../tauriFrame";
 import { syncIncomingRingtone } from "../notificationSettings";
+import { syncTaskbarUnread } from "../tauriTaskbar";
+import { unreadBadgeCount } from "../unreadBadge";
 import { syncAssistant } from "./assistantProfile";
 import { refreshWallpaper } from "../wallpaper";
 import { getAppearance, updateAppearance } from "../appearance";
@@ -45,6 +47,7 @@ import { attachWorkspaceCreateRegion } from "./handlersWorkspaceCreate";
 import { armStatusAutoClear } from "./helpers";
 import {
   notificationWorkspace,
+  channelNotifLevel,
   renderUpdateBanner,
   renderPinsPopup,
   updatePttIndicator,
@@ -121,6 +124,9 @@ export function render(
     uiContext._adminCreate = newAdminCreate();
   }
   const { workspaces, selectedWorkspaceId, dmMode, me, callSnapshot, voiceSnapshot } = uiContext.state;
+  if (regions.has("all") || regions.has("channels")) {
+    syncTaskbarUnread(me && uiContext.httpClient.getTokens() ? unreadBadgeCount(uiContext.state, channelNotifLevel) : 0);
+  }
   syncVoiceStageContext();
   setFrameTitle(me ? (dmMode ? t("dm.home.title") : workspaces.find(w => w.id === selectedWorkspaceId)?.name || "Cirvo") : "Cirvo");
   refreshWallpaper(!!(voiceSnapshot?.screenSharing || callSnapshot?.screenSharing));

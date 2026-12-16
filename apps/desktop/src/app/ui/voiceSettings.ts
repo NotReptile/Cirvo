@@ -8,6 +8,7 @@ import {
   buildAudioConstraints,
   buildVideoConstraints,
   getVoiceSettings,
+  RECOMMENDED_DENOISER,
   updateVoiceSettings,
 } from "../../call/voiceSettings";
 import { bindEvent, delegate } from "../dom";
@@ -274,7 +275,7 @@ export function renderDenoiserBlock(s: VoiceSettings): string {
   const modes: { id: DenoiserMode; label: string; sub: string }[] = [
     { id: "off", label: t("vs.dn.off"), sub: t("vs.dn.off.sub") },
     { id: "browser", label: t("vs.dn.browser"), sub: t("vs.dn.browser.sub") },
-    { id: "rnnoise", label: "RNNoise", sub: t("vs.dn.rnnoise.sub") },
+    { id: "rnnoise", label: t("vs.dn.rnnoise"), sub: t("vs.dn.rnnoise.sub") },
     { id: "cirvo", label: t("vs.dn.cirvo"), sub: t("vs.dn.cirvo.sub") },
     {
       id: "cirvo-aggressive",
@@ -289,9 +290,11 @@ export function renderDenoiserBlock(s: VoiceSettings): string {
       return `
         <label class="vs-denoiser-option ${s.denoiserMode === m.id ? "active" : ""}">
           <input type="radio" name="vs-denoiser" value="${m.id}" ${checked} />
+          ${m.id === RECOMMENDED_DENOISER ? `<span class="vs-denoiser-recommended">${t("vs.dn.recommended")}</span>` : ""}
           <div class="vs-denoiser-option-body">
             <div class="vs-denoiser-option-head">
               <span class="vs-denoiser-option-label">${escapeHtml(m.label)}</span>
+              ${icon("check", {size:15})}
             </div>
             <div class="vs-denoiser-option-sub">${escapeHtml(m.sub)}</div>
           </div>
@@ -300,7 +303,7 @@ export function renderDenoiserBlock(s: VoiceSettings): string {
     })
     .join("");
   return `
-    <div class="vs-denoiser-list">${radios}</div>
+    <div class="vs-denoiser-list" role="radiogroup" aria-label="${t("vs.denoise.title")}">${radios}</div>
     <div class="settings-row settings-row-slider" ${intensityActive ? "" : "hidden"}>
       <label for="vs-denoiser-intensity">${t("vs.dn.intensity")}</label>
       <div class="settings-slider-wrap">

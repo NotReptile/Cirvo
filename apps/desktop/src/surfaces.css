@@ -176,6 +176,30 @@ button:is(.primary,.ghost), .listbox-trigger, .settings-select, .settings-search
 :root :is(.settings-search-item.active,.listbox-option[aria-selected=true]) {background:var(--ui-selected);}
 :root .ws-menu-item + .ws-menu-item {margin-top:1px;}
 :root .channel-menu-separator {border-color:var(--ui-rule);}
+.channel-notif-menu {
+  --menu-width: min(250px, calc(100vw - 12px));
+  width: var(--menu-width);
+  left: calc(clamp(6px, var(--menu-x), 100vw - var(--menu-width) - 6px) + var(--cascade-offset, 0px));
+  top: clamp(6px, var(--menu-y), 100dvh - 464px);
+  max-height: min(456px, calc(100vh - 12px));
+  overflow: auto;
+}
+.channel-notif-menu > * { flex: none; }
+:is(.channel-notif-menu,.channel-mute-menu) .channel-menu-item {display: flex; align-items: center; gap: 8px; line-height: 1.25;}
+.channel-notif-menu .notif-level > span {width: 14px; display: inline-flex; flex: none;}
+.channel-notif-menu .mute-toggle small {display: block; color: var(--text-mute); margin-top: 2px;}
+.channel-notif-menu .mute-toggle > svg:last-child {margin-left: auto; transform: rotate(-90deg);}
+.channel-notif-menu .mute-toggle[data-side=left] > svg:last-child {transform:rotate(90deg);}
+.channel-notif-menu .mute-toggle[aria-expanded=true] {background:var(--ui-hover);color:var(--text-strong);}
+.channel-mute-menu[hidden] {display:none;}
+.channel-mute-menu {z-index:82; min-width:0; width:min(204px, 45vw);}
+.channel-mute-menu::before {content:"";position:absolute;inset-block:0;width:6px;}
+.channel-mute-menu[data-side=right]::before {right:100%;}
+.channel-mute-menu[data-side=left]::before {left:100%;}
+.channel-mute-options {display:flex;flex-direction:column;gap:1px;max-height:calc(100dvh - 30px);overflow:auto;overscroll-behavior:contain;}
+.channel-mute-options svg {color:var(--text-mute);flex:none;}
+.channel-mute-options button:last-child {margin-top:5px;}
+.channel-notif-menu .checked > svg, .channel-notif-menu .checked span svg {color: var(--accent-text);}
 #cirvo-emoji-picker .ep-search-field {background:var(--surface-input);border-radius:var(--control-radius);}
 #cirvo-emoji-picker .ep-categories {background:var(--surface-input);}
 #cirvo-emoji-picker .ep-emoji:hover {background:var(--ui-hover);}

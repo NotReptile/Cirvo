@@ -9,6 +9,21 @@ This log follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and
 
 ## [Unreleased]
 
+## [0.8.0] — 2026-12-16
+
+The first stable 0.8 release includes the interface, personal call cards, music and voice improvements from [0.8.0-alpha.7](#080-alpha7--2026-12-15) and the following changes.
+
+- **Music bot.** Disconnecting Lyra and immediately leaving no longer leaves a ghost in the sidebar or the call. A repeated disconnect checks the room before reporting a conflict and leaves any new session alone.
+
+- **Server icons.** Use the pencil on the icon to crop, zoom or fit the full image. Both shapes used in the server list have live previews.
+- **Voice controls.** Signal bars replace a progress indicator once connected. Click them to open **Connection quality** without leaving the call. The panel shows latency and outgoing audio packet loss and follows the sidebar width. Hover over **Mute channel** to choose a duration. **Cirvo Focus** is the recommended default for noise suppression. Saved choices are preserved.
+- **Windows screen sharing.** The Cirvo picker uses Windows Graphics Capture for a selected window and hides the yellow border when Windows allows it. Any fallback stays on the selected window. Each available share has its own tile. Click **Watch** to open it.
+- **Alerts.** Background messages can play a sound and update the Windows taskbar badge. Mute a channel for 15 minutes, 1, 3, 8 or 24 hours, or until you unmute it. The previous notification level is retained.
+- **Voice and chat.** Microphone processing can switch during a call. Reconnecting coalesces repeated channel and category updates. Adding an account to a server from the admin panel now posts the same welcome message as joining by invitation.
+- **Interface.** Settings hide the floating music player without stopping playback. Long titles can use two lines. Simplified duration sorting, role selection, audit filters and code block controls.
+- **Bot artwork.** Cirvo and Lyra have new avatars and landscapes. Use **Admin panel → Bots** to choose, upload or reset each image independently. The corner of an assistant reply matches the selected landscape. Lyra’s music gently lights the observatory and clouds. Existing preset selections are preserved.
+- **Upgrade.** Back up the server and [apply all migrations through `000072`](docs/runbooks/single-node.en.md#upgrade-to-08). From the preview, apply `000071` and `000072` before updating `core-api` and `worker`.
+
 ## [0.8.0-alpha.7] — 2026-12-15
 
 Windows preview. Back up your data and [upgrade the server](docs/runbooks/single-node.en.md#upgrade-to-08) before trying the new client.
@@ -335,6 +350,21 @@ for Windows. Single-node deployment runs in Docker with Caddy and coturn.
 `apps/desktop/src-tauri/Cargo.toml`) и должна совпадать с тегом релиза.
 
 ## [В разработке]
+
+## [0.8.0] — 2026-12-16
+
+В первый стабильный выпуск 0.8 вошли новый интерфейс, личные карточки звонка, обновления музыки и голоса из [0.8.0-alpha.7](#080-alpha7--2026-12-15-1) и следующие изменения.
+
+- **Музыкальный бот.** Если отключить Lyra и тут же выйти из голосового канала, карточка бота исчезнет и из списка участников, и из звонка. При повторном отключении клиент проверяет состав канала и сохраняет новую сессию бота, если его уже вызвали снова.
+
+- **Иконка сервера.** Карандаш виден поверх изображения. При выборе файла можно изменить масштаб, сдвинуть картинку или вписать её целиком. Предпросмотр показывает обе формы иконки в списке серверов.
+- **Управление голосом.** После подключения круговой индикатор сменяется столбиками с подсказкой «Подключён». По нажатию открывается панель «Качество связи» с графиком задержки и потерями исходящих аудиопакетов. Просмотр графика больше не прерывает разговор. Срок отключения уведомлений появляется при наведении на «Заглушить канал». Рекомендуемый режим шумоподавления **Cirvo Focus** выбран по умолчанию. Сохранённые настройки остаются в силе.
+- **Демонстрации в Windows.** При выборе отдельного окна Cirvo использует Windows Graphics Capture и убирает жёлтую рамку, если это разрешено в Windows. Резервный способ захватывает только это же окно. У каждой трансляции своя карточка. Кнопка «Смотреть» сразу открывает её крупно.
+- **Уведомления.** В фоне сообщения могут сопровождаться звуком и счётчиком на панели задач Windows. Канал можно заглушить на 15 минут, 1, 3, 8 или 24 часа либо до ручного включения. Предыдущий режим уведомлений сохраняется.
+- **Голос и чат.** Обработку микрофона можно переключать во время разговора. При восстановлении связи клиент объединяет повторные изменения каналов и категорий. При добавлении нового участника через админ-панель теперь отправляется такое же приветствие, как при входе по приглашению.
+- **Интерфейс.** При открытии настроек плеер скрывается, музыка продолжает играть. Длинное название трека занимает до двух строк. Упростили сортировку по длительности, выбор ролей, фильтры журнала и работу с блоками кода.
+- **Оформление ботов.** У Cirvo и Lyra появились новые аватары и пейзажи. В разделе **Админ-панель → Боты** можно выбрать, загрузить и сбросить каждое изображение отдельно. В углу карточки ответа ассистента виден выбранный пейзаж. На двух фонах Lyra музыка плавно меняет освещение обсерватории и облаков. Прежний выбор баннера сохраняется.
+- **Обновление.** Сделайте резервную копию сервера и [примените все миграции по `000072`](docs/runbooks/single-node.md#обновление-до-08). При переходе с предварительной версии примените `000071` и `000072` до обновления `core-api` и `worker`.
 
 ## [0.8.0-alpha.7] — 2026-12-15
 

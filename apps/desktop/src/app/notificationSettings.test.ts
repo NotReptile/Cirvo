@@ -71,8 +71,9 @@ describe("notification routing", () => {
     expect(custom).not.toHaveBeenCalled();
   });
 
-  it("migrates existing choices without enabling additional sounds on update", async () => {
-    stored = { soundEnabled:false, volume:.37, sound:"custom", customSoundName:"local.wav", ringtone:"orbit" };
+  it("preserves individual sound choices on update", async () => {
+    stored = { soundEnabled:false, volume:.37, sound:"custom", customSoundName:"local.wav", ringtone:"orbit",
+      disabledEvents:["message","direct","lost"] };
     const settings = await import("./notificationSettings");
     expect(settings.getNotificationSettings()).toMatchObject({...stored, style:"original", ringtoneEnabled:false});
     settings.updateNotificationSettings({style:"digital", soundEnabled:true});
@@ -82,6 +83,16 @@ describe("notification routing", () => {
     settings.playActivitySound("lost");
     expect(sources).toHaveLength(0);
     expect(custom).not.toHaveBeenCalled();
+  });
+
+  it("restores both messaging cues for a saved legacy default and keeps subsequent opt-outs", async () => {
+    const disabledEvents = ["message", "direct", "shareStart", "shareStop", "lost", "restored"] as const;
+    stored = { disabledEvents, volume: .4 };
+    const settings = await import("./notificationSettings");
+    expect(settings.getNotificationSettings().disabledEvents).toEqual(disabledEvents.slice(2));
+    settings.updateNotificationSettings({ disabledEvents: [...disabledEvents] });
+    vi.resetModules();
+    expect((await import("./notificationSettings")).getNotificationSettings().disabledEvents).toEqual(disabledEvents);
   });
 
   it.each([{callId:"call"}, {selfSessionId:"room"}])("plays start and stop once within the same session %o", async id => {

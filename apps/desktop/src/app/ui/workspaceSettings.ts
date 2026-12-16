@@ -1,6 +1,7 @@
 import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { t } from "../i18n";
+import { chooseWorkspaceIconCrop } from "../imageCrop";
 import { resolveUserPresence } from "../presence";
 import { icon, type IconName } from "../icons";
 import { requestRender as render } from "../runtime";
@@ -179,10 +180,13 @@ export function renderWSOverviewTab(ws: Workspace): string {
   return `<fieldset class="community-fields management-overview ws-summary" ${state.saving || model.pending ? "disabled" : ""}>
     <input id="ws-settings-avatar-input" type="file" accept="image/*" hidden />
     <div class="ws-cover">
-      ${renderAvatar({
-        avatarMediaId: changed ? undefined : ws.avatarMediaId,
-        fallbackText: title, sizePx: 62, className: "ws-settings-avatar",
-      })}
+      <button type="button" id="ws-settings-avatar-upload" aria-label="${upload}" data-tooltip="${upload}">
+        ${renderAvatar({
+          avatarMediaId: changed ? undefined : ws.avatarMediaId,
+          fallbackText: title, sizePx: 62, className: "ws-settings-avatar",
+        })}
+        <span class="ws-avatar-edit" aria-hidden="true">${icon("pencil", {size: 14})}</span>
+      </button>
       <div class="ws-cover-copy">
         <h3 class="ws-server-name" data-tooltip="${escapeHtml(title)}" dir="auto">${escapeHtml(title)}</h3>
         <div class="ws-cover-meta">
@@ -193,9 +197,6 @@ export function renderWSOverviewTab(ws: Workspace): string {
         </div>
       </div>
       <div class="ws-photo-actions">
-        <button type="button" id="ws-settings-avatar-upload" class="ghost" aria-label="${upload}" data-tooltip="${upload}">
-          ${icon("image", {size:17})}
-        </button>
         ${changed || ws.avatarMediaId ? `<button type="button" id="ws-settings-avatar-remove" class="ghost" aria-label="${remove}"
           data-tooltip="${remove}">${icon(changed ? "rewind" : "trash", {size: 16})}</button>` : ""}
       </div>
@@ -341,8 +342,9 @@ export function attachWorkspaceSettingsHandlers(): void {
     panel.error = null;
     render();
     try {
-      if (!file.type.startsWith("image/")) throw new Error(t("workspace.iconFileRequired"));
-      const image = await StagedImage.prepare(file, "avatar");
+      const cropped = await chooseWorkspaceIconCrop(file, "apply");
+      if (!cropped || !current(model)) return;
+      const image = await StagedImage.prepare(cropped, "avatar");
       if (!current(model)) { image.dispose(); return; }
       model.avatar?.dispose();
       model.avatar = image;
@@ -350,7 +352,10 @@ export function attachWorkspaceSettingsHandlers(): void {
       panel.error = describeError(error);
     } finally {
       model.pending = false;
-      if (current(model)) render();
+      if (current(model)) {
+        render();
+        root.querySelector<HTMLButtonElement>("#ws-settings-avatar-upload")?.focus({ preventScroll: true });
+      }
     }
   }, "workspace-image");
   bindEvent(root.querySelector("#ws-settings-avatar-remove"), "click", () => {
@@ -404,7 +409,7 @@ async function saveWorkspace(model: WorkspaceDraft): Promise<boolean> {
     model.welcome = panel.draftWelcome = saved.welcomeChannelId ?? "";
     update({ welcomeChannelId: saved.welcomeChannelId });
   }]);
-  if (model.avatar !== undefined) jobs.push([t("pf.media.avatar"), async () => {
+  if (model.avatar !== undefined) jobs.push([t("workspace.icon.title"), async () => {
     const saved = model.avatar
       ? await model.avatar.publish<Workspace>(client, `${path}/avatar`, active)
       : await client.del<Workspace>(`${path}/avatar`);

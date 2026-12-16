@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/NotReptile/Cirvo/libs/shared-go/postgres"
+	"github.com/google/uuid"
 )
 
 func TestNotificationDeliveryUsesCurrentChannelVisibility(t *testing.T) {
@@ -82,6 +82,17 @@ func TestNotificationDeliveryUsesCurrentChannelVisibility(t *testing.T) {
 	if count("explicit recipients") != 1 {
 		t.Fatal("explicit recipients bypassed membership ACL")
 	}
+	exec(`insert into user_channel_preferences(user_id,channel_id,level,muted_until)
+	      values ($1,$2,'mentions',now()+interval '15 minutes')`, member, channel)
+	deliver("mention", "timed mute", []string{member.String()})
+	exec(`update user_channel_preferences set muted_until = now()-interval '1 second' where user_id=$1`, member)
+	deliver("mention", "expired mute", []string{member.String()})
+	exec(`update user_channel_preferences set muted_until = 'infinity', level = null where user_id=$1`, member)
+	deliver("mention_everyone", "indefinite mute", nil)
+	if count("timed mute") != 0 || count("expired mute") != 1 || count("indefinite mute") != 0 {
+		t.Fatal("mute overrides must expire without a running client")
+	}
+	exec(`delete from user_channel_preferences where user_id = $1`, member)
 	exec(`insert into channel_user_overrides(channel_id,user_id,denied_actions) values($1,$2,array['channel.view'])`, channel, member)
 	deliver("mention_everyone", "after revoke", nil)
 	if count("after revoke") != 0 {

@@ -6,15 +6,30 @@
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: #144760 url("./assets/assistant.svg") center/cover no-repeat;
+  background: #143b46 url("./assets/bots/cirvo-avatar.webp") center/cover no-repeat;
   box-shadow: inset 0 0 0 1px #e1fbff29;
 }
 .assistant-profile .user-profile-banner {
-  height: 104px;
-  background: #103456 url("./assets/assistant-sky.svg") center/cover no-repeat;
+  height: 112px;
+  background: #103544;
+}
+.assistant-banner {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #103544 url("./assets/bots/cirvo-valley.webp") center 48% / cover no-repeat;
+}
+.assistant-banner[data-assistant-banner=aurora] {
+  background-image: url("./assets/bots/cirvo-aurora.webp");
+  background-position: center 21%;
+}
+.assistant-banner[data-banner-media] {
+  background-position: center;
 }
 .assistant-profile .assistant-avatar {
-  box-shadow: 0 0 0 2px #8ce2ce, 0 4px 14px #062d4630;
+  box-shadow: 0 0 0 3px var(--surface-popup, var(--bg-elev)), 0 4px 14px #062d4630;
 }
 
 [data-assistant-indicator]:is([data-state=ready], [data-state=available]) {
@@ -56,32 +71,74 @@
 .assistant-message .assistant-avatar:hover {
   box-shadow: 0 0 0 2px var(--accent-ink);
 }
-.assistant-message-card {
-  --sea: color-mix(in srgb, #26b7a3 10%, var(--bg-elev));
+.message-content.assistant-message-card {
+  --ridge: url("./assets/bots/cirvo-valley.webp");
+  --pine: color-mix(in srgb, #114047 43%, var(--bg-elev));
+  --paper: color-mix(in srgb, #102e33 20%, var(--bg-elev));
+  --snow: #f1dfb8;
+  --ridge-opacity: .72;
+  container: answer / inline-size;
+  position: relative;
+  isolation: isolate;
   flex: 0 1 52rem;
   min-width: 0;
-  gap: 9px;
-  padding: 13px 16px 15px;
+  gap: 8px;
+  padding: 14px 17px 15px;
   border: 1px solid transparent;
   border-radius: var(--ui-radius);
   background:
-    radial-gradient(ellipse 180px 72px at 100% 0, #68f2cf19, transparent) padding-box,
-    linear-gradient(114deg, var(--sea), var(--bg-elev) 78%) padding-box,
-    linear-gradient(115deg, #5bc4ba88, var(--ui-outline) 36% 76%, #f8b77690) border-box;
+    linear-gradient(155deg, var(--pine), var(--paper) 64%) padding-box,
+    linear-gradient(113deg, #76a79f85, var(--ui-outline) 42% 72%, #d2b37e99) border-box;
   color: var(--text);
 }
-.assistant-message-card .message-meta:not(.message-meta-grouped)::after {
-  content: "";
-  width: 38px;
-  height: 14px;
-  margin-inline-start: auto;
-  background: url("./assets/assistant-stars.svg") center/contain no-repeat;
-  pointer-events: none;
+:root[data-light-palette] .assistant-message-card {
+  --pine: color-mix(in srgb, #c0ddd8 37%, var(--bg-elev));
+  --paper: color-mix(in srgb, #f8f6ec 40%, var(--bg-elev));
+  --snow: #164b51;
+  --ridge-opacity: .42;
 }
-@media (max-width: 940px) {
-  .assistant-message-card .message-meta::after { display: none; }
+[data-assistant-landscape=aurora] .assistant-message-card {
+  --ridge: url("./assets/bots/cirvo-aurora.webp");
+  --ridge-position: 100% 24%;
 }
-.assistant-message-card .message-meta { flex-wrap: wrap; }
+.assistant-message-card .message-meta {
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+.assistant-message-card .message-meta .author {
+  color: var(--snow);
+  font-weight: 650;
+}
+.assistant-message-card .timestamp {
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--text-mute) 78%, var(--text));
+}
+.assistant-message-card .reply-snippet {
+  padding: 0;
+  margin: 0;
+}
+.assistant-message-card .reply-arrow { color: var(--snow); }
+/* The ridge fades out above the first line. Keep even long quoted replies
+   outside the illustration and leave a narrow conversation free of decoration. */
+@container answer (min-width: 375px) {
+  .assistant-message-card::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    z-index: -1;
+    width: min(45%, 280px);
+    height: 45px;
+    border-top-right-radius: max(0px, var(--ui-radius) - 1px);
+    background: var(--ridge) var(--ridge-position, 100% 25%) / 132% auto no-repeat;
+    opacity: var(--ridge-opacity);
+    mask-image: linear-gradient(90deg, transparent, black 64%),
+      linear-gradient(180deg, #0009, black 32%, transparent);
+    mask-composite: intersect;
+    pointer-events: none;
+  }
+  .assistant-message-card .reply-snippet { max-width: 66%; }
+}
 .assistant-message-body {
   display: grid;
   gap: 8px;

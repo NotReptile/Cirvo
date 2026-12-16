@@ -3,6 +3,7 @@ import { isAvatarFrame } from "../profileCollections";
 import { participantVolumes } from "../../call/participantVolumes";
 export { renderMemberContextMenu as renderMemberMenu } from "./memberContextMenu";
 import { assistantEnabled, assistantOnline } from "./assistantProfile";
+import { botAvatarAttrs } from "./botArtwork";
 import { icon } from "../icons";
 import { bindEvent } from "../dom";
 import { t } from "../i18n";
@@ -22,7 +23,7 @@ import { escapeHtml } from "../util/html";
 import { authorBadge, authorColorStyle, badgeHtml } from "./callView";
 import { channelPrefix } from "./channelView";
 import { dmsByPeer, membersById } from "./indexes";
-import { isNotifLevel } from "./loaders";
+import { isChannelMuted, isNotifLevel } from "./loaders";
 import { applyAppearanceSnapshot, profileAppearanceRevision, resolveAuthorAppearance } from "./profileAppearance";
 import { canWorkspace } from "./capabilities";
 
@@ -394,7 +395,7 @@ export function renderMemberSidebar(): string {
     const subline = presence.customStatus
       ? `<span class="member-sidebar-status">${escapeHtml(presence.customStatus)}</span>`
       : "";
-    const avatar = `<span class="assistant-avatar" aria-hidden="true"></span>`;
+    const avatar = `<span class="assistant-avatar" aria-hidden="true"${botAvatarAttrs("assistant")}></span>`;
     const body = `<span class="member-sidebar-avatar-wrap">
           ${avatar}
           <span class="presence-dot ${presenceDotClass(effMode)}"></span>
@@ -468,16 +469,31 @@ export function renderChannelMenu(): string {
   // Wave 4: уровень уведомлений. Явный канальный выбор; пусто = наследовать
   // от воркспейса (показываем что унаследуется).
   const explicitLevel = uiContext.state.notifPrefs.channels[ch.id] ?? "";
+  const muted = isChannelMuted(ch.id);
+  const mute = uiContext.state.notifPrefs.mutes?.[ch.id];
+  const anchor = `style="--menu-x:${menu.x}px;--menu-y:${menu.y}px;"`;
+  const arrow = icon("chevron-down", { size: 15 });
+  const durations = muted ? "" : `
+    <div id="channel-mute-durations" class="channel-menu channel-mute-menu" role="menu"
+         aria-labelledby="channel-mute-picker" ${menu.mutePicker ? "" : "hidden"}>
+      <div class="channel-mute-options">
+        ${[15, 60, 180, 480, 1440, 0].map(minutes =>
+          `<button class="channel-menu-item" role="menuitem" data-channel-action="mute" data-id="${ch.id}" data-minutes="${minutes}">${icon(minutes ? "clock" : "bell", { size: 14 })} ${t(minutes === 0 ? "notif.forever" : minutes === 180 ? "notif.180" : "presence.duration." + minutes)}</button>`
+        ).join("")}
+      </div>
+    </div>`;
   const inheritedLevel = isNotifLevel(
     uiContext.state.notifPrefs.workspaces[ch.workspaceId],
   )
     ? uiContext.state.notifPrefs.workspaces[ch.workspaceId]
     : "all";
-  const notifItem = (lvl: string, label: string) =>
-    `<button class="channel-menu-item notif-level${explicitLevel === lvl ? " checked" : ""}" data-channel-action="notif" data-id="${ch.id}" data-level="${lvl}">${explicitLevel === lvl ? "✓" : "·"} ${label}</button>`;
+  const notifItem = (lvl: string, label: string) => {
+    const active = !mute && explicitLevel === lvl;
+    return `<button class="channel-menu-item notif-level${active ? " checked" : ""}" role="menuitemradio" aria-checked="${active}" data-channel-action="notif" data-id="${ch.id}" data-level="${lvl}"><span>${active ? icon("check",{size:14}) : ""}</span>${label}</button>`;
+  };
   return `
     <div class="channel-menu-backdrop" data-channel-menu-close></div>
-    <div class="channel-menu" style="left:${menu.x}px;top:${menu.y}px;" role="menu">
+    <div class="channel-menu channel-notif-menu" ${anchor} role="menu">
       <div class="channel-menu-header">${channelPrefix(ch)} ${escapeHtml(ch.name)}</div>
       ${hasUnread ? `<button class="channel-menu-item" data-channel-action="mark-read" data-id="${ch.id}">${t("menu.markread")}</button>` : ""}
       ${canModerate ? `<button class="channel-menu-item" data-channel-action="invite" data-id="${ch.id}">${t("menu.invite")}</button>` : ""}
@@ -486,7 +502,10 @@ export function renderChannelMenu(): string {
       ${notifItem("", t("menu.notif_inherit", { lvl: t(`notif.short.${inheritedLevel}`) }))}
       ${notifItem("all", t("notif.all"))}
       ${notifItem("mentions", t("notif.mentions"))}
-      ${notifItem("none", t("notif.none"))}
+      ${muted ? `<button class="channel-menu-item mute-toggle checked" data-channel-action="notif" data-id="${ch.id}" data-level="${mute?.level ?? (inheritedLevel === "none" ? "all" : "")}">${icon("bell",{size:14})}<span>${t("notif.unmute")}${mute?.until ? `<small>${t("presence.duration.until",{time:formatTimeSmartShort(mute.until)})}</small>` : ""}</span></button>` :
+        `<button id="channel-mute-picker" class="channel-menu-item mute-toggle" role="menuitem" aria-haspopup="menu"
+                 aria-expanded="${!!menu.mutePicker}" aria-controls="channel-mute-durations"
+                 data-channel-action="mute-picker" data-id="${ch.id}">${icon("clock",{size:14})}${t("notif.mute")}${arrow}</button>`}
       <div class="channel-menu-separator"></div>
       ${canManage ? `<button class="channel-menu-item" data-channel-action="rename" data-id="${ch.id}">${t("menu.rename")}</button>` : ""}
       ${ws && canWorkspace("channel.create", ws.id) ? `<button class="channel-menu-item" data-channel-action="clone" data-id="${ch.id}">${t("menu.clone")}</button>` : ""}
@@ -494,6 +513,7 @@ export function renderChannelMenu(): string {
       <button class="channel-menu-item" data-channel-action="copy-id" data-id="${ch.id}">${t("menu.copyid")}</button>
       ${ws && canWorkspace("channel.delete", ws.id) ? `<div class="channel-menu-separator"></div><button class="channel-menu-item danger" data-channel-action="delete" data-id="${ch.id}">${t("menu.delete_channel")}</button>` : ""}
     </div>
+    ${durations}
   `;
 }
 
@@ -506,7 +526,6 @@ export function renderWorkspaceMenu(): string {
   if (!ws) return "";
   const canManage = canWorkspace("workspace.update", ws.id);
   return `
-    <input id="workspace-avatar-input" type="file" accept="image/*" hidden />
     <div class="channel-menu-backdrop" data-workspace-menu-close></div>
     <div class="channel-menu" style="left:${menu.x}px;top:${menu.y}px;" role="menu">
       <div class="channel-menu-header">${escapeHtml(ws.name)}</div>

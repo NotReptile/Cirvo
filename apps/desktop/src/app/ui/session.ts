@@ -49,7 +49,7 @@ import { applyAppearanceSnapshot, profileAppearanceRevision, resetProfileAppeara
 import { attachVoiceVideoStreams } from "./voiceView";
 import { stopMicTest } from "./voiceSettings";
 import { stopClientUpdates } from "./clientUpdates";
-import { refreshVoicePeeks } from "./voicePeeks";
+import { loadVoicePeek, refreshVoicePeeks } from "./voicePeeks";
 import { loadWorkspaceCapabilities, workspaceCapabilities, channelCapabilities } from "./capabilities";
 
 export function saveCollapsedCategories(): void {
@@ -166,6 +166,14 @@ export function renderApp(
       JSON.stringify(previous) !== JSON.stringify(next);
     if (previous?.selfSessionId && previous.selfSessionId !== next?.selfSessionId) stopMicTest();
     uiContext.state.voiceSnapshot = next;
+    const workspaceId = uiContext.state.selectedWorkspaceId;
+    if (workspaceId && previous?.channelId && previous.channelId !== next?.channelId &&
+        (previous.participants.some(p => p.bot === "music") ||
+         uiContext.state.voicePeekAll[previous.channelId]?.some(p => p.bot === "music"))) {
+      // Outside the call both views use the sidebar roster. Keep a live idle
+      // bot, but repair a stale entry even if its departure was missed offline.
+      void loadVoicePeek(workspaceId, previous.channelId, uiContext.syncGeneration, true).catch(() => undefined);
+    }
     roomSounds(next);
     playShareTransition(previous, next);
     if (wasActive !== isConversationActive(next?.state, uiContext.state.callSnapshot?.state)) notePresenceActivity();
@@ -211,6 +219,8 @@ export function renderApp(
         channelPinsLoading: false,
         channelPinsChannelId: null,
         notifications: [],
+        notifPrefs: { channels: {}, workspaces: {} },
+        unread: {},
         dmMode: false,
         dms: [],
         dmUnreadTotal: 0,
@@ -254,13 +264,13 @@ export async function bootstrapSession(): Promise<void> {
       return;
     }
     startIdleAutoDetect();
+    void loadNotifPrefs();
     // Вход и начальный WebSocket-снимок могут загружать воркспейс одновременно.
     // Выбор первого воркспейса при входе не должен отменять этот снимок.
     await loadWorkspaces(uiContext.syncGeneration);
     void loadNotifications();
     void loadDMs();
     void loadFriends();
-    void loadNotifPrefs();
     void initUpdateCheck();
     uiContext.state.status = "";
     uiContext.state.bootError = null;

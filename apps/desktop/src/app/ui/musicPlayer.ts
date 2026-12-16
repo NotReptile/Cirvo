@@ -9,6 +9,7 @@ import { isApiError } from "../../network/httpClient";
 import { attachMusicResize } from "./musicPlayerResize";
 import { attachMusicTimeline } from "./musicTimeline";
 import { setMusicBotBanner, setMusicBotName } from "./musicIdentity";
+import type { MusicArtwork } from "../types";
 import { musicText, type LibraryError } from "./musicPlayerText";
 import { attachMusicFilters, libraryControls, libraryPages } from "./musicPlayerFilters";
 import { attachMusicCatalog, timestamp, type Track, type Download } from "./musicPlayerLibrary";
@@ -105,11 +106,13 @@ export function showMusicPlayer(): boolean {
 }
 
 // A settings write takes priority over an older in-flight public response.
-export function updateMusicIdentity(settings: {musicBotName?: string; musicBotBanner?: string}): void {
+type MusicIdentity = MusicArtwork & {musicBotName?: string; musicBotBanner?: string};
+
+export function updateMusicIdentity(settings: MusicIdentity): void {
   configRequest++;
   configRetryAt = 0;
   setMusicBotName(settings.musicBotName);
-  setMusicBotBanner(settings.musicBotBanner);
+  setMusicBotBanner(settings.musicBotBanner, settings);
 }
 
 function musicScope(): string {
@@ -138,11 +141,11 @@ export function attachMusicPlayer(): void {
   if (Date.now() >= configRetryAt) {
     configRetryAt = Date.now() + 60_000;
     const request = ++configRequest;
-    void uiContext.httpClient.get<{ enabled: boolean; musicBotName?: string; musicBotBanner?: string }>("/api/v1/music/config").then(config => {
+    void uiContext.httpClient.get<MusicIdentity & { enabled: boolean }>("/api/v1/music/config").then(config => {
       if (request !== configRequest || configScope !== identity || musicScope() !== identity) return;
       available = !!scope && !!config.enabled;
       setMusicBotName(config.musicBotName);
-      setMusicBotBanner(config.musicBotBanner);
+      setMusicBotBanner(config.musicBotBanner, config);
       uiContext.rootEl.querySelectorAll<HTMLButtonElement>(".music-launch").forEach(button => { button.hidden = !available; });
     }).catch(() => {});
   }
@@ -275,7 +278,7 @@ function openPlayer(channel: string, scope: string): void {
     const sending = adding.values().next().value;
     const title = track?.title || sending?.title || t("music.idle");
     const current = el("[data-playing]");
-    if (current.textContent !== title) current.textContent = current.title = title;
+    if (current.textContent !== title) current.textContent = title;
     const artKey = (track || sending)?.artwork || "";
     const sleeve = el("[data-current-cover]");
     const artChanged = sleeve.dataset.key !== artKey;

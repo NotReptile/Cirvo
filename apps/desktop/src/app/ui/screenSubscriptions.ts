@@ -5,7 +5,7 @@ import { icon } from "../icons";
 import { uiContext } from "../state";
 import { escapeHtml } from "../util/html";
 import { resolveVoiceAppearance } from "./profileAppearance";
-import { getPinnedSession, selectStream } from "./voiceLayout";
+import { selectStream } from "./voiceLayout";
 import { stopWatchingScreen } from "./voiceStageMedia";
 
 function remoteScreens(snapshot: VoiceSnapshot): VoiceParticipant[] {
@@ -28,7 +28,7 @@ function presenter(source: VoiceParticipant): string {
 export function renderScreenSubscriptions(snapshot: VoiceSnapshot): string {
   const sources = remoteScreens(snapshot);
   if (!sources.length || typeof uiContext.voiceMgr.setAllScreenSubscriptions !== "function") return "";
-  if (sources.length === 1) return `<div class="voice-watch-group">${presenter(sources[0])}</div>`;
+  if (sources.length === 1) return "";
   const total = sources.length;
   const watching = sources.filter(p => p.watchingScreen !== false).length;
   const all = t("voice.stream.all");
@@ -50,12 +50,16 @@ export function renderScreenSubscriptions(snapshot: VoiceSnapshot): string {
   </div>`;
 }
 
-export function renderWatchButton(source: VoiceParticipant, name: string): string {
-  if (!source.screenSharing || source.watchingScreen !== false) return "";
+export function renderScreenInvitation(source: VoiceParticipant): string {
+  const {name} = resolveVoiceAppearance(source);
+  const sid = escapeHtml(source.sessionId);
   const action = t("voice.stream.watch");
   const label = action + " · " + escapeHtml(name);
-  return `<button type="button" class="voice-watch-start" data-voice-watch="${escapeHtml(source.sessionId)}"
-    aria-label="${label}" data-tooltip="${label}">${icon("play", {size:15})}<span>${action}</span></button>`;
+  return `<button type="button" class="voice-tile voice-screen-invitation" data-voice-stage-key="invitation:${sid}"
+    data-voice-watch="${sid}" aria-label="${label}">
+    <span class="voice-watch-start">${icon("play", {size:15})}${action}</span>
+    <span class="voice-watch-author">${icon("screen", {size:14})}<bdi>${escapeHtml(name)}</bdi></span>
+  </button>`;
 }
 
 export function renderRemoteScreenTools(source: VoiceParticipant, name: string): string {
@@ -91,9 +95,8 @@ export function attachScreenSubscriptions(root: HTMLElement): void {
     const watch = button.dataset.voiceWatchRow ? source?.watchingScreen === false : !!button.dataset.voiceWatch;
     if (!source || (source.watchingScreen !== false) === watch) return;
     button.closest<HTMLElement>(".voice-presenters")?.hidePopover();
-    // The first deliberate choice stays prominent when another share starts.
-    // Never steal focus from an existing selection, pin or PiP.
-    if (watch && !getPinnedSession() && sources.every(p => p.watchingScreen === false)) selectStream(source.sessionId);
+    // Explicit choices get the main view. New broadcasts alone never steal it.
+    if (watch) selectStream(source.sessionId);
     if (!watch) stopWatchingScreen(source.sessionId);
     uiContext.voiceMgr.setScreenSubscription(source.sessionId, watch);
   }, "voice-screen-subscriptions");

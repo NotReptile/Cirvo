@@ -39,7 +39,7 @@ export const libraryControls = `
       <datalist id="music-artists"></datalist>
       <label><span></span><select data-uploader></select></label>
       <label><span></span><select data-days></select></label>
-      <label><span></span><select data-order></select></label>
+      <label class="music-sort"><span></span><select data-order></select></label>
     </div>
     <div><button type="button" data-filter-reset></button><button type="button" data-filter-show></button></div>
   </div>
@@ -124,9 +124,22 @@ export function attachMusicFilters(root: HTMLElement, changed: () => void) {
     label(uploader, "uploader", showUploader && authors.size > 1);
     label(days, "added", dates || !!filter.days);
     label(order, "sort", sorts.length > 1);
+    // В небольшой библиотеке без тегов часто доступна одна сортировка.
+    // Она применяется сразу и оставляет список и онлайн-поиск открытыми.
+    const simple = sorts.length > 1 && !artists.length && !filter.artist &&
+      authors.size < 2 && !dates && !filter.days;
+    const host = simple ? el(".music-search") : el(".music-filter-options");
+    const labelElement = order.parentElement!;
+    if (labelElement.parentElement !== host) host.append(labelElement);
+    order.setAttribute("aria-label", musicText("sort"));
+    if (simple && !panel.hidden) {
+      panel.hidden = true;
+      open.setAttribute("aria-expanded", "false");
+      local = !!search.value.trim();
+    }
     open.title = musicText("filters");
     open.setAttribute("aria-label", open.title);
-    open.hidden = !local && !el(".music-filter-options label:not([hidden])");
+    open.hidden = simple || (!local && !el(".music-filter-options label:not([hidden])"));
     el(".music-filters [data-filter-reset]").textContent = musicText("reset");
     const reset = el(".music-filter-status [data-filter-reset]");
     reset.title = musicText("reset");
@@ -200,6 +213,7 @@ export function attachMusicFilters(root: HTMLElement, changed: () => void) {
       search.setAttribute("aria-label", label);
     }
     open.toggleAttribute("data-active", local);
+    order.toggleAttribute("data-active", !!filter.order);
     status.hidden = !local || !panel.hidden;
     if (!status.hidden) {
       const text = musicText("library") + " · " + total;

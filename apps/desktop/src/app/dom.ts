@@ -106,6 +106,30 @@ export function patchElement(element: HTMLElement, html: string): void {
     element.setAttribute(attr.name, attr.value);
 }
 
+// A flyout lives beside its scrollable parent to avoid clipping. If neither
+// side fits, shift both menus by the smallest amount that keeps them together.
+export function positionSubmenu(parent: HTMLElement, flyout: HTMLElement, trigger: HTMLElement): void {
+  const margin = 8;
+  const gap = 4;
+  const viewportWidth = document.documentElement.clientWidth;
+  const viewportHeight = window.innerHeight;
+  parent.style.removeProperty("--cascade-offset");
+  const panel = parent.getBoundingClientRect();
+  const anchor = trigger.getBoundingClientRect();
+  const child = flyout.getBoundingClientRect();
+  const rightSpace = viewportWidth - margin - panel.right - gap;
+  const leftSpace = panel.left - margin - gap;
+  const opensRight = rightSpace >= child.width || (leftSpace < child.width && rightSpace >= leftSpace);
+  const offset = opensRight ? Math.min(0, rightSpace - child.width) : Math.max(0, child.width - leftSpace);
+  parent.style.setProperty("--cascade-offset", `${offset}px`);
+  const x = opensRight ? panel.right + offset + gap : panel.left + offset - gap - child.width;
+  const y = Math.max(margin, Math.min(anchor.top, viewportHeight - margin - child.height));
+  flyout.style.left = `${x}px`;
+  flyout.style.top = `${y}px`;
+  flyout.dataset.side = opensRight ? "right" : "left";
+  trigger.dataset.side = flyout.dataset.side;
+}
+
 type Binding = {
   listener: EventListener;
   options?: boolean | AddEventListenerOptions;

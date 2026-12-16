@@ -1,7 +1,7 @@
 .avatar-pic.music-avatar {
   flex: none;
   border-radius: 50%;
-  background: #b9f4de url("./lyra.svg") center/cover no-repeat;
+  background: #bd582e url("../../assets/bots/lyra-avatar.webp") center/cover no-repeat;
   box-shadow: inset 0 0 0 1px #dedfff22;
 }
 .music-bot-field.admin-field {
@@ -12,11 +12,11 @@
 }
 .music-bot-field .music-avatar { grid-row: span 2; }
 .music-profile .user-profile-banner, .voice-tile.music-tile .voice-tile-placeholder {
-  background: #343158;
+  background: #10283a;
   overflow: hidden;
   isolation: isolate;
 }
-.music-profile .user-profile-banner { position: relative; height: 96px; }
+.music-profile .user-profile-banner { position: relative; height: 112px; }
 .music-profile-body { display: grid; gap: 20px; padding: 0 20px 20px; }
 .music-profile-identity {
   display: grid;

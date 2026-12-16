@@ -565,7 +565,20 @@ export interface ServerSettings {
   updatedByUserId?: string;
 }
 
-export interface AdminBotsSettings {
+export interface AssistantArtwork {
+  assistantBanner?: string;
+  assistantAvatarMediaId?: string;
+  assistantBannerMediaId?: string;
+}
+
+export interface MusicArtwork {
+  musicBotAvatarMediaId?: string;
+  musicBotBannerMediaId?: string;
+}
+
+export type BotImageKey = Exclude<keyof AssistantArtwork, "assistantBanner"> | keyof MusicArtwork;
+
+export interface AdminBotsSettings extends AssistantArtwork, MusicArtwork {
   assistantEnabled: boolean;
   assistantEndpoint: string;
   assistantModel: string;
@@ -586,7 +599,8 @@ export type AdminLimits = Record<"maxUsers" | "maxWorkspaces" | "maxChannelsPerW
   registrationOpen: boolean;
 };
 
-export interface AdminBotDraft {
+export interface AdminBotDraft extends AssistantArtwork, MusicArtwork {
+  images?: Partial<Record<BotImageKey, import("./ui/stagedImage").StagedImage>>;
   assistantEnabled: boolean;
   assistantProvider: "chat_completions" | "ollama";
   assistantEndpoint: string;
@@ -785,7 +799,7 @@ export interface AppState {
   wsRoles: WorkspaceRole[];
   // Контекстное меню канала: ПКМ на элементе списка → плавающее меню
   // (Переименовать / Удалить / Скопировать ID). null = меню закрыто.
-  channelMenu: { channelId: string; x: number; y: number } | null;
+  channelMenu: { channelId: string; x: number; y: number; mutePicker?: boolean } | null;
   workspaceMenu: { workspaceId: string; x: number; y: number } | null;
   // Wave 5: ПКМ по участнику в member-sidebar — профиль + назначение ролей.
   memberMenu: MemberMenuState | null;
@@ -832,6 +846,7 @@ export interface AppState {
   notifPrefs: {
     channels: Record<string, string>;
     workspaces: Record<string, string>;
+    mutes?: Record<string, ChannelMute>;
   };
   // Пресет качества демонстрации экрана. Применяется при следующем
   // toggleScreenShare; меняется через `<select>` рядом с кнопкой
@@ -906,6 +921,10 @@ export interface VoicePeekParticipant extends VoiceAudioFlags {
 // ---- Wave 4: уровни уведомлений ---------------------------------------------
 
 export type NotifLevel = "all" | "mentions" | "none";
+export interface ChannelMute {
+  level: NotifLevel | "";
+  until: string | null;
+}
 
 export type SlashAction =
   { kind: "send"; body: string } | { kind: "nick"; name: string };

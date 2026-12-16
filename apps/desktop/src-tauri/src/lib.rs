@@ -14,11 +14,11 @@
 mod screen_capture;
 
 #[cfg(target_os = "windows")]
+mod monitor_stream;
+#[cfg(target_os = "windows")]
 mod screen_audio;
 #[cfg(target_os = "windows")]
 mod screen_pip;
-#[cfg(target_os = "windows")]
-mod monitor_stream;
 
 #[cfg(target_os = "windows")]
 mod system_activity;
@@ -67,6 +67,7 @@ pub fn run() {
             screen_capture::screen_capture_frame,
             screen_capture::screen_capture_stop_all,
             monitor_stream::monitor_stream_open,
+            monitor_stream::window_stream_open,
             monitor_stream::monitor_stream_read,
             monitor_stream::monitor_stream_close,
             screen_pip::close_screen_pip,
@@ -98,7 +99,9 @@ pub fn run() {
         .setup(|app| {
             use tauri::Manager;
             screen_pip::build_main(app)?;
-            if let (Some(main), Ok(resources)) = (app.get_webview_window("main"), app.path().resource_dir()) {
+            if let (Some(main), Ok(resources)) =
+                (app.get_webview_window("main"), app.path().resource_dir())
+            {
                 let icon = resources.join("icons/cirvo-loop.ico");
                 if let Ok(hwnd) = main.hwnd() {
                     if icon.is_file() {
@@ -114,7 +117,9 @@ pub fn run() {
                 window.state::<voice_keys::VoiceKeys>().stop();
                 screen_pip::close_all(window);
             }
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
                 if let Ok(hwnd) = window.hwnd() {
                     let _ = taskbar_icon::clear_group_icon(hwnd);
                 }

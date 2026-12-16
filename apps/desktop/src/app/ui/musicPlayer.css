@@ -24,6 +24,11 @@
   container-type: inline-size;
 }
 .music-dialog[open] { display: grid; grid-template-rows: minmax(0, 1fr); }
+/* Оставляем окно и его размеры на месте, пока настройки перекрывают чат. */
+body:has(#region-modal > *) > .music-dialog[open] {
+  visibility: hidden;
+  pointer-events: none;
+}
 .music-dialog [hidden] { display: none !important; }
 .music-dialog button {
   display: inline-flex;
@@ -101,7 +106,16 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.music-current strong { font-size: 17px; font-weight: 650; color: var(--text-strong); }
+.music-current strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: 17px;
+  font-weight: 650;
+  color: var(--text-strong);
+}
 .music-current [data-up-next] { display: none; }
 .music-dialog small, .music-current [data-position], .music-count, .music-duration { color: var(--text-channel); font-size: 12px; }
 .music-current [data-position], .music-count, .music-duration { font-variant-numeric: tabular-nums; }
@@ -247,6 +261,32 @@
 }
 .music-search input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--text); padding: 6px 0; }
 .music-dialog [data-filters] { width: 28px; margin-inline-end: -6px; padding: 0; }
+.music-search .music-sort {
+  margin-inline-end: -6px;
+  max-width: 46%;
+  min-width: 0;
+  color: var(--text-channel);
+}
+.music-search .music-sort > span { display: none; }
+.music-search .music-sort select {
+  width: 100%;
+  min-height: 26px;
+  border: 0;
+  padding: 3px 4px 3px 8px;
+  border-radius: calc(var(--music-radius) - 4px);
+  color: inherit;
+  font-family: inherit;
+  font-weight: 550;
+  font-size: 12px;
+  cursor: pointer;
+  text-overflow: ellipsis;
+  background-color: var(--music-hover);
+}
+.music-search .music-sort select:is(:hover, :focus-visible), .music-search .music-sort select[data-active] {
+  background-color: var(--music-selected);
+  color: var(--music-ink);
+}
+.music-search .music-sort option { background: var(--bg-elev); color: var(--text); }
 .music-dialog [data-filters][data-active], .music-dialog [data-filter-show] {
   color: var(--music-ink);
   background: var(--music-selected);
@@ -554,12 +594,6 @@
 .music-dialog[data-compact] .music-window-actions { align-self: center; }
 .music-dialog[data-compact] [data-grip] { gap: 8px; }
 .music-dialog[data-compact] .music-current strong {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-  white-space: normal;
-  overflow-wrap: anywhere;
   font-size: 14px;
 }
 .music-dialog[data-compact] [data-up-next] { display: block; }

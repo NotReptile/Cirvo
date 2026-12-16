@@ -61,8 +61,14 @@ test("local microphone playback isolates both transports and follows the live in
   const state = () => page.evaluate(() => (window as any).monitor.state());
   const peak = () => page.evaluate(() => (window as any).monitor.peak());
   const testButton = page.locator("#vs-test-mic");
+  await expect(page.locator('input[name="vs-denoiser"][value="cirvo"]')).toBeChecked();
   await expect(page.locator("#vs-test-hint")).toHaveCount(0);
   await testButton.click();
+  // Focus suppresses the oscillator's steady tone. Confirm it runs, then
+  // measure gain against the original signal at zero suppression.
+  await expect.poll(peak).toBeGreaterThan(0.0001);
+  await expect.poll(peak).toBeLessThan(0.5);
+  await page.locator("#vs-denoiser-intensity").fill("0");
   await expect.poll(peak).toBeGreaterThan(0.7);
   await expect(page.locator("#vs-test-hint")).toHaveCount(0);
   await page.evaluate(() => (window as any).monitor.shortcuts());

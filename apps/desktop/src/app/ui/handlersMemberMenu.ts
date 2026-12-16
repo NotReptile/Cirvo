@@ -1,7 +1,7 @@
 import { participantVolumes } from "../../call/participantVolumes";
 import { readVoiceModeration } from "../../call/voiceModeration";
 import { confirmDialog } from "../dialogs";
-import { bindEvent, delegate } from "../dom";
+import { bindEvent, delegate, positionSubmenu } from "../dom";
 import { describeError } from "../errors";
 import { t } from "../i18n";
 import { requestRender as render } from "../runtime";
@@ -10,9 +10,9 @@ import { announceAction } from "./helpers";
 import type { MemberMenuState } from "../types";
 import { insertMention } from "./composer";
 import { applyPttModeToActiveSessions, manualToggleMute, openDMWith, sendProfileMessage, toggleDeafen } from "./loaders";
-import { memberContext, positionMemberSubmenu } from "./memberContextMenu";
+import { memberContext } from "./memberContextMenu";
 import { openUserProfile } from "./profile";
-import { moveVoiceTarget } from "./voiceParticipantActions";
+import { disconnectVoiceTarget, moveVoiceTarget } from "./voiceParticipantActions";
 import { applyVoiceModerationToPeek } from "./voicePeeks";
 import { syncRemoteAudio } from "./voiceView";
 import { assignableRolesFor } from "./workspaceRoles";
@@ -121,7 +121,7 @@ export function attachMemberMenuRegion(): void {
       setSubmenu(menu, undefined, false);
       return;
     }
-    positionMemberSubmenu(parent, flyout, trigger);
+    positionSubmenu(parent, flyout, trigger);
   };
   relayout();
   bindEvent(window, "resize", relayout, "member-context-menu-resize");
@@ -299,8 +299,7 @@ export function attachMemberMenuRegion(): void {
             membershipId: voice.participant.membershipId }, channelId);
           if (state.memberMenu === menu) closeMenu(true);
         } else if (action === "disconnect" && context.canDisconnect && voice && participant?.membershipId) {
-          await client.post(`/api/v1/channels/${encodeURIComponent(voice.channel.id)}/voice/disconnect`,
-            { userId, sessionId: participant.sessionId, membershipId: participant.membershipId });
+          await disconnectVoiceTarget(voice.channel, participant);
           if (state.memberMenu === menu) closeMenu(true);
         } else if (action === "self-leave" && context.selfVoice) {
           await uiContext.voiceMgr.leave();
@@ -388,6 +387,14 @@ export function attachMemberMenuRegion(): void {
       }
     }, "profile-message-send");
   }
+  const roleList = rootEl.querySelector<HTMLElement>("[data-profile-role-list]");
+  if (roleList) bindEvent(roleList, "keydown", event => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopPropagation();
+    roleList.hidePopover();
+    roleList.parentElement?.querySelector<HTMLButtonElement>(":scope > button")?.focus({ preventScroll: true });
+  }, "profile-roles-escape");
   delegate<HTMLInputElement, "change">(rootEl, "[data-profile-role]", "change", async (_event, input) => {
     const list = input.closest<HTMLElement>("[data-profile-role-list]");
     const userId = list?.dataset.profileRoleList;

@@ -243,6 +243,15 @@
   font-size: 12.5px;
 }
 .activity-modal .activity-filters .listbox-trigger:is(:hover,[aria-expanded=true]) { border-color: var(--ui-focus); }
+.activity-modal .activity-filters .activity-field input#audit-filter-actor {
+  height: 28px;
+  min-height: 0;
+  padding: 1px 0;
+  line-height: 20px;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
 .activity-filters :is(.listbox-wrapper,.cirvo-input-control,.listbox-trigger,.cirvo-input-trigger) {
   min-width: 0;
   width: 100%;
@@ -345,7 +354,7 @@
   .activity-byline { flex-wrap: wrap; gap: 2px 7px; }
   .activity-footer { flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 }
-@media (max-width: 610px) {
+@media (max-width: 632px) {
   .activity-modal .activity-filters { grid-template-columns: minmax(0,1fr) minmax(0,1fr) 32px; }
   .activity-filters .activity-field { grid-column: 1 / span 2; }
   .activity-filters #audit-filter-clear { grid-row: 1; grid-column: 3; }

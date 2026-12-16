@@ -196,6 +196,9 @@ test("user and assistant code is highlighted, collapsible and downloadable as te
   const bot = page.locator('[data-id="qa-code-bot"]');
   for (const message of [user, bot]) {
     await expect(message.locator(".md-code-lang")).toHaveText("js");
+    for (const selector of [".md-code-head", ".md-code-lang", ".md-code-action", ".md-code-action svg"]) {
+      await expect(message.locator(selector).first()).toHaveCSS("cursor","pointer");
+    }
     await expect(message.locator(".md-code-block .hljs-keyword")).toHaveText("const");
     await expect(message.locator(".message-body img, .message-body script")).toHaveCount(0);
   }

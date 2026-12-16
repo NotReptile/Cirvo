@@ -105,13 +105,15 @@ test("clearing search invalidates an in-flight response and highlights are escap
   await expect(page.locator(".search-modal")).toHaveCount(0);
 });
 
-test("audit filters stay focused, reset together and keep exports separate", async ({ page }) => {
+test("audit filters stay focused, reset together and keep exports separate", async ({ page }, info) => {
   await page.route("**/qa-ws/audit?*", route => route.fulfill({ status: 500, body: "{}" }), { times: 1 });
   await page.locator("#open-audit").click();
   await page.locator("#audit-retry").click();
   await expect(page.locator(".activity-event")).toHaveCount(12);
   const author = page.locator("#audit-filter-actor");
   await expect(author).toBeFocused();
+  await expect(author).toHaveCSS("line-height", "20px");
+  await page.locator(".activity-filters").screenshot({path:info.outputPath("audit-filters.png")});
   const filter = await page.locator("#audit-filter-action").elementHandle();
   await author.pressSequentially("una");
   await expect(page.locator(".activity-event")).toHaveCount(4);

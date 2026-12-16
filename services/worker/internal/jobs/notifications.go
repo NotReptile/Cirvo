@@ -296,28 +296,20 @@ func (r *NotificationRunner) effectiveLevel(ctx context.Context, userID uuid.UUI
 	if err != nil {
 		return "all"
 	}
+	// Для личного чата workspaceID отсутствует. По истечении паузы сразу
+	// действует исходный уровень или актуальная настройка сервера.
+	wsID, _ := uuid.Parse(workspaceID)
 	var level string
-	if wsID, werr := uuid.Parse(workspaceID); werr == nil {
-		if r.db.QueryRow(ctx, `
-			select coalesce(
-			  (select level from user_channel_preferences where user_id = $1 and channel_id = $2),
-			  (select level from user_workspace_preferences where user_id = $1 and workspace_id = $3),
-			  'all')`,
-			userID, chID, wsID,
-		).Scan(&level) == nil {
-			return level
-		}
+	if err := r.db.QueryRow(ctx, `
+		select coalesce(
+		  (select case when muted_until > now() then 'none' else level end
+		     from user_channel_preferences where user_id = $1 and channel_id = $2),
+		  (select level from user_workspace_preferences where user_id = $1 and workspace_id = $3),
+		  'all')`, userID, chID, wsID,
+	).Scan(&level); err != nil {
 		return "all"
 	}
-	if r.db.QueryRow(ctx, `
-		select coalesce(
-		  (select level from user_channel_preferences where user_id = $1 and channel_id = $2),
-		  'all')`,
-		userID, chID,
-	).Scan(&level) == nil {
-		return level
-	}
-	return "all"
+	return level
 }
 
 func (r *NotificationRunner) markDone(ctx context.Context, job NotificationJob) {

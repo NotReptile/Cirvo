@@ -39,6 +39,8 @@ const orphanGrace = 1 * time.Hour
 
 const disposableMedia = `not exists (select 1 from users u where u.avatar_media_id = mo.id or u.banner_media_id = mo.id or u.call_card_media_id = mo.id)
 	and not exists (select 1 from workspaces w where w.avatar_media_id = mo.id)
+	and not exists (select 1 from server_settings s where s.id and mo.id in (
+		s.assistant_avatar_media_id, s.assistant_banner_media_id, s.music_bot_avatar_media_id, s.music_bot_banner_media_id))
 	and not exists (select 1 from channel_emojis e where e.media_id = mo.id)`
 
 const orphanMedia = disposableMedia + ` and not exists (select 1 from message_attachments a where a.media_id = mo.id)`

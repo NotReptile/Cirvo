@@ -145,6 +145,60 @@ test("screen picker exposes the selected source and audio choice to pointer and 
   expect([picked.source.id,picked.includeAudio]).toEqual(["desk",false]);
 });
 
+test("the default Cirvo picker opens only the selected app window without a system dialog", async ({page}) => {
+  await page.evaluate(async () => {
+    const picker = "/src/call/screenSharePicker.ts";
+    const {acquireScreenShareStream, releaseScreenShare} = await import(picker);
+    // Keep the real picker, WebCodecs and media track. Only the desktop
+    // bridge and system chooser are substitutes in this browser test.
+    const win = window as any;
+    const calls: string[] = [];
+    navigator.mediaDevices.getDisplayMedia = async () => {
+      calls.push("system");
+      throw new Error("unexpected system chooser");
+    };
+    const host = Object.assign(new EventTarget(), {releaseBuffer() {}});
+    (win.chrome ??= {}).webview = host;
+    let finishRead: (() => void) | undefined;
+    const size = {width:64, height:36};
+    win.__TAURI_INTERNALS__ = {invoke: async (name: string, args: any) => {
+      if (name === "screen_list_sources") return [
+        {...size, id:"monitor:1", kind:"screen", name:"Desktop"},
+        {...size, id:"window:7", pid:13, kind:"window", name:"Notes"},
+        {...size, id:"window:8", pid:17, kind:"window", name:"Game"},
+      ];
+      if (name.endsWith("_stream_open")) {
+        calls.push(`${name} ${args.id} ${args.pid}`);
+        host.dispatchEvent(Object.assign(new Event("sharedbufferreceived"), {
+          additionalData: {...size, cirvoMonitor:args.token},
+          getBuffer: () => new ArrayBuffer(size.width * size.height * 4),
+        }));
+      } else if (name === "monitor_stream_read") {
+        if (calls.at(-1) === "frame") return new Promise<void>(resolve => { finishRead = resolve; });
+        calls.push("frame");
+        return {window:{...size, nv12:false}};
+      } else if (name === "monitor_stream_close") {
+        finishRead?.();
+      } else if (name === "screen_capture_frame") calls.push("compatibility");
+    }};
+    win.shareResult = acquireScreenShareStream().then(({stream, fromTauri}: any) => {
+      const [track] = stream.getVideoTracks();
+      const status = {calls, fromTauri, ready:track.readyState};
+      releaseScreenShare(track, null);
+      return status;
+    });
+  });
+  const chooser = page.locator(".ssp-card");
+  await chooser.locator('[data-tab="window"]').click();
+  await chooser.locator('[data-source-id="window:8"]').click();
+  await chooser.locator("#ssp-audio").uncheck();
+  await chooser.locator(".ssp-confirm").click();
+  await expect(chooser).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).shareResult)).toEqual({
+    fromTauri: true, ready: "live", calls: ["window_stream_open 8 17", "frame"],
+  });
+});
+
 test("age-restricted voice channels warn before the preview and direct join", async ({ page }) => {
   let historyRequests = 0;
   await page.route(/\/qa-chat\/messages\?/, route => {

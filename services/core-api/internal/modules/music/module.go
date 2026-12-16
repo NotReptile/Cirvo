@@ -58,10 +58,11 @@ func (m *Module) handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	sharedhttp.WriteJSON(w, http.StatusOK, struct {
 		libraryOptions
+		serversettings.MusicArtwork
 		Enabled        bool    `json:"enabled"`
 		MusicBotName   *string `json:"musicBotName"`
 		MusicBotBanner *string `json:"musicBotBanner"`
-	}{libraryOptions: publicLibraryOptions(cfg, m.librarySnapshot(r.Context())),
+	}{libraryOptions: publicLibraryOptions(cfg, m.librarySnapshot(r.Context())), MusicArtwork: cfg.MusicArtwork,
 		Enabled: cfg.MusicEnabled && ice.SFUEnabled(), MusicBotName: cfg.MusicBotName, MusicBotBanner: cfg.MusicBotBanner})
 }
 

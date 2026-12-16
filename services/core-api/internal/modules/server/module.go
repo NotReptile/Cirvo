@@ -7,6 +7,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
@@ -22,7 +23,9 @@ import (
 	"github.com/NotReptile/Cirvo/services/core-api/internal/assistant"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/auditlog"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/authctx"
+	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/attachment"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/ice"
+	"github.com/NotReptile/Cirvo/services/core-api/internal/modules/message"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/routing"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/serversettings"
 )
@@ -33,10 +36,11 @@ type Module struct {
 	store     *objectstore.Lazy
 	logger    *slog.Logger
 	assistant *assistant.Runtime
+	messages  *message.Module
 }
 
-func NewModule(db *postgres.Pool, settings *serversettings.Provider, store *objectstore.Lazy, runtime *assistant.Runtime, logger *slog.Logger) *Module {
-	return &Module{db: db, settings: settings, store: store, logger: logger, assistant: runtime}
+func NewModule(db *postgres.Pool, settings *serversettings.Provider, store *objectstore.Lazy, runtime *assistant.Runtime, messages *message.Module, logger *slog.Logger) *Module {
+	return &Module{db: db, settings: settings, store: store, logger: logger, assistant: runtime, messages: messages}
 }
 
 func (m *Module) RegisterRoutes(router routing.Router) {
@@ -248,7 +252,7 @@ func (m *Module) handleUpdateBots(w http.ResponseWriter, r *http.Request) {
 		invalid(w, r, err.Error())
 		return
 	}
-	if err := bots.ValidateMusicBanner(); err != nil {
+	if err := bots.ValidateArtwork(); err != nil {
 		invalid(w, r, err.Error())
 		return
 	}
@@ -282,9 +286,29 @@ func (m *Module) persistBotSettings(ctx context.Context, userID uuid.UUID, bots 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var oldCatalog, oldFolder string
-	if err := tx.QueryRow(ctx, `select music_catalog_url, music_library_folder
-		from server_settings where id = true for update`).Scan(&oldCatalog, &oldFolder); err != nil {
+	var previous [4]*string
+	if err := tx.QueryRow(ctx, `select music_catalog_url, music_library_folder,
+		assistant_avatar_media_id::text, assistant_banner_media_id::text,
+		music_bot_avatar_media_id::text, music_bot_banner_media_id::text
+		from server_settings where id = true for update`).Scan(&oldCatalog, &oldFolder,
+		&previous[0], &previous[1], &previous[2], &previous[3]); err != nil {
 		return err
+	}
+	for i, value := range bots.ImageIDs() {
+		if value == nil || *value == "" || (previous[i] != nil && *value == *previous[i]) {
+			continue
+		}
+		id, err := uuid.Parse(*value)
+		if err != nil {
+			return assistant.ValidationError{Err: errors.New("invalid bot image")}
+		}
+		ok, err := attachment.LockOwnedImage(ctx, tx, userID, id)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return assistant.ValidationError{Err: errors.New("invalid bot image")}
+		}
 	}
 	if !bots.MusicEnabled || oldCatalog != bots.MusicCatalogURL || oldFolder != bots.MusicLibraryFolder {
 		if _, err = tx.Exec(ctx, `delete from voice_music_playback`); err != nil {
@@ -297,10 +321,15 @@ func (m *Module) persistBotSettings(ctx context.Context, userID uuid.UUID, bots 
 			updated_at = now(), updated_by_user_id = $7,
 			assistant_provider = $8, assistant_models = $9::jsonb, music_bot_name = coalesce($10, music_bot_name),
 			music_auto_save = coalesce($11, music_auto_save), music_show_uploader = coalesce($12, music_show_uploader),
-			music_bot_banner = coalesce($13, music_bot_banner)
+			music_bot_banner = coalesce($13, music_bot_banner), assistant_banner = coalesce($14, assistant_banner),
+			assistant_avatar_media_id = nullif($15::text, '')::uuid,
+			assistant_banner_media_id = nullif($16::text, '')::uuid,
+			music_bot_avatar_media_id = nullif($17::text, '')::uuid,
+			music_bot_banner_media_id = nullif($18::text, '')::uuid
 		where id = true`, bots.AssistantEnabled, bots.AssistantEndpoint, bots.AssistantModel,
 		bots.MusicEnabled, bots.MusicCatalogURL, bots.MusicLibraryFolder, userID, bots.AssistantProvider, bots.AssistantModels,
-		bots.MusicBotName, bots.MusicAutoSave, bots.MusicShowUploader, bots.MusicBotBanner); err != nil {
+		bots.MusicBotName, bots.MusicAutoSave, bots.MusicShowUploader, bots.MusicBotBanner, bots.AssistantBanner,
+		bots.AssistantAvatarMediaID, bots.AssistantBannerMediaID, bots.MusicBotAvatarMediaID, bots.MusicBotBannerMediaID); err != nil {
 		return err
 	}
 	if err = tx.Commit(ctx); err != nil {

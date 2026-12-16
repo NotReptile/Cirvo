@@ -139,6 +139,134 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+test("график после входа и переподключения не вызывает выход из голоса", async ({page}) => {
+  const strip = page.locator(".ch-panel .voice-strip");
+  const panel = strip.locator("#voice-link");
+  const graph = strip.locator(".voice-link-button");
+  const leave = strip.locator('[data-voice-action="leave"]');
+  await page.evaluate(async () => {
+    const stateUrl = "/src/app/state.ts";
+    const {uiContext} = await import(stateUrl);
+    const w = window as any;
+    w.leaveRequests = 0;
+    uiContext.voiceMgr.leave = async () => { w.leaveRequests++; };
+    uiContext.voiceMgr.collectConnectionStats = async () => ({
+      route: "server", rttMs: 21, outboundLoss: 0.1,
+    });
+  });
+  const requests = () => page.evaluate(() => (window as any).leaveRequests);
+  const setState = async (state: string) => {
+    await page.evaluate(state => {
+      const qa = (window as any).__CIRVO_QA__;
+      qa.state().voiceSnapshot.state = state;
+      qa.render();
+    }, state);
+  };
+  for (const phase of ["joining", "media-reconnecting"]) {
+    await setState(phase);
+    await expect(graph).toHaveCount(0);
+    await expect(leave).toBeVisible();
+    const pending = strip.locator(".voice-link-pending");
+    await expect(pending).toBeVisible();
+    const status = strip.locator(".voice-strip-status span");
+    await expect(status).toHaveText(phase === "joining" ? "Подключаюсь…" : "Восстанавливаю…");
+    expect(await status.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    const position = await pending.boundingBox();
+    await pending.click();
+    expect(await requests()).toBe(0);
+    await setState("active");
+    await expect(pending).toHaveCount(0);
+    await expect(graph).toHaveAttribute("data-tooltip", "Подключён");
+    expect((await graph.boundingBox())!.x).toBeCloseTo(position!.x);
+    await graph.click();
+    expect(await requests()).toBe(0);
+    await expect(panel).toBeVisible();
+    await expect(panel.locator("header strong")).toHaveText("Качество связи");
+    await panel.locator("header button").click();
+    await expect(panel).toBeHidden();
+    await graph.press("Enter");
+    await expect(panel).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    expect(await requests()).toBe(0);
+  }
+  await graph.hover();
+  await expect(page.locator("#cirvo-tooltip")).toHaveText("Подключён");
+  await page.evaluate(async () => {
+    const locale = "/src/app/i18n.ts";
+    (await import(locale)).setLocale("en");
+    (window as any).__CIRVO_QA__.render();
+  });
+  await setState("joining");
+  await expect(strip.locator(".voice-strip-status")).toHaveText("Connecting…");
+  await page.mouse.move(0, 0);
+  await setState("active");
+  await graph.hover();
+  await expect(page.locator("#cirvo-tooltip")).toHaveText("Connected");
+  await graph.click();
+  await expect(panel).toBeVisible();
+  await expect(panel.locator("header strong")).toHaveText("Connection quality");
+  await expect(panel).toContainText("0.1%");
+  await expect(panel).not.toContainText(/[А-Яа-яЁё]/);
+  await page.keyboard.press("Escape");
+  expect(await requests()).toBe(0);
+  await leave.click();
+  expect(await requests()).toBe(1);
+});
+
+test("connection panel samples the active call only while open in the foreground", async ({page}, testInfo) => {
+  await page.setViewportSize({width:1150,height:740});
+  await page.evaluate(async () => {
+    const path = "/src/app/state.ts";
+    const {uiContext} = await import(path);
+    const values = [18, 19, 16, 23, 18, 36, 16, 17, 18];
+    (window as any).samples = 0;
+    uiContext.voiceMgr.collectConnectionStats = async () => ({
+      route: "server", rttMs: values[(window as any).samples++ % values.length], outboundLoss: 0.1,
+    });
+    window.dispatchEvent(new Event("focus"));
+  });
+  const button = page.locator(".voice-link-button");
+  const panel = page.locator("#voice-link");
+  await button.click();
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText(/До голосового сервера|To the voice server/);
+  await expect(panel).toContainText("0,1%");
+  await expect(panel.locator("circle")).toHaveCount(2);
+  await page.evaluate(() => (window as any).__CIRVO_QA__.render());
+  await expect(panel).toBeVisible();
+  const count = () => page.evaluate(() => (window as any).samples);
+  await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+  const paused = await count();
+  await page.waitForTimeout(1100);
+  expect(await count()).toBe(paused);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(count).toBeGreaterThan(paused);
+  await page.mouse.move(900, 80);
+  await expect(panel.locator("circle").nth(6)).toBeAttached({timeout:6500});
+  const sidebar = page.locator(".ch-panel");
+  const strip = sidebar.locator(".voice-strip");
+  for (const width of [1150, 1440, 1680, 744, 1150]) {
+    await page.setViewportSize({width, height:width < 800 ? 520 : 740});
+    await expect.poll(async () => {
+      const box = (await panel.boundingBox())!;
+      const side = (await sidebar.boundingBox())!;
+      const controls = (await strip.boundingBox())!;
+      return Math.max(Math.abs(box.x - side.x), Math.abs(box.width - side.width),
+        Math.abs(controls.y - box.y - box.height - 6));
+    }).toBeLessThan(1);
+    expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+  }
+  const {x,y,width} = (await panel.boundingBox())!;
+  await page.screenshot({path:testInfo.outputPath("voice-connection.png"),
+    clip:{x:x-16,y:y-24,width:width+32,height:740-y+24}});
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
+  const closed = await count();
+  await page.waitForTimeout(1100);
+  expect(await count()).toBe(closed);
+});
+
 test("choosing shares keeps the speaker, local broadcast and unrelated PiP alive", async ({ page }, testInfo) => {
   await page.setViewportSize({width:1180,height:760});
   await page.evaluate(async () => {
@@ -182,6 +310,14 @@ test("choosing shares keeps the speaker, local broadcast and unrelated PiP alive
   await expect(page.locator("video[data-voice-screen-video]")).toHaveCount(0);
   await expect(page.locator("audio")).toHaveCount(1);
   await expect(watchPeer).toHaveAccessibleName("Смотреть · Мария");
+  await expect(page.getByRole("button", { name: /Смотреть.*Мария|Мария.*Смотреть/ })).toHaveCount(1);
+  await expect(page.locator(".channel-header [data-voice-watch-row]")).toHaveCount(0);
+  await expect(watchPeer).toHaveClass(/voice-screen-invitation/);
+  const inviteBounds = await watchPeer.boundingBox();
+  const cameraBounds = await page.locator('[data-voice-tile="peer"]').boundingBox();
+  expect(inviteBounds!.width).toBeCloseTo(cameraBounds!.width, 0);
+  expect(inviteBounds!.height).toBeCloseTo(cameraBounds!.height, 0);
+  await page.screenshot({path:testInfo.outputPath("watch-card.png")});
   await expect(all).toHaveCount(0);
   await watchPeer.click();
   await expect(peerTile).toBeVisible();

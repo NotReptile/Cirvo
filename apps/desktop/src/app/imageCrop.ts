@@ -1,4 +1,5 @@
-import { getLocale } from "./i18n";
+import { getLocale, t } from "./i18n";
+import { icon } from "./icons";
 
 const en = () => getLocale() === "en";
 
@@ -38,6 +39,7 @@ export function bindCrop(host: HTMLElement, file: File, url: string, size: numbe
   const image = box.querySelector<HTMLImageElement>("img")!;
   const slider = host.querySelector<HTMLInputElement>('[name="zoom"]')!;
   const frames = host.querySelectorAll<HTMLElement>(".crop-frame");
+  const fit = host.querySelector<HTMLButtonElement>("[data-crop-fit]");
   let x = 0.5;
   let y = 0.5;
   function geometry() {
@@ -48,8 +50,11 @@ export function bindCrop(host: HTMLElement, file: File, url: string, size: numbe
   }
   function paint() {
     const scale = slider.valueAsNumber;
-    slider.style.setProperty("--val", ((scale - 1) / 3 * 100) + "%");
-    host.querySelector("output")!.textContent = Math.round(scale * 100) + "%";
+    const min = Number(slider.min);
+    slider.style.setProperty("--val", ((scale - min) / (Number(slider.max) - min) * 100) + "%");
+    const percent = Math.round(scale * 100) + "%";
+    slider.setAttribute("aria-valuetext", percent);
+    host.querySelector("output")!.textContent = percent;
     const {w,h,side,left,top} = geometry();
     if (!side) return;
     for (const frame of frames) {
@@ -57,7 +62,24 @@ export function bindCrop(host: HTMLElement, file: File, url: string, size: numbe
       Object.assign(img.style, {width: `${100*w/side}%`, height: `${100*h/side}%`, left: `${-100*left/side}%`, top: `${-100*top/side}%`});
     }
   }
-  image.onload = paint;
+  image.onload = () => {
+    if (fit) {
+      // The idle icon is circular. Its diameter must accommodate the whole diagonal.
+      const {naturalWidth: w, naturalHeight: h} = image;
+      slider.step = "any";
+      slider.min = String(Math.min(w, h) / Math.hypot(w, h));
+    }
+    paint();
+  };
+  function center(zoom: string) {
+    x = y = 0.5;
+    slider.value = zoom;
+    paint();
+  }
+  if (fit) {
+    fit.onclick = () => center(slider.min);
+    host.querySelector<HTMLButtonElement>("[data-crop-reset]")!.onclick = () => center("1");
+  }
   for (const frame of frames) frame.querySelector("img")!.src = url;
   slider.oninput = paint;
   function zoomByWheel(event: WheelEvent) {
@@ -70,17 +92,28 @@ export function bindCrop(host: HTMLElement, file: File, url: string, size: numbe
   box.addEventListener("wheel", zoomByWheel, {passive:false});
   slider.addEventListener("wheel", zoomByWheel, {passive:false});
   paint();
+  function pan(startX: number, startY: number, dx: number, dy: number) {
+    const {w,h,side} = geometry();
+    const scale = side / box.clientWidth;
+    if (Math.abs(w - side) > 1e-6) x = Math.max(0, Math.min(1, startX - dx * scale / (w - side)));
+    if (Math.abs(h - side) > 1e-6) y = Math.max(0, Math.min(1, startY - dy * scale / (h - side)));
+    paint();
+  }
+  box.onkeydown = e => {
+    const step = e.shiftKey ? 16 : 4;
+    const dx = e.key === "ArrowLeft" ? -step : e.key === "ArrowRight" ? step : 0;
+    const dy = e.key === "ArrowUp" ? -step : e.key === "ArrowDown" ? step : 0;
+    if (!dx && !dy) return;
+    e.preventDefault();
+    pan(x, y, dx, dy);
+  };
   box.onpointerdown = e => {
     if (e.button !== 0) return;
     box.setPointerCapture(e.pointerId);
     const startX = x, startY = y, px = e.clientX, py = e.clientY;
-    const {w,h,side} = geometry();
-    const scale = side/box.clientWidth;
     box.onpointermove = move => {
       if (move.pointerId !== e.pointerId) return;
-      if (w !== side) x = Math.max(0, Math.min(1,startX-(move.clientX-px)*scale/(w-side)));
-      if (h !== side) y = Math.max(0, Math.min(1,startY-(move.clientY-py)*scale/(h-side)));
-      paint();
+      pan(startX, startY, move.clientX - px, move.clientY - py);
     };
     box.onlostpointercapture = () => { box.onpointermove = null; };
   };
@@ -131,33 +164,71 @@ export function bindCrop(host: HTMLElement, file: File, url: string, size: numbe
 }
 
 export function chooseAvatarCrop(file: File): Promise<File | null> {
+  return showImageCrop(file, "profile");
+}
+
+export function chooseWorkspaceIconCrop(file: File, action: "apply" | "save"): Promise<File | null> {
+  return showImageCrop(file, action === "save" ? "workspace-menu" : "workspace-settings");
+}
+
+async function showImageCrop(file: File, target: "profile" | "workspace-settings" | "workspace-menu"): Promise<File | null> {
+  const workspace = target !== "profile";
+  if (workspace && !file.type.startsWith("image/")) throw new Error(t("workspace.iconFileRequired"));
+  const title = workspace ? t("workspace.icon.title") : en() ? "Profile picture" : "Аватар";
   const dialog = document.createElement("dialog");
-  dialog.className = "ep-preview avatar-crop";
-  const url = URL.createObjectURL(file);
-  dialog.innerHTML = `<form><h3>${en() ? "Profile picture" : "Аватар"}</h3>
+  dialog.className = workspace ? "ep-preview workspace-icon-crop" : "ep-preview avatar-crop";
+  dialog.setAttribute("aria-label", title);
+  const thumb = '<span class="crop-frame"><img alt="" draggable="false"></span>';
+  dialog.innerHTML = `<form><h3>${title}</h3>
     <div class="avatar-crop-layout">
-      <div class="avatar-crop-stage"><div class="crop-frame"><img alt="" draggable="false"></div></div>
-      <div class="avatar-crop-details"><strong>${en() ? "Preview" : "Предпросмотр"}</strong>
-        <div class="avatar-crop-samples"><span class="crop-frame"><img alt=""></span><span class="crop-frame"><img alt=""></span></div>
-        ${cropControls()}<small>${en() ? "Drag to frame your picture. Scroll to zoom." : "Перетащите изображение, чтобы выбрать область. Колесо меняет масштаб."}</small>
+      <div class="avatar-crop-stage"><div class="crop-frame" tabindex="0" role="group" aria-label="${title}" aria-describedby="crop-hint"><img alt="" draggable="false"></div></div>
+      <div class="avatar-crop-details"><strong>${t("imageCrop.preview")}</strong>
+        <div class="avatar-crop-samples">${workspace ? `
+          <figure>${thumb}<figcaption>${t("workspace.icon.default")}</figcaption></figure>
+          <figure>${thumb}<figcaption>${t("workspace.icon.active")}</figcaption></figure>` : thumb + thumb}</div>
+        ${cropControls()}
+        ${workspace ? `<div class="workspace-crop-actions">
+          <button type="button" class="ghost" data-crop-fit>${icon("maximize", {size:15})}${t("workspace.icon.fit")}</button>
+          <button type="button" class="ghost" data-crop-reset aria-label="${t("chat.ui.reset")}" title="${t("chat.ui.reset")}">${icon("rewind", {size:15})}</button>
+        </div>` : ""}
+        <small id="crop-hint">${t("imageCrop.hint")}</small>
       </div></div>
-    <p role="status"></p><footer><button type="button" class="ghost">${en() ? "Cancel" : "Отмена"}</button>
-    <button class="primary">${en() ? "Apply" : "Применить"}</button></footer></form>`;
-  document.body.append(dialog);
-  const output = bindCrop(dialog,file,url,512,true);
-  dialog.showModal();
-  return new Promise(resolve => {
-    let result: File | null = null;
-    dialog.onclose = () => {URL.revokeObjectURL(url); dialog.remove(); resolve(result);};
-    dialog.querySelector("button")!.onclick = () => dialog.close();
-    dialog.querySelector("form")!.onsubmit = async event => {
-      event.preventDefault();
-      const submit = dialog.querySelector<HTMLButtonElement>(".primary")!;
-      if (submit.disabled) return;
-      submit.disabled = true;
-      try {result = await output(); dialog.close();}
-      catch(error){dialog.querySelector("[role=status]")!.textContent = String(error);}
-      finally {submit.disabled = false;}
+    <p class="ep-preview-status" role="status"></p><footer>
+      <button type="button" class="ghost">${t("common.cancel")}</button>
+      <button type="submit" class="primary">${target === "workspace-menu" ? t("common.save") : t("imageCrop.apply")}</button>
+    </footer></form>`;
+  const url = URL.createObjectURL(file);
+  try {
+    const output = bindCrop(dialog, file, url, 512, true);
+    try { await dialog.querySelector("img")!.decode(); }
+    catch { throw new Error(t("imageCrop.invalid")); }
+    document.body.append(dialog);
+    dialog.onkeydown = event => {
+      if (event.key === "Escape") event.stopPropagation();
     };
-  });
+    dialog.showModal();
+    return await new Promise<File | null>(resolve => {
+      let result: File | null = null;
+      dialog.onclose = () => resolve(result);
+      dialog.querySelector<HTMLButtonElement>("footer .ghost")!.onclick = () => dialog.close();
+      dialog.querySelector("form")!.onsubmit = async event => {
+        event.preventDefault();
+        const submit = dialog.querySelector<HTMLButtonElement>(".primary")!;
+        if (submit.disabled) return;
+        submit.disabled = true;
+        try {
+          const image = await output();
+          if (!dialog.open) return;
+          result = image;
+          dialog.close();
+        } catch (error) {
+          dialog.querySelector("[role=status]")!.textContent =
+            error instanceof Error && !(error instanceof DOMException) ? error.message : t("imageCrop.invalid");
+        } finally { submit.disabled = false; }
+      };
+    });
+  } finally {
+    URL.revokeObjectURL(url);
+    dialog.remove();
+  }
 }

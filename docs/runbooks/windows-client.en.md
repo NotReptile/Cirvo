@@ -182,6 +182,17 @@ Camera tiles show video. Before you join and in groups of more than nine,
 Cirvo uses colours without fetching background photos. In a direct call
 your contact's background appears on the invitation and call bar.
 
+### Server icon
+
+In **Server settings → Overview**, click the icon with the pencil and
+choose an image. Drag or use the arrow keys to position it. Zoom with the
+wheel or slider. The previews show the default and active shapes in the
+server list. Use **Fit entire image** to keep the corners of a logo visible.
+
+Click **Apply**, then **Save** in settings. You can discard the changes
+until you save. If you opened the editor by right-clicking the icon in
+the server list, **Save** updates the icon for everyone immediately.
+
 ## Music in a voice channel
 
 If the operator enabled music, join a voice channel and click **Music**
@@ -192,10 +203,26 @@ avatar to open the player, adjust **Music volume** from 0 to 100%, or mute
 the bot for yourself. The lower end of the slider offers finer volume
 control. Everyone shares the queue, and each listener sets their own volume.
 
-The instance owner can choose a banner under **Admin panel → Bots → Music bot**.
-**Vinyl** and **Orbit** are still images. **Spectrum** and **Wave** respond
-to the music you hear in the channel. The animation pauses when Cirvo
-loses focus. Speaker indicators keep updating while the window is visible.
+To remove the bot for everyone, right-click it in the participant list and
+choose **Disconnect from voice**. This requires permission to
+disconnect members. You can leave the channel immediately. If someone
+invites the bot back, the earlier command won't interrupt the new session.
+
+Under **Admin panel → Bots**, the instance owner can use the pencil to choose
+and crop an avatar. Select a thumbnail for the banner or use the landscape
+button to upload your own. The reset arrows restore each default independently.
+Other members see the new artwork after you select **Save**.
+
+The assistant has **Valley** and **Northern Lights**. In a wide chat, the
+selected landscape appears in the corner of each answer. Custom backgrounds
+stay in the profile.
+
+Lyra has two still scenes, **Observatory** and **Sunset Clouds**. A musical
+note marks two more options. In **Constellation**, music changes the light
+in the dome and the night sky. In **Solar Wind**, it lights the edges of
+clouds. Settings show still previews. The effects play on the call tile and
+profile while music is audible and the window has focus. They follow your
+profile animation settings.
 
 1. Enter a song or artist. **Library** and **Online** identify the source.
    Click a shortened title to read it in full. If the duration is known,
@@ -213,7 +240,9 @@ loses focus. Speaker indicators keep updating while the window is visible.
    first added a track. Sort by date or duration and search within the
    filtered library. Available filters depend on the data supplied by the
    server. The original contributor may differ from the person who queued
-   the track today.
+   the track today. If only duration sorting is available, choosing an
+   order applies it immediately. Opening settings hides the player while
+   playback continues.
 5. **Delete from server** appears only for managed recordings you have
    permission to remove. Wait for playback to finish and remove queued
    copies first. Confirming deletes the recording for everyone. **Clear**
@@ -373,17 +402,20 @@ devices ends playback. Cirvo restores the previous microphone and headphone
 state, respecting push-to-talk and moderator restrictions. If your microphone
 was on, others can hear you again.
 
-For steady hum, try **Standard**. For typing and mouse clicks, compare
-**RNNoise** with **Cirvo · Enhanced**. Enhanced processes audio locally with
-GTCRN. If your voice sounds muffled, lower **Intensity**. This brings back
-some of the original signal and background noise. At 100%, **Cirvo · Enhanced**
-uses GTCRN alone. **Cirvo · Double** requests standard noise suppression
-before applying GTCRN at full strength. This can cut out quiet speech.
+**Cirvo Focus** is the recommended default. It reduces typing and mouse
+clicks. If your voice sounds muffled, lower **Intensity**. At 100%, Focus
+uses one filter. Upgrading preserves your previous choice.
+
+For steady hum, try **Standard**. For background noise, try **Cirvo Clear**.
+For a noisy room, try **Cirvo Max**. It combines built-in suppression with
+Focus at full strength. This can cut out quiet speech. Choose **Off** to
+disable noise suppression.
 
 In a channel or direct call, you can change the filter, echo cancellation
 and automatic gain control during the conversation. If the driver does not
 apply the changes, Cirvo tries to reopen the same input while keeping the
-microphone's mute state. Rejoin if the client reports an incompatibility.
+microphone's mute state. Check the microphone connection if the device
+disconnects.
 
 Allow a direct call to recover from a brief network interruption. Cirvo
 keeps the microphone and current audio state. Hanging up stops recovery
@@ -395,7 +427,8 @@ join and leave sound settings.
 Voice channels use manual viewing by default. In a direct call, your
 contact's screen share opens automatically.
 
-1. Click **Watch** on the participant's card or in the channel header.
+1. Click **Watch** in the middle of the screen share tile. Cirvo opens
+   the share in the main view and keeps the other participants nearby.
    With several presenters, open the count in the header to choose a
    name. For example, **1 / 2** means you are watching one of two remote
    screens.
@@ -431,6 +464,17 @@ Space to select a source, Enter to confirm and Esc to cancel. Choose
 **System picker** in **Voice & video → Screen** to use the WebView2 source
 dialog and sharing bar.
 
+The Windows app uses **Cirvo picker** by default. Choose the game window
+there. Cirvo uses Windows Graphics Capture to read its frames without opening
+another picker. If unavailable, the fallback stays on the selected window.
+Sharing the entire monitor requires a separate selection.
+
+When you share a window through **Cirvo picker**, Cirvo asks Windows for
+permission to hide the yellow capture border. If Windows does not support
+this setting or denies access, sharing continues with the default border.
+It can also stay visible if another app requires a border around the same
+window. Cirvo still shows its sharing indicator.
+
 When you switch to another window, Cirvo pauses your own screen preview
 in the channel, chat and direct call. Viewers still receive your video.
 Returning resumes the preview. Remote shares and the picture-in-picture
@@ -456,10 +500,11 @@ your quality preset. At 1440p60 Cirvo prefers VP9. Both computers and the
 network affect the result.
 
 If a viewer sees a frozen frame after you switch to a full-screen game,
-first test with one active share. When Windows interrupts monitor capture,
-Cirvo makes up to seven attempts to reacquire the same monitor. Try a
-borderless window and **System picker**. After you return to the game,
-ask the viewer to check motion, picture and sound.
+first test with one active share. Select the game window in **Cirvo picker**,
+switch to another app, then return to the game. Ask the viewer to check
+motion and sound. Repeat in borderless windowed mode for comparison.
+For full-screen monitor sharing, Cirvo makes up to seven attempts to
+reacquire the same monitor if Windows interrupts capture.
 
 To compare sending and receiving, share a moving scene and open **Voice &
 video → Diagnostics** on both clients. Open **Technical details**.
@@ -470,6 +515,14 @@ rate. Minimum and average FPS use available samples from the last 30 seconds.
 A static desktop can have a low frame rate. Changing the quality preset or
 stopping the share resets the history. The figures appear live. Cirvo does
 not create a separate CSV file.
+
+While joining or reconnecting, a circular indicator appears beside the
+leave button. When you see the signal bars with the **Connected** tooltip,
+click them to open **Connection quality**. The panel
+charts the last 30 seconds and shows current and average latency plus
+outgoing audio packet loss. The label identifies the voice server or direct
+peer. With several direct connections, the panel shows the highest latency.
+A dash means there is no measurement yet.
 
 ## Notifications and sounds
 
@@ -484,9 +537,18 @@ replaces both melodies and keeps your imported files in the lists.
 
 **Cirvo sound volume** sets the overall cue level.
 Under **Event volume**, adjust each group, preview a sound and disable
-individual events. Ordinary channel messages, direct messages, screen
-sharing and connection cues start disabled. Each voice channel can have
-its own join and leave sound variants.
+individual events. Ordinary channel and direct message sounds are enabled
+by default. Screen sharing and connection cues start disabled. Each voice
+channel can have its own join and leave sounds.
+
+When Cirvo is minimized or another app has focus, message alerts respect
+the channel's notification level and **Do not disturb**. An unread count
+appears on the Windows taskbar icon.
+
+In the channel menu, hover over **Mute channel** or press the right arrow
+key on that item. Choose 15 minutes, 1, 3, 8 or 24 hours, or **Until I turn
+it back on** in the submenu. The previous mode resumes when
+the mute expires. Choose **Unmute channel** to resume it sooner.
 
 You can select different files for notifications and incoming calls. Each
 file can be up to 8 MB and one minute long. They stay on this device.

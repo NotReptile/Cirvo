@@ -1,4 +1,5 @@
 import { renderMusicButton } from "./musicPlayer";
+import { attachVoiceLink, renderVoiceLink } from "./voiceLink";
 import { musicAvatar, musicBotBanner, renderMusicBanner } from "./musicIdentity";
 import { participantVolumes } from "../../call/participantVolumes";
 import { remoteAudioRouter, type RemoteAudioSlot } from "../../call/remoteAudio";
@@ -11,7 +12,7 @@ import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import type { AttachmentDraft, Channel, PendingUpload } from "../types";
 import { renderScreenQualitySelect } from "./screenQuality";
-import { attachScreenSubscriptions, renderRemoteScreenTools, renderScreenSubscriptions, renderWatchButton } from "./screenSubscriptions";
+import { attachScreenSubscriptions, renderRemoteScreenTools, renderScreenSubscriptions, renderScreenInvitation } from "./screenSubscriptions";
 import { escapeHtml } from "../util/html";
 import { authorBadge, authorColorStyle, callIconButton, describePeer, voiceCardBackdrop } from "./callView";
 import { channelPrefix } from "./channelView";
@@ -119,7 +120,6 @@ export function renderVoiceChannelView(channel: Channel): string {
         ${p.bot === "music" ? `<span class="voice-music-playing" aria-label="${t("voice.music.playing")}" data-tooltip="${t("voice.music.playing")}">${icon("music", { size: 15 })}</span>` : ""}
         ${voiceAudioBadges(p, self)}
       </div>
-      ${joined && !self ? renderWatchButton(p, name) : ""}
     </div>`;
   };
 
@@ -200,7 +200,9 @@ export function renderVoiceChannelView(channel: Channel): string {
   // 2+ стрима — сетка равных плиток (см. voiceLayout.ts).
   const plan = planStreamLayout(streams.map(p => ({ sessionId: p.sessionId, sharing: true })));
   const byId = (sid: string) => participants.find((p) => p.sessionId === sid)!;
-  const participantTiles = participants.map(renderParticipant).join("");
+  const invitations = joined ? voice.participants.filter(p =>
+    !isSelf(p.sessionId) && p.screenSharing && p.watchingScreen === false) : [];
+  const participantTiles = invitations.map(renderScreenInvitation).join("") + participants.map(renderParticipant).join("");
   let tiles: string;
   if (plan.mode === "single" || plan.mode === "pinned" || plan.mode === "selected") {
     const otherStreams = streams.filter(p => p.sessionId !== plan.primary).map(p => renderScreen(p, "stream")).join("");
@@ -217,8 +219,9 @@ export function renderVoiceChannelView(channel: Channel): string {
         <div class="voice-strip-tiles">${participantTiles}</div>
       </div>`;
   } else {
-    const columns = Math.max(1, Math.ceil(Math.sqrt(participants.length)));
-    tiles = `<div class="voice-tiles" style="--voice-columns:${columns};--voice-rows:${Math.ceil(participants.length / columns) || 1}">${participantTiles}</div>`;
+    const tileCount = participants.length + invitations.length;
+    const columns = Math.max(1, Math.ceil(Math.sqrt(tileCount)));
+    tiles = `<div class="voice-tiles" style="--voice-columns:${columns};--voice-rows:${Math.ceil(tileCount / columns) || 1}">${participantTiles}</div>`;
   }
 
   const actions = joined
@@ -279,9 +282,10 @@ export function renderVoiceStrip(): string {
   );
   const channelName = channel?.name ?? voice.channelId.slice(0, 8);
   const leaving = voice.state === "leaving";
+  const connecting = voice.state === "joining" || voice.state === "media-reconnecting";
   const status = voice.state === "joining"
     ? t("voice.joining") : voice.state === "media-reconnecting"
-      ? t("voice.reconnecting") : leaving ? t("voice.leaving") : t("voice.connected");
+      ? t("voice.link.reconnecting") : leaving ? t("voice.leaving") : t("voice.connected");
 
   return `
     <div class="voice-strip">
@@ -289,6 +293,8 @@ export function renderVoiceStrip(): string {
         <span class="voice-strip-status">${icon("channel-voice", { size: 16 })}<span>${escapeHtml(status)}</span></span>
         <span class="voice-strip-channel">${escapeHtml(channelName)}</span>
       </button>
+      ${voice.state === "active" ? renderVoiceLink() :
+        connecting ? '<span class="voice-link-pending" aria-hidden="true"></span>' : ""}
       ${callIconButton("voice-leave", "log-out", leaving ? t("voice.leaving") : t("voice.leave"), "", leaving)}
       ${renderMusicButton()}
     </div>
@@ -353,6 +359,7 @@ export function attachVoiceTileFullscreen(): void {
   syncVoiceFullscreen();
   const root = uiContext.rootEl;
   attachScreenSubscriptions(root);
+  attachVoiceLink(root);
   delegate<HTMLElement, "dblclick">(root, "[data-voice-tile]", "dblclick", (event, tile) => {
     if ((event.target as Element).closest("button")) return;
     if (openVoiceFullscreen(root, tile)) closeVoicePip();

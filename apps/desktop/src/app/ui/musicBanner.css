@@ -5,37 +5,85 @@
   height: 100%;
   overflow: hidden;
   pointer-events: none;
-  background: #343158 url("./musicLyraBanner.svg") center/cover no-repeat;
+  --sky: url("../../assets/bots/lyra-observatory.webp");
+  --sky-y: 20%;
+  background: #102b37 var(--sky) center var(--sky-y) / cover no-repeat;
 }
 .music-tile .voice-tile-placeholder > .music-banner {
   position: absolute;
   inset: 0;
   z-index: -1;
 }
-.music-banner[data-music-banner=orbit] {
-  background: #153d48 url("./musicLyraOrbit.svg") center/cover no-repeat;
+.music-banner:is([data-music-banner=orbit], [data-music-banner=wave]) {
+  --sky: url("../../assets/bots/lyra-clouds.webp");
+  --sky-y: 12%;
 }
-.music-banner[data-music-banner=spectrum] {
-  background: #142838;
-  color: #85e1cc;
+.music-photo {
+  position: absolute;
+  inset: 0;
+  background: center / cover no-repeat;
 }
-.music-banner[data-music-banner=wave] {
-  background: #352349;
-  color: #ffb6b1;
+/* These layers follow the source image, including its non-centred cover
+   crop. Only opacity changes during playback. No moving paths or filters. */
+.music-banner:is([data-music-banner=spectrum], [data-music-banner=wave]) {
+  container-type: size;
+  isolation: isolate;
 }
-.music-banner .music-scope {
-  display: block;
-  width: 100%;
-  height: 100%;
-  stroke: currentColor;
-  stroke-width: 9;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  fill: none;
+.music-light {
+  position: absolute;
+  width: max(100%, 100cqh * 1672 / 941);
+  aspect-ratio: 1672 / 941;
+  left: 50%;
+  top: var(--sky-y);
+  transform: translate(-50%, calc(-1 * var(--sky-y)));
+  opacity: .14;
+  mix-blend-mode: screen;
 }
-.music-banner[data-music-banner=wave] .music-scope { stroke-width: 6; }
-.music-banner .music-echo { stroke: #b19cf9; }
-.music-banner[data-motion-playing][data-playing] .music-scope path {
-  d: var(--music-path);
-  transition: d 100ms linear;
+.music-low { --level: var(--music-low, 0); --fade: 360ms; }
+.music-mid { --level: var(--music-mid, 0); --fade: 490ms; }
+.music-high { --level: var(--music-high, 0); --fade: 310ms; }
+:root:not([data-motion-paused]) .music-banner[data-music-channel] .music-light {
+  transition: opacity var(--fade) ease-out;
+}
+.music-banner[data-motion-playing][data-playing] .music-light {
+  opacity: calc(.14 + .86 * var(--level));
+}
+.admin-bot-heading .music-light { opacity: .74; }
+
+/* Observatory. Pool the low light inside the open dome, lift the band of
+   star dust, then pick out Vega at its actual position on the illustration. */
+[data-music-banner=spectrum] .music-low {
+  background:
+    radial-gradient(ellipse 4% 10% at 14.5% 41%, #ffcf79bf, transparent),
+    radial-gradient(ellipse 17% 30% at 14.4% 41%, #ffae5699, #fa82282e 45%, transparent),
+    radial-gradient(ellipse 9% 9% at 6.4% 56%, #f5a2448c, transparent);
+}
+[data-music-banner=spectrum] .music-mid {
+  background: linear-gradient(142deg, transparent 44%, #3b8fbe26 52%, #8cd5ff66 57.8%, #538db832 62%, transparent 70%);
+  mask-image: radial-gradient(ellipse 48% 69% at 84% 17%, black 27%, transparent);
+}
+[data-music-banner=spectrum] .music-high {
+  background:
+    radial-gradient(ellipse 6% 11% at 85.95% 18%, #ffe6aebb, #ffdb8d60 28%, transparent),
+    radial-gradient(ellipse 19% 34% at 85.95% 18%, #ffdda96b, #ffbb6327 46%, transparent);
+}
+
+/* Sunset. Light originates behind the cloud bank. Its texture masks the
+   warm rim, leaving the shaded folds dark even at maximum intensity. */
+[data-music-banner=wave] .music-low {
+  background:
+    radial-gradient(ellipse 18% 21% at 57% 65%, #ffb45299, #ff641b48 51%, transparent),
+    radial-gradient(ellipse 60% 41% at 57% 66%, #f14c1b67, transparent);
+}
+[data-music-banner=wave] .music-mid {
+  background: linear-gradient(125deg, #ffca7baa 16%, #fdb261 48%, #ffc686 76%, #ffb76a55);
+  /* Luminance squared preserves the deep blues between the highlights. */
+  mask: var(--sky) center / cover no-repeat luminance,
+        var(--sky) center / cover no-repeat luminance;
+  mask-composite: intersect;
+}
+[data-music-banner=wave] .music-high {
+  background:
+    radial-gradient(ellipse 13% 23% at 12.2% 13.4%, #ffe0ac94, #f8a97531 42%, transparent),
+    radial-gradient(ellipse 20% 27% at 78% 32%, #ffdc968f, #fd802835 48%, transparent);
 }

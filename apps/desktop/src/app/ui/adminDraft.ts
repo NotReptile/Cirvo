@@ -97,6 +97,11 @@ export function botFields(bots: AdminBotsSettings, online: string): AdminBotDraf
     musicEnabled: !!bots.musicEnabled,
     musicBotName: bots.musicBotName ?? "",
     musicBotBanner: bots.musicBotBanner ?? DEFAULT_MUSIC_BANNER,
+    assistantBanner: bots.assistantBanner,
+    assistantAvatarMediaId: bots.assistantAvatarMediaId ?? "",
+    assistantBannerMediaId: bots.assistantBannerMediaId ?? "",
+    musicBotAvatarMediaId: bots.musicBotAvatarMediaId ?? "",
+    musicBotBannerMediaId: bots.musicBotBannerMediaId ?? "",
     musicAutoSave: !!bots.musicAutoSave,
     musicShowUploader: !!bots.musicShowUploader,
     musicLibraryFolder: bots.musicLibraryFolder || "",
@@ -111,6 +116,8 @@ export function readBots(form: HTMLFormElement, previous: AdminBotDraft): AdminB
   const checked = (name: keyof AdminBotDraft) => (field(name) as HTMLInputElement | null)?.checked ?? false;
   const source = value("musicSource");
   return {
+    ...previous,
+    assistantBanner: value("assistantBanner") || previous.assistantBanner,
     assistantEnabled: checked("assistantEnabled"),
     assistantProvider: value("assistantProvider") === "ollama" ? "ollama" : "chat_completions",
     assistantEndpoint: value("assistantEndpoint"),
@@ -139,6 +146,13 @@ export function botPayload(saved: AdminBotsSettings, draft: AdminBotDraft, onlin
     musicEnabled: draft.musicEnabled,
     ...(saved.musicBotName === undefined ? {} : {musicBotName: draft.musicBotName.trim()}),
     ...(saved.musicBotBanner === undefined ? {} : {musicBotBanner: draft.musicBotBanner}),
+    ...(saved.assistantBanner === undefined ? {} : {
+      assistantBanner: draft.assistantBanner,
+      assistantAvatarMediaId: draft.assistantAvatarMediaId,
+      assistantBannerMediaId: draft.assistantBannerMediaId,
+      musicBotAvatarMediaId: draft.musicBotAvatarMediaId,
+      musicBotBannerMediaId: draft.musicBotBannerMediaId,
+    }),
     ...(saved.musicAutoSave === undefined ? {} : {musicAutoSave: draft.musicAutoSave}),
     ...(saved.musicShowUploader === undefined ? {} : {musicShowUploader: draft.musicShowUploader}),
     musicCatalogUrl: draft.musicSource === "commons" ? online : draft.musicSource === "custom" ? draft.musicCatalogUrl.trim() : "",
@@ -156,7 +170,8 @@ export function pendingAdminChanges(a: AdminState) {
     // Both payloads use the same read-only server model catalogue.
     const changed = (Object.keys(next) as (keyof AdminBotsSettings)[])
       .some(key => key !== "assistantModels" && next[key] !== previous[key]);
-    if (changed || (a.botsDraft.musicSource === "custom" && !next.musicCatalogUrl)) bots = next;
+    const hasUploads = Object.values(a.botsDraft.images ?? {}).some(Boolean);
+    if (changed || hasUploads || (a.botsDraft.musicSource === "custom" && !next.musicCatalogUrl)) bots = next;
   }
   return {settings, bots, dirty: !!settings || !!bots};
 }

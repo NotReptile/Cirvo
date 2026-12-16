@@ -31,11 +31,16 @@ func TestSweepPreservesCustomization(t *testing.T) {
 		create temporary table media_objects(id uuid primary key default gen_random_uuid(), object_key text unique, size_bytes bigint default 1, created_at timestamptz default now() - interval '2 days');
 		create temporary table users(avatar_media_id uuid references media_objects on delete set null, banner_media_id uuid references media_objects on delete set null, call_card_media_id uuid references media_objects on delete set null);
 		create temporary table workspaces(avatar_media_id uuid references media_objects on delete set null);
+		create temporary table server_settings(id bool, assistant_avatar_media_id uuid, assistant_banner_media_id uuid,
+			music_bot_avatar_media_id uuid, music_bot_banner_media_id uuid);
 		create temporary table channel_emojis(media_id uuid references media_objects on delete cascade);
 		create temporary table message_attachments(media_id uuid references media_objects on delete cascade);
 		insert into media_objects(object_key) values ('avatar'),('banner'),('card'),('workspace'),('emoji'),('attachment'),('unused');
 		insert into users select a.id,b.id,c.id from media_objects a,media_objects b,media_objects c where a.object_key='avatar' and b.object_key='banner' and c.object_key='card';
 		insert into workspaces select id from media_objects where object_key='workspace';
+		insert into media_objects(object_key) values ('assistantIcon'),('assistantCover'),('musicIcon'),('musicCover');
+		insert into server_settings select true,a.id,b.id,c.id,d.id from media_objects a,media_objects b,media_objects c,media_objects d
+			where a.object_key='assistantIcon' and b.object_key='assistantCover' and c.object_key='musicIcon' and d.object_key='musicCover';
 		insert into channel_emojis select id from media_objects where object_key='emoji';
 		insert into message_attachments select id from media_objects where object_key='attachment';`)
 	if err != nil {

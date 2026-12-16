@@ -83,7 +83,7 @@ func NewServer(serviceName, version string, container deps.Container) *Server {
 		audit.NewModule(container.DB),
 		ice.NewModule(),
 		ticketmod.NewModule(container.DB, sharedticket.New(container.Redis.Client)),
-		servermod.NewModule(container.DB, container.Settings, container.ObjectStore, assistantRuntime, container.Logger),
+		servermod.NewModule(container.DB, container.Settings, container.ObjectStore, assistantRuntime, messageMod, container.Logger),
 		system.NewModule(container.ObjectStore),
 	)
 

@@ -259,6 +259,7 @@ func TestSmoke(t *testing.T) {
 	t.Run("unread_counts", testUnreadCounts)
 	t.Run("message_search", testMessageSearch)
 	t.Run("notifications", testNotifications)
+	t.Run("channel_mute", testChannelMute)
 	t.Run("server_settings", testServerSettings)
 	t.Run("admin_panel", testAdminPanel)
 	t.Run("admin_create_user", testAdminCreateUser)
@@ -338,6 +339,10 @@ func testNotifications(t *testing.T) {
 	a := registerFresh(t)
 	wsID := createWorkspace(t, a.AccessToken)
 	chID := createTextChannel(t, a.AccessToken, wsID)
+	if code, _ := doReq(t, http.MethodPut, "/api/v1/workspaces/"+wsID+"/welcome-channel", a.AccessToken,
+		map[string]any{"channelId": chID}); code != http.StatusOK {
+		t.Fatalf("set welcome channel: %d", code)
+	}
 
 	b := registerFresh(t)
 	code, raw := doReq(t, http.MethodPost, "/api/v1/workspaces/"+wsID+"/invites", a.AccessToken, map[string]any{"maxUses": 10})
@@ -351,6 +356,16 @@ func testNotifications(t *testing.T) {
 	code, raw = doReq(t, http.MethodPost, "/api/v1/invites/"+inv.Code+"/accept", b.AccessToken, nil)
 	if code != http.StatusOK {
 		t.Fatalf("accept: %d %s", code, string(raw))
+	}
+
+	if code, _ = doReq(t, http.MethodPost, "/api/v1/invites/"+inv.Code+"/accept", b.AccessToken, nil); code != http.StatusOK {
+		t.Fatalf("repeat accept: %d", code)
+	}
+	var greetings int
+	if err := dbPool.QueryRow(context.Background(),
+		`select count(*) from messages where channel_id = $1 and author_user_id = $2 and kind = 'system_join'`,
+		chID, b.User.ID).Scan(&greetings); err != nil || greetings != 1 {
+		t.Fatalf("invitation welcome: count=%d err=%v", greetings, err)
 	}
 
 	// (1) mention: A пишет @B → у B mention-нотификация.
@@ -1599,6 +1614,11 @@ func testAdminCreateUser(t *testing.T) {
 	}
 
 	// Создание: пароль генерируется, смена обязательна, пользователь не root.
+	welcomeID := createTextChannel(t, root.AccessToken, wsID)
+	if code, _ := doReq(t, http.MethodPut, "/api/v1/workspaces/"+wsID+"/welcome-channel", root.AccessToken,
+		map[string]any{"channelId": welcomeID}); code != http.StatusOK {
+		t.Fatalf("set welcome channel: %d", code)
+	}
 	code, raw = doReq(t, http.MethodPost, "/api/v1/server/users", root.AccessToken, createBody)
 	if code != http.StatusCreated {
 		t.Fatalf("create user: %d %s", code, string(raw))
@@ -1621,6 +1641,14 @@ func testAdminCreateUser(t *testing.T) {
 	// Повторное создание с теми же данными: 409.
 	if code, _ = doReq(t, http.MethodPost, "/api/v1/server/users", root.AccessToken, createBody); code != http.StatusConflict {
 		t.Fatalf("duplicate create: expected 409, got %d", code)
+	}
+
+	var greetings int
+	if err := dbPool.QueryRow(ctx,
+		`select count(*) from messages where channel_id = $1 and author_user_id = $2 and kind = 'system_join' and body = $3`,
+		welcomeID, created.ID, "Created "+suffix+" присоединился к серверу",
+	).Scan(&greetings); err != nil || greetings != 1 {
+		t.Fatalf("admin welcome: count=%d err=%v", greetings, err)
 	}
 
 	// Запись в аудите.

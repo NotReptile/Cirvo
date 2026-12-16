@@ -43,7 +43,12 @@ export function bindStageVideo(video: HTMLVideoElement, stream: MediaStream | nu
   }
   const update = () => {
     const track = stream.getVideoTracks()[0];
-    if (track && video.srcObject === stream) uiContext.voiceMgr.updateRemoteScreenPlayout(remoteScreen, track, video.videoHeight);
+    if (track && video.srcObject === stream) {
+      // Reusing a detached video across grid, focus and PiP may leave it
+      // paused even though the receiver is still decoding the live track.
+      if (video.isConnected && video.paused && track.readyState === "live") void video.play().catch(() => {});
+      uiContext.voiceMgr.updateRemoteScreenPlayout(remoteScreen, track, video.videoHeight);
+    }
   };
   video.onresize = update;
   update();

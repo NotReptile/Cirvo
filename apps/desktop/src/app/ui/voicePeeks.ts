@@ -116,7 +116,7 @@ function setParticipants(channelId: string, items: VoicePeekParticipant[]): void
   else queueRender("channels");
 }
 
-export function loadVoicePeek(workspaceId: string, channelId: string, generation = uiContext.syncGeneration): Promise<void> {
+export function loadVoicePeek(workspaceId: string, channelId: string, generation = uiContext.syncGeneration, fresh = false): Promise<void> {
   const client = uiContext.httpClient;
   const sessionId = client.getTokens()?.sessionId;
   const cache = uiContext.state.voicePeekAll;
@@ -125,7 +125,8 @@ export function loadVoicePeek(workspaceId: string, channelId: string, generation
     uiContext.state.channels.some(channel => channel.id === channelId && channel.workspaceId === workspaceId && channel.kind === "voice");
   if (!current()) return Promise.resolve();
   const existing = pending.get(channelId);
-  if (existing?.current()) return existing.done;
+  // A read started before a moderation action or leave may still include the bot.
+  if (!fresh && existing?.current()) return existing.done;
 
   const changes: VoiceChange[] = [];
   const request: VoiceRequest = {

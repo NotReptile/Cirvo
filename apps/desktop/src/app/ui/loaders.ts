@@ -51,6 +51,7 @@ import type {
   Me,
   Message,
   NotifLevel,
+  ChannelMute,
   NotificationItem,
   NotificationPayload,
   PresenceMode,
@@ -423,6 +424,7 @@ async function loadSnapshot(generation: number): Promise<boolean> {
   }
   await Promise.all([
     loadNotifications(generation),
+    loadNotifPrefs(),
     loadDMs(generation),
     loadFriends(generation),
     survivingParent && generation === uiContext.syncGeneration && !uiContext.state.selectedChannelId && !uiContext.state.dmMode
@@ -600,13 +602,13 @@ export function isNotifLevel(v: string | undefined): v is NotifLevel {
 
 // Эффективный уровень: явный канальный ← workspace ← 'all'. DM-каналы
 // workspace'а не имеют — для них работает только канальный уровень.
-export function channelNotifLevel(channelId: string): NotifLevel {
+export function channelNotifLevel(channelId: string, workspaceId?: string): NotifLevel {
+  const mute = uiContext.state.notifPrefs.mutes?.[channelId];
+  if (mute && (mute.until === null || Date.parse(mute.until) > Date.now())) return "none";
   const explicit = uiContext.state.notifPrefs.channels[channelId];
   if (isNotifLevel(explicit)) return explicit;
-  const ch = uiContext.state.channels.find((c) => c.id === channelId);
-  const wsLevel = ch
-    ? uiContext.state.notifPrefs.workspaces[ch.workspaceId]
-    : undefined;
+  const ws = workspaceId ?? uiContext.state.channels.find((c) => c.id === channelId)?.workspaceId;
+  const wsLevel = ws ? uiContext.state.notifPrefs.workspaces[ws] : undefined;
   if (isNotifLevel(wsLevel)) return wsLevel;
   return "all";
 }
@@ -615,31 +617,87 @@ export function isChannelMuted(channelId: string): boolean {
   return channelNotifLevel(channelId) === "none";
 }
 
+let muteTimer: ReturnType<typeof setTimeout> | undefined;
+let prefsRevision = 0;
+
+function scheduleMuteExpiry(): void {
+  clearTimeout(muteTimer);
+  const prefs = uiContext.state.notifPrefs;
+  const now = Date.now();
+  let next = Infinity;
+  for (const [channel, mute] of Object.entries(prefs.mutes ?? {})) {
+    if (mute.until === null) continue;
+    const end = Date.parse(mute.until);
+    if (end > now) next = Math.min(next, end);
+    else delete prefs.mutes![channel];
+  }
+  if (Number.isFinite(next)) muteTimer = setTimeout(() => {
+    if (uiContext.state.notifPrefs !== prefs) return;
+    scheduleMuteExpiry();
+    queueRender("all");
+  }, Math.min(next - now, 86_400_000));
+}
+
 export async function loadNotifPrefs(): Promise<void> {
+  const started = ++prefsRevision;
+  const user = uiContext.state.me?.id;
   try {
     const data = await uiContext.httpClient.get<{
       channels: Record<string, string>;
       workspaces: Record<string, string>;
+      mutes?: Record<string, ChannelMute>;
     }>("/api/v1/users/me/notification-prefs");
+    if (started !== prefsRevision || user !== uiContext.state.me?.id) return;
+    const channels = data.channels ?? {};
+    for (const [id, mute] of Object.entries(data.mutes ?? {})) {
+      if (mute.level) channels[id] = mute.level;
+      else delete channels[id];
+    }
     uiContext.state.notifPrefs = {
-      channels: data.channels ?? {},
+      channels,
+      mutes: data.mutes ?? {},
       workspaces: data.workspaces ?? {},
     };
+    scheduleMuteExpiry();
     queueRender("all");
   } catch {
     /* prefs не критичны — остаёмся на 'all' */
   }
 }
 
+export async function muteChannel(channelId: string, minutes: number): Promise<void> {
+  const user = uiContext.state.me?.id;
+  try {
+    const mute = await uiContext.httpClient.put<ChannelMute>(
+      `/api/v1/channels/${channelId}/mute`, { minutes },
+    );
+    if (user !== uiContext.state.me?.id) return;
+    prefsRevision++;
+    const prefs = uiContext.state.notifPrefs;
+    (prefs.mutes ??= {})[channelId] = mute;
+    if (mute.level) prefs.channels[channelId] = mute.level;
+    else delete prefs.channels[channelId];
+    scheduleMuteExpiry();
+  } catch (err) {
+    uiContext.state.status = describeError(err);
+  }
+  render();
+}
+
 export async function setChannelNotifLevel(
   channelId: string,
   level: NotifLevel | "",
 ): Promise<void> {
+  const user = uiContext.state.me?.id;
   try {
     await uiContext.httpClient.put(
       `/api/v1/channels/${channelId}/notification-pref`,
       { level },
     );
+    if (user !== uiContext.state.me?.id) return;
+    prefsRevision++;
+    delete uiContext.state.notifPrefs.mutes?.[channelId];
+    scheduleMuteExpiry();
     if (level === "") delete uiContext.state.notifPrefs.channels[channelId];
     else uiContext.state.notifPrefs.channels[channelId] = level;
     render();
@@ -653,11 +711,14 @@ export async function setWorkspaceNotifLevel(
   workspaceId: string,
   level: NotifLevel | "",
 ): Promise<void> {
+  const user = uiContext.state.me?.id;
   try {
     await uiContext.httpClient.put(
       `/api/v1/workspaces/${workspaceId}/notification-pref`,
       { level },
     );
+    if (user !== uiContext.state.me?.id) return;
+    prefsRevision++;
     if (level === "") delete uiContext.state.notifPrefs.workspaces[workspaceId];
     else uiContext.state.notifPrefs.workspaces[workspaceId] = level;
     render();
@@ -908,7 +969,7 @@ export function handleIncomingNotification(p: {
   kind: NotificationItem["kind"];
   createdAt: string;
   payload: NotificationPayload;
-}): void {
+}, replayed = false): void {
   // Дедуп: если уже видели (мульти-сессия одного юзера) — игнорируем.
   if (wasThreadDeleted(p.payload.channelId) || uiContext.state.notifications.some((n) => n.id === p.id)) return;
   const item: NotificationItem = {
@@ -926,37 +987,50 @@ export function handleIncomingNotification(p: {
   uiContext.state.notifications = [item, ...uiContext.state.notifications];
   if (inActiveChannel) void markNotificationRead(item);
   render();
-  if (!inActiveChannel) {
+  if (!inActiveChannel && !replayed) {
     maybeShowBrowserNotification(item);
   }
 }
 
+// В WebView окно за другой программой остаётся visible.
+function inBackground(): boolean {
+  return typeof document !== "undefined" &&
+    (document.visibilityState === "hidden" || document.hasFocus?.() === false);
+}
+
 // Ordinary posts have no notification.created event. Pings and replies use
 // the server's event exclusively, including its @here eligibility checks.
-export function maybePlayIncomingMessage(channelId: string, message: Message): void {
-  const {me, dms} = uiContext.state;
-  if (typeof document === "undefined" || document.visibilityState !== "hidden" ||
+export function maybePlayIncomingMessage(channelId: string, message: Message, workspaceId?: string): void {
+  const {me, dms, channels, blockedIds} = uiContext.state;
+  if (!inBackground() || blockedIds?.has(message.authorId) ||
       !me || me.presenceMode === "dnd" || message.authorId === me.id ||
       message.kind && message.kind !== "user" || message.mentions?.includes(me.id) ||
       message.mentionEveryone || message.replyTo?.authorId === me.id ||
-      channelNotifLevel(channelId) !== "all") return;
+      channelNotifLevel(channelId, workspaceId) !== "all") return;
   const event = dms.some(dm => dm.channelId === channelId) ? "direct" : "message";
   playNotificationSound(undefined, event, channelId, message.id);
+  if (!getNotificationSettings().desktopEnabled) return;
+  const channel = channels.find(ch => ch.id === channelId);
+  const actor = describePeer(message.authorId);
+  const title = channel?.name ? `${actor} · #${channel.name}` : actor;
+  // Содержимое обычных сообщений не выводим на заблокированный экран.
+  void showDesktopNotification(title, t(event === "direct" ? "notif.direct" : "notif.new"), message.id, () => {
+    if (uiContext.state.me?.id !== me.id) return;
+    uiContext.state.modal = null;
+    void openNotificationTarget(channelId, workspaceId ?? channel?.workspaceId, message.id);
+  });
 }
 
-// Браузерное уведомление показываем ТОЛЬКО когда окно неактивно
-// (document.hidden). Когда юзер активен — обновится badge + dropdown,
-// дёргать системный popup незачем.
 export function maybeShowBrowserNotification(item: NotificationItem): void {
-  if (typeof document !== "undefined" && document.visibilityState !== "hidden")
-    return;
+  if (!inBackground()) return;
   // H.8: DnD — пользователь явно попросил не беспокоить. Подавляем
   // системные popup'ы. Badge + dropdown в UI всё равно обновятся.
   if (uiContext.state.me?.presenceMode === "dnd") return;
   // Замьюченный канал — не дёргаем системное уведомление даже на mention.
   // Звонки (call_incoming) приходят без channelId, их не глушим.
   const chId = item.payload.channelId;
-  if (chId && isChannelMuted(chId)) return;
+  if (chId && channelNotifLevel(chId, item.payload.workspaceId) === "none") return;
+  if (item.payload.actorId && uiContext.state.blockedIds?.has(item.payload.actorId)) return;
   // I.8: глобальные настройки. desktopEnabled = false — не дёргаем popup,
   // но звук всё равно проигрываем (если включён). muteEveryone — глушим
   // и popup и звук для массовых пингов.
@@ -1617,8 +1691,10 @@ export async function openNotification(item: NotificationItem): Promise<void> {
     if (item.payload.actorId) await openDMWith({userId:item.payload.actorId});
     return;
   }
-  const targetChannel = item.payload.channelId;
-  const targetWorkspace = item.payload.workspaceId;
+  await openNotificationTarget(item.payload.channelId, item.payload.workspaceId, item.payload.messageId);
+}
+
+async function openNotificationTarget(targetChannel?: string, targetWorkspace?: string, messageID?: string): Promise<void> {
   // DM-канал — workspaceId payload пустой, channelId есть. Выходим из
   // ws-режима в DM-режим и убеждаемся что state.dms загружен (иначе
   // selectChannel сработает, но имена peer'ов покажутся как uuid и
@@ -1634,7 +1710,6 @@ export async function openNotification(item: NotificationItem): Promise<void> {
     if (targetChannel && targetChannel !== uiContext.state.selectedChannelId) await selectChannel(targetChannel);
     else render();
   }
-  const messageID = item.payload.messageId;
   if (messageID && targetChannel === uiContext.state.selectedChannelId) await jumpToMessage(messageID);
 }
 

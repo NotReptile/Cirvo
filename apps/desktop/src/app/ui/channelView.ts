@@ -194,8 +194,8 @@ export function renderChannelCategory(
   const collapseGlyph = category ? (isCollapsed ? "▸" : "▾") : "";
   const items = visibleChannels
     .map((ch) => {
-      const unread = uiContext.state.unread[ch.id] ?? 0;
       const muted = isChannelMuted(ch.id);
+      const unread = muted ? 0 : uiContext.state.unread[ch.id] ?? 0;
       const cls = [
         ch.id === uiContext.state.selectedChannelId ? "active" : "",
         unread > 0 ? "has-unread" : "",

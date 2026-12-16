@@ -320,10 +320,11 @@ name is shared across languages and channels and can contain up to 32
 characters. Clear the field to restore the default name, Lyra. Renaming
 preserves the queue.
 
-Choose the music bot's banner in the same panel. **Vinyl** and **Orbit**
-are static. **Spectrum** and **Wave** use the audio the client already
-receives. Changing the banner keeps the queue intact and requires no
-additional audio streams or environment variables.
+The instance owner can change each bot’s avatar and banner independently
+under **Admin panel → Bots**. The assistant has **Valley** and **Northern Lights**.
+Lyra has two still scenes, **Observatory** and **Sunset Clouds**. **Constellation**
+and **Solar Wind** respond to audio the client already receives. Changing the
+artwork keeps the queue intact. Custom images use the existing attachment store.
 
 When the last listener leaves, the bot keeps the queue and playback position
 for three minutes. Returning before the deadline resumes playback. A manual
@@ -710,6 +711,12 @@ Update clients separately as described in the
    records thread creators and restores them for existing threads when the
    creation message is still available. Apply `000070` before starting
    the updated `core-api`. It adds the music bot banner, defaulting to `vinyl`.
+   Apply `000071` before updating `core-api` and `worker`. This migration
+   adds a channel mute expiry and preserves inherited settings during a mute.
+   Update both services together so background notifications honor the expiry.
+   For bot artwork, also apply `000072` before updating both services.
+   The new worker protects assigned bot images from automatic cleanup.
+   The migration preserves Lyra’s current selection, including both live effects.
 2. If online music search is enabled, update `music-search` first using
    the [external catalog instructions](#search-external-music-catalogs).
    Then update `core-api`, `sfu`, `realtime` and `worker` with the same

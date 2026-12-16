@@ -1,5 +1,6 @@
 // xcap перечисляет источники для выбора окна или монитора. На Windows
-// захват и JPEG-кодирование работают параллельно на двух DIB-поверхностях.
+// основной захват использует DXGI и Windows Graphics Capture. Здесь остаётся
+// совместимый путь с параллельным JPEG-кодированием на DIB-поверхностях.
 // Остальные платформы получают кадры через xcap.
 // WebView ждёт на Condvar следующий кадр по номеру и получает бинарный
 // ответ IPC для MediaStreamTrackGenerator. Через 5 с без чтения сессия
@@ -163,7 +164,17 @@ pub async fn screen_capture_frame(
     id: String,
     quality: Option<u8>,
     fps: Option<u32>,
+    pid: Option<u32>,
 ) -> Result<tauri::ipc::Response, String> {
+    #[cfg(target_os = "windows")]
+    if let Some(raw) = id.strip_prefix("window:") {
+        let hwnd = raw.parse::<u32>().map_err(|_| "invalid window")?;
+        if pid.is_none() || crate::screen_audio::window_pid(hwnd) != pid {
+            return Err("selected window closed".into());
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = pid;
     let q = quality.unwrap_or(70).clamp(20, 95);
     let fps = fps.unwrap_or(15).clamp(1, 60);
     let bytes = tauri::async_runtime::spawn_blocking(move || next_frame(&id, q, fps))

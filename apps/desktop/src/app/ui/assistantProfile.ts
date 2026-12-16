@@ -6,8 +6,10 @@ import { uiContext } from "../state";
 import { escapeHtml } from "../util/html";
 import { resetAssistantActivity } from "./assistantActivity";
 import { loadMembers } from "./loadMembers";
+import type { AssistantArtwork } from "../types";
+import { setBotArtwork } from "./botArtwork";
 
-export interface AssistantStatus {
+export interface AssistantStatus extends AssistantArtwork {
   enabled: boolean;
   state: "online" | "ready" | "idle" | "loading" | "unloading" | "unavailable" | "available";
   activeModel?: string;
@@ -86,6 +88,9 @@ export async function refreshAssistant(): Promise<void> {
   try {
     const value = await uiContext.httpClient.get<AssistantStatus>("/api/v1/server/assistant/status");
     if (request !== sequence || scope() !== account) return;
+    if (typeof value?.enabled === "boolean") {
+      setBotArtwork("assistant", value.assistantAvatarMediaId, value.assistantBannerMediaId, value.assistantBanner);
+    }
     if (value?.enabled === true) {
       current = Object.hasOwn(states, value.state) ? value : { enabled: true, state: "unavailable" };
     } else {
@@ -151,6 +156,7 @@ export function syncAssistant(): void {
     }
     identity = account;
     current = disabled;
+    setBotArtwork("assistant");
     resetAssistantActivity();
     document.removeEventListener("visibilitychange", onVisibilityChange);
     if (account) document.addEventListener("visibilitychange", onVisibilityChange);

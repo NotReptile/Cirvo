@@ -66,10 +66,13 @@ func TestAssistantLifecycleOwnershipAndPublicStatus(t *testing.T) {
 		_, _ = db.Exec(context.Background(), `update server_settings
 			set assistant_enabled = $1, assistant_endpoint = $2, assistant_model = $3,
 			    assistant_provider = $4, assistant_models = $5::jsonb, music_bot_name = $6,
-			    music_auto_save = $7, music_show_uploader = $8, music_bot_banner = $9 where id`,
+			    music_auto_save = $7, music_show_uploader = $8, music_bot_banner = $9, assistant_banner = $10,
+			    assistant_avatar_media_id = $11::text::uuid, assistant_banner_media_id = $12::text::uuid,
+			    music_bot_avatar_media_id = $13::text::uuid, music_bot_banner_media_id = $14::text::uuid where id`,
 			original.AssistantEnabled, original.AssistantEndpoint, original.AssistantModel,
 			original.AssistantProvider, original.AssistantModels, original.MusicBotName,
-			original.MusicAutoSave, original.MusicShowUploader, original.MusicBotBanner)
+			original.MusicAutoSave, original.MusicShowUploader, original.MusicBotBanner, original.AssistantBanner,
+			original.AssistantAvatarMediaID, original.AssistantBannerMediaID, original.MusicBotAvatarMediaID, original.MusicBotBannerMediaID)
 	}()
 	exec(`update server_settings set assistant_enabled = false, assistant_endpoint = '', assistant_model = '',
 		assistant_provider = 'chat_completions', assistant_models = '[]'::jsonb where id`)
@@ -100,7 +103,7 @@ func TestAssistantLifecycleOwnershipAndPublicStatus(t *testing.T) {
 	}))
 	defer provider.Close()
 	logger := slog.New(slog.NewTextHandler(t.Output(), nil))
-	m := NewModule(db, serversettings.NewProvider(db), nil, assistant.New(db, provider.URL, "", logger), logger)
+	m := NewModule(db, serversettings.NewProvider(db), nil, assistant.New(db, provider.URL, "", logger), nil, logger)
 
 	call := func(handler http.HandlerFunc, user uuid.UUID, method, path string, body any) *httptest.ResponseRecorder {
 		payload, _ := json.Marshal(body)
@@ -135,10 +138,35 @@ func TestAssistantLifecycleOwnershipAndPublicStatus(t *testing.T) {
 	banner = "spectrum"
 	next.MusicAutoSave, next.MusicShowUploader = &enabled, &enabled
 	next.MusicCacheAvailable = true
+	var testImages []uuid.UUID
+	defer func() {
+		_, _ = db.Exec(context.Background(), `delete from media_objects where id = any($1)`, testImages)
+	}()
+	image := func(uploader uuid.UUID, mime string) *string {
+		id := uuid.New()
+		exec(`insert into media_objects(id, object_key, bucket, content_type, size_bytes, uploaded_by_user_id)
+			values ($1, $2, 'test', $3, 1, $4)`, id, id.String(), mime, uploader)
+		testImages = append(testImages, id)
+		value := id.String()
+		return &value
+	}
+	next.AssistantAvatarMediaID = image(member, "image/png")
+	requireStatus(call(m.handleUpdateBots, *owner, http.MethodPut, "/", next), http.StatusBadRequest)
+	next.AssistantAvatarMediaID = image(*owner, "text/plain")
+	requireStatus(call(m.handleUpdateBots, *owner, http.MethodPut, "/", next), http.StatusBadRequest)
+	aurora := "aurora"
+	next.AssistantBanner = &aurora
+	next.AssistantAvatarMediaID = image(*owner, "image/png")
+	next.AssistantBannerMediaID = image(*owner, "image/webp")
+	next.MusicBotAvatarMediaID = image(*owner, "image/gif")
+	next.MusicBotBannerMediaID = image(*owner, "image/jpeg")
+	ids := next.ImageIDs()
 	requireStatus(call(m.handleUpdateBots, *owner, http.MethodPut, "/", next), http.StatusOK)
 	// Older clients can change unrelated settings without resetting the library.
 	next.MusicBotName = nil
 	next.MusicBotBanner = nil
+	next.AssistantArtwork = serversettings.AssistantArtwork{}
+	next.MusicArtwork = serversettings.MusicArtwork{}
 	next.MusicAutoSave, next.MusicShowUploader = nil, nil
 	requireStatus(call(m.handleUpdateBots, *owner, http.MethodPut, "/", next), http.StatusOK)
 	var saved serversettings.Bots
@@ -149,6 +177,27 @@ func TestAssistantLifecycleOwnershipAndPublicStatus(t *testing.T) {
 	}
 	if saved.MusicBotBanner == nil || *saved.MusicBotBanner != "spectrum" {
 		t.Fatal("old client lost the customized music banner")
+	}
+	for i, id := range saved.ImageIDs() {
+		if id == nil || *id != *ids[i] {
+			t.Fatalf("old client lost bot image %d", i)
+		}
+	}
+	if saved.AssistantBanner == nil || *saved.AssistantBanner != aurora {
+		t.Fatal("old client lost the assistant preset")
+	}
+	public := call(m.handleAssistantStatus, member, http.MethodGet, "/", nil)
+	requireStatus(public, http.StatusOK)
+	if !bytes.Contains(public.Body.Bytes(), []byte(*ids[0])) || !bytes.Contains(public.Body.Bytes(), []byte(*ids[1])) ||
+		bytes.Contains(public.Body.Bytes(), []byte(*ids[2])) || bytes.Contains(public.Body.Bytes(), []byte("assistantEndpoint")) {
+		t.Fatal("unexpected assistant artwork or private fields in status")
+	}
+	next.MusicBotAvatarMediaID = new(string)
+	requireStatus(call(m.handleUpdateBots, *owner, http.MethodPut, "/", next), http.StatusOK)
+	reloaded, err := serversettings.LoadBots(ctx, db)
+	if err != nil || reloaded.MusicBotAvatarMediaID != nil || reloaded.MusicBotBannerMediaID == nil ||
+		*reloaded.MusicBotBannerMediaID != *ids[3] || reloaded.AssistantAvatarMediaID == nil || *reloaded.AssistantAvatarMediaID != *ids[0] {
+		t.Fatal("reset must only clear the selected bot image")
 	}
 	if saved.MusicCacheAvailable || saved.MusicAutoSave == nil || !*saved.MusicAutoSave ||
 		saved.MusicShowUploader == nil || !*saved.MusicShowUploader {

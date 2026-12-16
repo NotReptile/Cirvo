@@ -130,6 +130,18 @@ pub(super) fn stream(source: super::Source, session: &super::Session) {
             }
         });
         super::capture_at_requested_rate(session, |quality| {
+            // A fullscreen switch can minimize a window for much longer than
+            // the failure retry budget. Don't capture another window or publish
+            // duplicate frames while waiting for this same process to return.
+            if let Target::Window { hwnd, pid } = capture.target {
+                if crate::screen_audio::window_pid(hwnd as usize as u32) != Some(pid) {
+                    return Err("window closed".into());
+                }
+                if unsafe { IsIconic(hwnd) } != 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    return Ok(());
+                }
+            }
             if capture.surface.is_none() {
                 capture.surface = spare.try_recv().ok();
             }

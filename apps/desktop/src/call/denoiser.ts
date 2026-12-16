@@ -1,4 +1,5 @@
 import { t } from "../app/i18n";
+import { activeProcessing, changeMicProcessing, type MicProcessing } from "./micProcessing";
 import { getVoiceSettings, subscribeVoiceSettings, type DenoiserMode, type VoiceSettings } from "./voiceSettings";
 
 // Keep the sender's track stable while changing filters. Muting, PTT, SFU
@@ -73,6 +74,15 @@ export async function wrapMicStream(raw: MediaStream, notify?: (message: string)
     let disposed = false;
     const loaded = new Set<Filter>();
     let last = getVoiceSettings();
+    const processing = (settings: VoiceSettings, fallback = false): MicProcessing => ({
+      noiseSuppression: fallback || settings.denoiserMode === "browser" || settings.denoiserMode === "cirvo-aggressive",
+      echoCancellation: settings.echoCancellation,
+      autoGainControl: settings.autoGainControl,
+    });
+    let applied = processing(last);
+    const warn = () => {
+      if (!disposed) notify?.(t(mic.readyState === "ended" ? "vs.dn.inputLost" : "vs.dn.failed"));
+    };
     const micGain = () => Math.min(2, Math.max(0, last.micGain ?? 1));
     level.gain.value = micGain();
     let revision = 0;
@@ -90,11 +100,12 @@ export async function wrapMicStream(raw: MediaStream, notify?: (message: string)
       node = undefined;
       activeFilter = null;
     };
-    const refresh = async (version: number, initial = false) => {
+    let pending = Promise.resolve();
+    const refresh = async (version: number, fallback = false) => {
       const stale = () => disposed || version !== revision;
       if (stale()) return;
       const s = last;
-      const requested = filterFor(s.denoiserMode);
+      const requested = fallback ? null : filterFor(s.denoiserMode);
       if (requested && requested !== activeFilter) {
         try {
           const [lib, url, wasmBinary] = await Promise.all([
@@ -119,7 +130,10 @@ export async function wrapMicStream(raw: MediaStream, notify?: (message: string)
             if (node !== next || disposed) return;
             disconnectFilter();
             mix();
-            notify?.(t("vs.dn.rejoin"));
+            if (filterFor(last.denoiserMode) !== requested) return;
+            notify?.(t("vs.dn.fallback"));
+            const retry = ++revision;
+            pending = pending.then(() => refresh(retry, true)).catch(warn);
           };
           node.channelCount = 1;
           node.channelCountMode = "explicit";
@@ -130,49 +144,36 @@ export async function wrapMicStream(raw: MediaStream, notify?: (message: string)
           notify?.(t("vs.dn.fallback"));
         }
       }
-      const noiseSuppression = s.denoiserMode === "browser" || s.denoiserMode === "cirvo-aggressive" || (!!requested && !node);
-      if (!initial || (requested && !node)) {
-        const flags = { noiseSuppression, echoCancellation: s.echoCancellation, autoGainControl: s.autoGainControl };
-        const matches = (settings: MediaTrackSettings) => Object.entries(flags).every(([k, v]) => {
-          const actual = settings[k as keyof typeof flags];
-          return typeof actual !== "boolean" || actual === v;
-        });
-        let replacement: MediaStream | undefined;
+      const flags = processing(s, fallback || (!!requested && !node));
+      const unresolved = await changeMicProcessing(mic, applied, flags, stale, (replacement, track) => {
+        const next = ctx.createMediaStreamSource(replacement);
         try {
-          const { deviceId } = mic.getSettings();
-          await mic.applyConstraints({ ...mic.getConstraints(), ...flags }).catch(() => {});
-          // Chromium can accept applyConstraints without changing the DSP.
-          // Reopen only the same input. Keep the published track and its mute gate.
-          if (!stale() && !matches(mic.getSettings())) {
-            if (!deviceId || mic.readyState !== "live") throw new Error("Input unavailable");
-            replacement = await navigator.mediaDevices.getUserMedia({
-              audio: { ...flags, deviceId: { exact: deviceId } }, video: false,
-            });
-            if (stale()) return;
-            const track = replacement.getAudioTracks()[0];
-            if (!track || track.getSettings().deviceId !== deviceId || !matches(track.getSettings())) {
-              throw new Error("Microphone settings unchanged");
-            }
-            const next = ctx.createMediaStreamSource(replacement);
-            next.connect(dry);
-            if (node) next.connect(node);
-            source.disconnect();
-            source = next;
-            mic.stop();
-            mic = track;
-            replacement = undefined;
-          }
-        } catch {
-          if (!stale()) notify?.(t("vs.dn.rejoin"));
-        } finally {
-          replacement?.getTracks().forEach(track => track.stop());
+          next.connect(dry);
+          if (node) next.connect(node);
+        } catch (error) {
+          next.disconnect();
+          throw error;
         }
+        source.disconnect();
+        source = next;
+        mic = track;
+      });
+      if (stale()) {
+        // Уже запущенный applyConstraints мог успеть изменить вход.
+        // Следующая задача должна проверить этот результат, даже при A → B → A.
+        if (!disposed) applied = activeProcessing(mic.getSettings(), flags);
+        return;
       }
-      if (stale()) return;
+      applied = flags;
+      if (mic.readyState === "ended") warn();
+      else if (unresolved.length) {
+        const labels = { noiseSuppression: "vs.dn.native", echoCancellation: "vs.ec", autoGainControl: "vs.agc" };
+        notify?.(t("vs.dn.unchanged", { setting: unresolved.map(key => t(labels[key])).join(", ") }));
+      }
       if (!requested) disconnectFilter();
       mix();
     };
-    let pending = refresh(revision, true);
+    pending = refresh(revision);
     const unsubscribe = subscribeVoiceSettings((s: VoiceSettings) => {
       const previous = last;
       last = s;
@@ -180,9 +181,7 @@ export async function wrapMicStream(raw: MediaStream, notify?: (message: string)
       if (s.denoiserMode !== previous.denoiserMode || s.echoCancellation !== previous.echoCancellation ||
           s.autoGainControl !== previous.autoGainControl) {
         const version = ++revision;
-        pending = pending.then(() => refresh(version)).catch(() => {
-          if (!disposed) notify?.(t("vs.dn.rejoin"));
-        });
+        pending = pending.then(() => refresh(version)).catch(warn);
       } else if (s.denoiserIntensity !== previous.denoiserIntensity) mix();
     });
     await pending;

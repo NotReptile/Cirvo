@@ -46,16 +46,23 @@ export class StagedImage {
 
   dispose(): void { this.cache.clear(); }
 
-  async publish<T>(
-    client: typeof uiContext.httpClient, path: string, active: () => boolean,
-    body: (mediaId: string) => Record<string, string> = mediaId => ({ mediaId }),
-  ): Promise<T | undefined> {
+  // Several images can be committed together by one settings request.
+  async upload(client: typeof uiContext.httpClient, active: () => boolean): Promise<string | undefined> {
+    if (!active()) return;
     if (!this.uploadId) {
       const upload = await client.uploadFile<PendingUpload>("/api/v1/uploads", this.file);
       if (!active()) return;
       this.uploadId = upload.id;
     }
-    const mediaId = this.uploadId;
+    return this.uploadId;
+  }
+
+  async publish<T>(
+    client: typeof uiContext.httpClient, path: string, active: () => boolean,
+    body: (mediaId: string) => Record<string, string> = mediaId => ({ mediaId }),
+  ): Promise<T | undefined> {
+    const mediaId = await this.upload(client, active);
+    if (!mediaId || !active()) return;
     try {
       const updated = await client.put<T>(path, body(mediaId));
       if (!active()) return;

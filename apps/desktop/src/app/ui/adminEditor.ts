@@ -8,7 +8,8 @@ import type { AdminBotsSettings, AdminState, ServerSettings } from "../types";
 import { botFields, pendingAdminChanges, readBots, readLimits } from "./adminDraft";
 import { refreshAssistant } from "./assistantProfile";
 import { attachModelControls } from "./assistantSettings";
-import { renderMusicBanner } from "./musicIdentity";
+import { attachBotArtwork, chooseBotPreset, discardBotImages, uploadBotImages } from "./adminBotArtwork";
+import { setBotArtwork } from "./botArtwork";
 import { updateMusicIdentity } from "./musicPlayer";
 import { formatBytesLarge } from "./adminDashboard";
 import { failedChanges, updateChangeBar } from "./settingsChanges";
@@ -24,6 +25,7 @@ export function currentAdmin(a: AdminState): () => boolean {
 
 export function resetAdminDraft(): void {
   const a = uiContext.state.admin;
+  discardBotImages(a.botsDraft);
   a.botsDraft = a.settingsDraft = a.settingsError = null;
 }
 
@@ -59,14 +61,15 @@ export function attachAdminEditor(): void {
     }, "admin-save-other-tab");
     return;
   }
-  const sync = () => {
+  const sync = (event?: Event) => {
     if (a.settingsSaving) return;
     if (a.tab === "settings" && a.settings) a.settingsDraft = readLimits(shell);
     if (a.tab === "bots" && a.bots) {
       a.botsDraft = readBots(shell, a.botsDraft ?? botFields(a.bots, a.onlineCatalogUrl));
-      const preview = shell.querySelector<HTMLElement>("[data-banner-preview]");
-      if (preview && preview.firstElementChild?.getAttribute("data-music-banner") !== a.botsDraft.musicBotBanner) {
-        preview.innerHTML = renderMusicBanner(a.botsDraft.musicBotBanner);
+      if (event?.target instanceof HTMLInputElement && event.target.type === "radio" && event.target.checked &&
+          event.type === "change") {
+        chooseBotPreset(a.botsDraft, event.target.name);
+        render();
       }
       const custom = shell.querySelector<HTMLElement>("[data-custom-catalog]");
       if (custom) {
@@ -77,7 +80,10 @@ export function attachAdminEditor(): void {
     }
     updateBar(a);
   };
-  if (a.tab === "bots" && a.bots) attachModelControls(shell);
+  if (a.tab === "bots" && a.bots) {
+    attachModelControls(shell);
+    attachBotArtwork(shell, a, currentAdmin(a), render);
+  }
   bindEvent(shell, "input", sync, "admin-fields-input");
   bindEvent(shell, "change", sync, "admin-fields-change");
   bindEvent(shell, "submit", event => {
@@ -184,10 +190,13 @@ export async function saveAdminChanges(): Promise<boolean> {
         a.settingsError = t("access.actionUnavailable");
         return false;
       }
+      if (!await uploadBotImages(a.botsDraft, bots, current) || !current()) return false;
       const value = await uiContext.httpClient.put<AdminBotsSettings>("/api/v1/server/bots", bots);
       if (!current()) return false;
       a.bots = value;
+      discardBotImages(a.botsDraft);
       a.botsDraft = null;
+      setBotArtwork("assistant", value.assistantAvatarMediaId, value.assistantBannerMediaId, value.assistantBanner);
       updateMusicIdentity(value);
       void refreshAssistant();
     }

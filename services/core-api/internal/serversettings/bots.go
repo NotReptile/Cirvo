@@ -24,7 +24,22 @@ type AssistantModel struct {
 	Label string `json:"label"`
 }
 
+// Only these public fields go to members via the status and music endpoints.
+// In settings updates nil preserves the selection, "" removes a custom image.
+type AssistantArtwork struct {
+	AssistantBanner        *string `json:"assistantBanner,omitempty"`
+	AssistantAvatarMediaID *string `json:"assistantAvatarMediaId,omitempty"`
+	AssistantBannerMediaID *string `json:"assistantBannerMediaId,omitempty"`
+}
+
+type MusicArtwork struct {
+	MusicBotAvatarMediaID *string `json:"musicBotAvatarMediaId,omitempty"`
+	MusicBotBannerMediaID *string `json:"musicBotBannerMediaId,omitempty"`
+}
+
 type Bots struct {
+	AssistantArtwork
+	MusicArtwork
 	AssistantEnabled    bool             `json:"assistantEnabled"`
 	AssistantEndpoint   string           `json:"assistantEndpoint"`
 	AssistantModel      string           `json:"assistantModel"`
@@ -45,11 +60,34 @@ func LoadBots(ctx context.Context, db *postgres.Pool) (Bots, error) {
 	err := db.QueryRow(ctx, `select assistant_enabled, assistant_endpoint, assistant_model,
 		assistant_provider, assistant_models,
 		music_enabled, music_bot_name, music_bot_banner, music_auto_save, music_show_uploader,
-		music_catalog_url, music_library_folder from server_settings where id = true`).Scan(
+		music_catalog_url, music_library_folder, assistant_banner,
+		assistant_avatar_media_id::text, assistant_banner_media_id::text,
+		music_bot_avatar_media_id::text, music_bot_banner_media_id::text
+		from server_settings where id = true`).Scan(
 		&s.AssistantEnabled, &s.AssistantEndpoint, &s.AssistantModel, &s.AssistantProvider, &s.AssistantModels,
 		&s.MusicEnabled, &s.MusicBotName, &s.MusicBotBanner, &s.MusicAutoSave, &s.MusicShowUploader,
-		&s.MusicCatalogURL, &s.MusicLibraryFolder)
+		&s.MusicCatalogURL, &s.MusicLibraryFolder, &s.AssistantBanner,
+		&s.AssistantAvatarMediaID, &s.AssistantBannerMediaID, &s.MusicBotAvatarMediaID, &s.MusicBotBannerMediaID)
 	return s, err
+}
+
+func (s Bots) ImageIDs() [4]*string {
+	return [4]*string{s.AssistantAvatarMediaID, s.AssistantBannerMediaID, s.MusicBotAvatarMediaID, s.MusicBotBannerMediaID}
+}
+
+func (s Bots) ValidateArtwork() error {
+	if s.AssistantBanner != nil && *s.AssistantBanner != "valley" && *s.AssistantBanner != "aurora" {
+		return errors.New("unknown assistant banner")
+	}
+	for _, value := range s.ImageIDs() {
+		if value == nil || *value == "" {
+			continue
+		}
+		if id, err := uuid.Parse(*value); err != nil || id == uuid.Nil || id.String() != *value {
+			return errors.New("invalid bot image")
+		}
+	}
+	return s.ValidateMusicBanner()
 }
 
 // Only built-in designs are valid. Older clients omit the field.
