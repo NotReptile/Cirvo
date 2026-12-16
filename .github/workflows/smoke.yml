@@ -10,9 +10,11 @@ jobs:
   smoke:
     runs-on: ubuntu-latest
 
+    # Общие адреса GitHub Actions попадают под лимит загрузок Docker Hub.
+    # Для тестов берём те же образы из кеша Google.
     services:
       postgres:
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16
         env:
           POSTGRES_DB: rucord
           POSTGRES_USER: rucord
@@ -26,7 +28,7 @@ jobs:
           --health-retries 20
 
       redis:
-        image: redis:7
+        image: mirror.gcr.io/library/redis:7
         ports:
           - 6379:6379
         options: >-
@@ -125,7 +127,7 @@ jobs:
         run: |
           docker run --rm --network=host \
             -v ${{ github.workspace }}/db/migrations:/migrations:ro \
-            migrate/migrate:v4.17.1 \
+            mirror.gcr.io/migrate/migrate:v4.17.1 \
             -path=/migrations \
             -database="postgres://rucord:rucord@127.0.0.1:5432/rucord?sslmode=disable" \
             up
