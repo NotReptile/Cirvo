@@ -67,6 +67,97 @@ test.beforeEach(async ({ page }) => {
   }, { source, destination, bot, own });
 });
 
+test.describe("music disconnect", () => {
+  const remove = `**/${source}/voice/disconnect`;
+  const roster = `**/${source}/voice/participants`;
+  const row = `[data-voice-inline-session="${bot}"]`;
+  test.beforeEach(async ({ page }) => {
+    await page.evaluate(source => {
+      const qa = (window as any).__CIRVO_QA__;
+      qa.capabilities.workspaceCapabilities.set("qa-ws", { mode: "known", actions: ["channel.view", "voice.disconnect_members"] });
+      qa.state().voicePeekAll[source] = qa.state().voiceSnapshot.participants.filter((p: any) => p.bot);
+      qa.render();
+    }, source);
+  });
+
+  test("leaving before the reply and a delayed roster cannot restore the old tile", async ({ page }) => {
+    let finish!: () => void;
+    const reply = new Promise<void>(resolve => { finish = resolve; });
+    await page.route(remove, async route => { await reply; await route.fulfill({ status: 204 }); });
+    const request = page.waitForRequest(remove);
+    await page.locator(row).click({ button: "right" });
+    await page.locator('[data-member-action="disconnect"]').click();
+    expect((await request).postDataJSON()).toEqual({ userId: "qa-music-user", sessionId: bot, membershipId: "qa-music-membership" });
+    const stale = await page.evaluate(source => {
+      const qa = (window as any).__CIRVO_QA__;
+      qa.state().voiceSnapshot = null;
+      qa.state().memberMenu = null;
+      qa.render();
+      return qa.state().voicePeekAll[source];
+    }, source);
+    let release!: () => void;
+    const snapshot = new Promise<void>(resolve => { release = resolve; });
+    await page.route(roster, async route => { await snapshot; await route.fulfill({ json: { items: stale } }); });
+    const reading = page.waitForRequest(roster);
+    const done = page.evaluate(async source => {
+      const path = "/src/app/ui/voicePeeks.ts";
+      await (await import(path)).loadVoicePeek("qa-ws", source);
+    }, source);
+    await reading;
+    finish();
+    await expect(page.locator(row)).toHaveCount(0);
+    release();
+    await done;
+    await expect(page.locator(row)).toHaveCount(0);
+    await expect(page.locator(".music-tile")).toHaveCount(0);
+  });
+
+  for (const status of [403, 409]) {
+    test(`an unresolved ${status} leaves the participant visible and reports the error`, async ({ page }) => {
+      const current = await page.evaluate(source => {
+        const qa = (window as any).__CIRVO_QA__;
+        qa.state().voiceSnapshot = null;
+        qa.render();
+        return qa.state().voicePeekAll[source];
+      }, source);
+      let reads = 0;
+      await page.route(roster, route => {
+        reads++;
+        return route.fulfill({ json: { items: current } });
+      });
+      await page.route(remove, route => route.fulfill({
+        status, json: { error: { code: status === 409 ? "conflict" : "forbidden", message: "disconnect refused" } },
+      }));
+      await page.locator(row).click({ button: "right" });
+      await page.locator('[data-member-action="disconnect"]').click();
+      await expect.poll(() => page.evaluate(() => (window as any).__CIRVO_QA__.state().status)).toContain("disconnect refused");
+      await expect(page.locator(row)).toBeVisible();
+      expect(reads).toBe(status === 409 ? 1 : 0);
+    });
+  }
+
+  test("a conflict refreshes the room without kicking a replacement", async ({ page }) => {
+    const replacement = await page.evaluate(source => {
+      const qa = (window as any).__CIRVO_QA__;
+      qa.state().voiceSnapshot = null;
+      qa.render();
+      return { ...qa.state().voicePeekAll[source][0], sessionId: "next", membershipId: "next" };
+    }, source);
+    let requests = 0;
+    await page.route(roster, route => route.fulfill({ json: { items: [replacement] } }));
+    await page.route(remove, route => {
+      requests++;
+      return route.fulfill({ status: 409, json: { error: { code: "conflict", message: "old membership" } } });
+    });
+    await page.locator(row).click({ button: "right" });
+    await page.locator('[data-member-action="disconnect"]').click();
+    await expect(page.locator('[data-voice-inline-session="next"]')).toBeVisible();
+    await expect(page.locator(row)).toHaveCount(0);
+    await expect(page.getByText(/old membership/)).toHaveCount(0);
+    expect(requests).toBe(1);
+  });
+});
+
 test("a listener can see the configured banner without joining and a stale response cannot override a save", async ({page}) => {
   let release!: () => void;
   const delayed = new Promise<void>(resolve => { release = resolve; });
@@ -120,6 +211,34 @@ test("a listener can see the configured banner without joining and a stale respo
   await expect(profile.locator(".music-banner")).toHaveAttribute("data-music-banner", "orbit");
   await expect(tile).toHaveAttribute("data-music-banner", "orbit");
   await expect(profile.locator("[data-music-open]")).toBeVisible();
+});
+
+test("saved music images reach listeners without animating a custom background", async ({page}) => {
+  await page.route("**/api/v1/media/*", route => route.fulfill({path: "src/assets/bots/cirvo-valley.webp", contentType:"image/webp"}));
+  await expect(page.locator(".music-launch:visible").first()).toBeVisible();
+  await page.evaluate(async () => {
+    const mod = "/src/app/ui/musicIdentity.ts";
+    (await import(mod)).setMusicBotBanner("wave", { musicBotAvatarMediaId:"avatar", musicBotBannerMediaId:"cover" });
+    await (window as any).__musicTest.tone();
+  });
+  const tile = page.locator(".music-tile");
+  const sidebar = page.locator(`[data-voice-inline-session="${bot}"]`);
+  await expect(sidebar.locator(".music-avatar")).toHaveAttribute("data-banner-loaded", "avatar");
+  await expect(tile.locator(".music-avatar")).toHaveCSS("background-image", /blob:/);
+  await expect(tile.locator(".music-photo")).toHaveAttribute("data-banner-loaded", "cover");
+  await expect(tile.locator(".music-banner")).not.toHaveAttribute("data-music-channel");
+  await sidebar.locator(".voice-inline-profile").click();
+  const profile = page.locator(".music-profile");
+  await expect(profile.locator(".music-avatar")).toHaveCSS("background-image", /blob:/);
+  await expect(profile.locator(".music-photo")).toHaveCSS("background-image", /blob:/);
+  await expect(page.locator(".music-light")).toHaveCount(0);
+  await page.evaluate(async () => {
+    const mod = "/src/app/ui/musicIdentity.ts";
+    (await import(mod)).setMusicBotBanner("wave");
+  });
+  await expect(profile.locator(".music-banner")).toHaveAttribute("data-playing", "");
+  await expect(tile.locator(".music-avatar")).toHaveCSS("background-image", /lyra-avatar.*\.webp/);
+  await expect(sidebar.locator(".music-avatar")).toHaveCSS("background-image", /lyra-avatar.*\.webp/);
 });
 
 test("the Windows participant preview follows the pointer, never intercepts the drop and clears on cancellation", async ({page}) => {
@@ -295,8 +414,8 @@ test("music profile and gain scale work on the routed Web Audio signal", async (
   await sidebar.locator(".voice-inline-profile").click();
   const profile = page.locator(".music-profile");
   await expect(profile.locator("[data-music-name]")).toHaveText("Lyra");
-  await expect(profile.locator(".music-avatar")).toHaveCSS("background-image", /lyra\.svg|data:image\/svg/);
-  await expect(profile.locator('.user-profile-banner [data-music-banner="vinyl"]')).toHaveCSS("background-image", /musicLyraBanner\.svg|data:image\/svg/);
+  await expect(profile.locator(".music-avatar")).toHaveCSS("background-image", /lyra-avatar.*\.webp/);
+  await expect(profile.locator('.user-profile-banner [data-music-banner="vinyl"]')).toHaveCSS("background-image", /lyra-observatory.*\.webp/);
   await expect(profile.getByRole("button", {name: "Заглушить для себя"})).toBeVisible();
   await profile.screenshot({path:testInfo.outputPath("lyra-profile.png"), animations: "disabled"});
   const slider = profile.locator('input[type="range"]');
@@ -331,6 +450,35 @@ test("music profile and gain scale work on the routed Web Audio signal", async (
   expect(await profile.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThan(2);
 });
 
+test("the music avatar stays centered over the landscape across all presets", async ({page}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.locator(".music-launch:visible").first()).toBeVisible();
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().voiceSnapshot.participants.length = 2;
+    qa.render();
+  });
+  const tile = page.locator(".music-tile");
+  await expect.poll(async () => (await tile.boundingBox())!.width).toBeGreaterThan(360);
+  for (const [id, file] of [["vinyl","observatory"], ["orbit","clouds"], ["spectrum","constellation"], ["wave","solar-wind"]]) {
+    await page.evaluate(async selection => {
+      const mod = "/src/app/ui/musicIdentity.ts";
+      (await import(mod)).setMusicBotBanner(selection);
+    }, id);
+    const artwork = tile.locator(".music-banner");
+    await expect(artwork).toHaveAttribute("data-music-banner", id!);
+    const avatar = tile.locator(".music-avatar");
+    await expect(avatar).toHaveCSS("background-image", /lyra-avatar.*\.webp/);
+    await expect(artwork).toHaveCSS("background-size", "cover");
+    await expect(artwork).not.toHaveAttribute("data-playing", "");
+    const pic = (await avatar.boundingBox())!;
+    const box = (await artwork.boundingBox())!;
+    expect(Math.abs(pic.x + pic.width / 2 - box.x - box.width / 2)).toBeLessThan(1.5);
+    expect(Math.abs(pic.y + pic.height / 2 - box.y - box.height / 2)).toBeLessThan(1.5);
+    await tile.screenshot({path:testInfo.outputPath("call-" + file + ".png")});
+  }
+});
+
 test("music artwork follows real audio only in visible, animated surfaces", async ({page}, testInfo) => {
   const tile = page.locator(`[data-voice-tile="${bot}"]`);
   const sidebar = page.locator(`[data-voice-inline-session="${bot}"]`);
@@ -343,9 +491,15 @@ test("music artwork follows real audio only in visible, animated surfaces", asyn
   await expect(page.locator(".music-launch:visible").first()).toBeVisible();
   await setBanner("spectrum");
   await expect(banner).toHaveAttribute("data-music-banner", "spectrum");
-  const shape = () => banner.locator("path").last().evaluate(p => getComputedStyle(p).d);
-  const idle = await shape();
-  expect(idle).toMatch(/^path/);
+  await expect(banner.locator("svg, path")).toHaveCount(0);
+  await expect(banner.locator(".music-light")).toHaveCount(3);
+  const lights = () => banner.locator(".music-light").evaluateAll(items =>
+    items.map(el => Number(getComputedStyle(el).opacity)));
+  const idle = await lights();
+  const dominant = async () => {
+    const levels = await lights();
+    return levels.indexOf(Math.max(...levels));
+  };
   await page.evaluate(async () => {
     const fixture = (window as any).__musicTest;
     fixture.reads = 0;
@@ -358,19 +512,22 @@ test("music artwork follows real audio only in visible, animated surfaces", asyn
     fixture.wave.frequency.value = 180;
   });
   const reads = () => page.evaluate(() => (window as any).__musicTest.reads);
+  await expect(banner).toHaveCSS("background-image", /lyra-observatory.*\.webp/);
   await expect.poll(reads).toBeGreaterThan(0);
-  await expect.poll(shape).not.toEqual(idle);
-  const peak = () => banner.evaluate(el => {
-    const heights = [...(el as HTMLElement).style.getPropertyValue("--music-path").matchAll(/V(\d+)/g)]
-      .map(m => Number(m[1]));
-    return heights.indexOf(Math.max(...heights)) / 2;
-  });
-  await expect.poll(peak).toBeGreaterThanOrEqual(0);
-  await expect.poll(peak).toBeLessThan(5);
+  await expect.poll(async () => (await lights())[0]).toBeGreaterThan(.6);
+  await expect.poll(dominant).toBe(0);
+  const still = await banner.locator(".music-low").boundingBox();
   await page.evaluate(() => (window as any).__musicTest.wave.frequency.value = 5200);
-  await expect.poll(peak).toBeGreaterThan(11);
+  await expect.poll(dominant).toBe(2);
+  await expect.poll(async () => (await lights())[2]).toBeGreaterThan(.7);
+  expect(await banner.locator(".music-low").boundingBox()).toEqual(still);
+  expect(await banner.locator(".music-high").evaluate(el => {
+    const style = getComputedStyle(el);
+    return style.transitionProperty === "opacity" && parseFloat(style.transitionDuration) >= .25;
+  })).toBe(true);
+  await tile.screenshot({path:testInfo.outputPath("lyra-constellation.png")});
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
-  await expect.poll(shape).toEqual(idle);
+  await expect.poll(lights).toEqual(idle);
   const frozen = await reads();
   await page.waitForTimeout(350);
   expect(await reads()).toBe(frozen);
@@ -391,34 +548,40 @@ test("music artwork follows real audio only in visible, animated surfaces", asyn
   await banner.evaluate(el => (el as HTMLElement).hidden = false);
   await expect.poll(reads).toBeGreaterThan(offscreen);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect.poll(shape).toEqual(idle);
+  await expect.poll(lights).toEqual(idle);
   await page.emulateMedia({ reducedMotion: "no-preference" });
   const motion = (gifAvatars: string) => page.evaluate(async gifAvatars => {
     (await import("/src/app/appearance.ts")).updateAppearance({ gifAvatars });
   }, gifAvatars);
   await motion("never");
-  await expect.poll(shape).toEqual(idle);
+  await expect.poll(lights).toEqual(idle);
   await page.mouse.move(8, 8);
   await motion("hover");
-  await expect.poll(shape).toEqual(idle);
+  await expect.poll(lights).toEqual(idle);
   await tile.hover();
-  await expect.poll(shape).not.toEqual(idle);
+  await expect.poll(lights).not.toEqual(idle);
   await page.mouse.move(8, 8);
-  await expect.poll(shape).toEqual(idle);
+  await expect.poll(lights).toEqual(idle);
   await motion("smart");
-  await expect.poll(shape).not.toEqual(idle);
+  await expect.poll(lights).not.toEqual(idle);
   await page.evaluate(() => (window as any).__musicTest.wave.frequency.value = 340);
   await setBanner("wave");
   await expect(banner).toHaveAttribute("data-music-banner", "wave");
   await expect(banner).toHaveAttribute("data-playing", "");
-  const wave = await shape();
-  await expect.poll(shape).not.toEqual(wave);
+  await expect.poll(dominant).toBe(1);
+  await expect(banner.locator(".music-mid")).toHaveCSS("mask-mode", /^luminance/);
+  await expect(banner.locator(".music-mid")).toHaveCSS("mask-image", /lyra-clouds.*\.webp/);
+  await expect(banner).toHaveCSS("background-image", /lyra-clouds.*\.webp/);
+  await tile.screenshot({path:testInfo.outputPath("lyra-solar-wind.png")});
   await sidebar.locator(".voice-inline-profile").click();
   const profile = page.locator(".music-profile");
   await expect(profile.locator(".music-banner")).toHaveAttribute("data-playing", "");
   await expect.poll(() => page.evaluate(() => {
     const live = [...document.querySelectorAll<HTMLElement>(".music-banner[data-playing]")];
-    return live.length === 2 && live[0].style.getPropertyValue("--music-path") === live[1].style.getPropertyValue("--music-path");
+    return live.length === 2 && ["low","mid","high"].every(name => {
+      const key = "--music-" + name;
+      return !!live[0].style.getPropertyValue(key) && live[0].style.getPropertyValue(key) === live[1].style.getPropertyValue(key);
+    });
   })).toBe(true);
   await profile.locator("[data-music-mute]").click();
   await expect(tile).not.toHaveClass(/speaking/);

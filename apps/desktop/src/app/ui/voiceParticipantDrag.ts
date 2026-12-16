@@ -32,8 +32,10 @@ function showPreview(element: HTMLElement, event: MouseEvent): HTMLElement {
   avatar.className = "avatar-pic";
   const original = element.querySelector(".avatar-pic");
   const image = original?.querySelector("img");
-  if (original?.classList.contains("music-avatar")) avatar.classList.add("music-avatar");
-  else if (image?.complete && image.naturalWidth) {
+  if (original instanceof HTMLElement && original.classList.contains("music-avatar")) {
+    avatar.classList.add("music-avatar");
+    avatar.style.backgroundImage = original.style.backgroundImage;
+  } else if (image?.complete && image.naturalWidth) {
     // Snapshot one frame. A drag must not start another animated avatar.
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = 64;

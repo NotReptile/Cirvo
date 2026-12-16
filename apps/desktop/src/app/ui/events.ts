@@ -29,6 +29,7 @@ import {
   handleIncomingNotification,
   maybePlayIncomingMessage,
   loadDMs,
+  loadNotifPrefs,
   loadForumPosts,
   loadFriends,
   noteTyping,
@@ -97,6 +98,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
       );
     } else if (uiContext.state.me && uiContext.state.selectedWorkspaceId) {
       void refreshVoicePeeks(uiContext.state.selectedWorkspaceId);
+      void loadNotifPrefs();
     }
     return;
   }
@@ -131,6 +133,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
         createdAt: string;
         payload: NotificationPayload;
       },
+      !!event.replayed,
     );
     return;
   }
@@ -301,7 +304,7 @@ export function handleRealtimeEvent(event: RealtimeEvent): void {
   }
   if (event.event === "message.created" && event.channelId) {
     const msg = event.payload as Message;
-    maybePlayIncomingMessage(event.channelId, msg);
+    if (!event.replayed) maybePlayIncomingMessage(event.channelId, msg, event.workspaceId);
     if (msg.kind === "bot_assistant" && msg.replyTo && event.workspaceId) {
       noteAssistantActivity({
         ...event, payload: { requestId: msg.replyTo.messageId, phase: "done" },

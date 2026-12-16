@@ -28,6 +28,7 @@ var (
 )
 
 type Status struct {
+	serversettings.AssistantArtwork
 	Enabled     bool   `json:"enabled"`
 	State       string `json:"state"`
 	ActiveModel string `json:"activeModel,omitempty"`
@@ -71,7 +72,7 @@ func (r *Runtime) Status(ctx context.Context) (Status, error) {
 	if err != nil {
 		return Status{}, err
 	}
-	result := Status{Enabled: s.AssistantEnabled, State: "idle"}
+	result := Status{Enabled: s.AssistantEnabled, State: "idle", AssistantArtwork: s.AssistantArtwork}
 	r.mu.Lock()
 	phase, failed := r.phase, time.Now().Before(r.failedUntil)
 	r.mu.Unlock()

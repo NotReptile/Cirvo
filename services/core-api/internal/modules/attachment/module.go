@@ -383,6 +383,8 @@ func (m *Module) canAccess(ctx context.Context, mediaID, userID uuid.UUID, owner
 		   -- что и аватар: видна всем кто открывает профиль юзера).
 		   or exists (select 1 from users where banner_media_id = $1)
 		   or exists (select 1 from users where call_card_media_id = $1)
+		   or exists (select 1 from server_settings where id and $1 in (
+		     assistant_avatar_media_id, assistant_banner_media_id, music_bot_avatar_media_id, music_bot_banner_media_id))
 		   -- H.2: иконка воркспейса — публично читаемая (видят все, кто
 		   -- получит инвайт-код; в self-host сценарии аудитория ограничена).
 		   or exists (select 1 from workspaces where avatar_media_id = $1)
@@ -450,6 +452,18 @@ func safeHeaderValue(s string) string {
 		}
 		return r
 	}, s)
+}
+
+// LockOwnedImage checks a fresh profile assignment in the same transaction
+// that publishes it. A concurrent orphan sweep must wait for the reference.
+func LockOwnedImage(ctx context.Context, tx pgx.Tx, userID, mediaID uuid.UUID) (bool, error) {
+	var contentType string
+	err := tx.QueryRow(ctx, `select content_type from media_objects
+		where id = $1 and uploaded_by_user_id = $2 for key share`, mediaID, userID).Scan(&contentType)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return isThumbnailable(contentType) || strings.EqualFold(contentType, "image/avif"), err
 }
 
 func isThumbnailable(contentType string) bool {

@@ -58,6 +58,20 @@ describe("notification delivery callers", () => {
     expect(mocks.sound).toHaveBeenCalledOnce();
   });
 
+  it("доставляет обычное сообщение и упоминание в видимое окно без фокуса", () => {
+    const message = { id:"m2", channelId:"channel", authorId:"actor", createdAt:"", body:"private text" };
+    vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => false });
+    maybePlayIncomingMessage("channel", message);
+    expect(mocks.show).toHaveBeenCalledWith("Actor", "Новое сообщение", "m2", expect.any(Function));
+    maybeShowBrowserNotification(item);
+    expect(mocks.sound).toHaveBeenCalledTimes(2);
+    vi.stubGlobal("document", { visibilityState: "visible", hasFocus: () => true });
+    maybePlayIncomingMessage("channel", message);
+    maybeShowBrowserNotification(item);
+    expect(mocks.show).toHaveBeenCalledTimes(2);
+    expect(mocks.sound).toHaveBeenCalledTimes(2);
+  });
+
   it("routes ordinary posts and DMs separately, leaving replies and pings to server notifications", () => {
     const message = { id:"m1", channelId:"channel", authorId:"actor", createdAt:"", body:"hello" };
     maybePlayIncomingMessage("channel", message);
@@ -73,7 +87,8 @@ describe("notification delivery callers", () => {
     mocks.context.state.me.presenceMode = "dnd";
     maybePlayIncomingMessage("direct", message);
     expect(mocks.sound).toHaveBeenCalledTimes(2);
-    expect(mocks.show).not.toHaveBeenCalled();
+    expect(mocks.show).toHaveBeenCalledTimes(2);
+    expect(mocks.show).toHaveBeenLastCalledWith("Actor", "Новое личное сообщение", "d1", expect.any(Function));
   });
 
   it("leaves call notifications silent while the call manager owns the looping ringtone", () => {

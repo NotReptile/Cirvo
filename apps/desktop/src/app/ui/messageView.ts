@@ -1,3 +1,4 @@
+import { botAvatarAttrs } from "./botArtwork";
 import { systemMessageText } from "../systemMessage";
 import { t } from "../i18n";
 import {flagMarkup} from "../flags";
@@ -243,7 +244,7 @@ export function renderMessage(m: Message, grouped: boolean = false): string {
     ? ` data-tooltip="${escapeHtml(appearance.customStatus)}"`
     : "";
   const avatarHtml = assistant
-    ? `<button class="message-avatar assistant-avatar" type="button" data-assistant-profile aria-haspopup="dialog" aria-label="${t("assistant.author")}"></button>`
+    ? `<button class="message-avatar assistant-avatar" type="button" data-assistant-profile aria-haspopup="dialog" aria-label="${t("assistant.author")}"${botAvatarAttrs("assistant")}></button>`
     : `<button class="profile-avatar-button" data-profile-user="${escapeHtml(m.authorId)}" aria-label="${t("chat.ui.profileOf", { name: escapeHtml(authorName) })}">${renderAvatar({
     avatarMediaId: appearance.avatarMediaId,
     fallbackText: authorName,

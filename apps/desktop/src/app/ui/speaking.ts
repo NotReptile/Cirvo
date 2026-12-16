@@ -215,7 +215,7 @@ export function speakingLoop(): void {
       showSpeaking(key, speaking);
     }
     if (speaking && key === musicKey && uiContext.state.voiceSnapshot?.channelId && isReactiveMusicBanner(musicBotBanner())) {
-      paintMusicBanners(uiContext.rootEl, uiContext.state.voiceSnapshot.channelId, node.analyser, musicSamples);
+      paintMusicBanners(uiContext.rootEl, uiContext.state.voiceSnapshot.channelId, node.analyser);
     }
   }
 }

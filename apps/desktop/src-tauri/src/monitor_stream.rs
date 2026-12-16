@@ -1,4 +1,4 @@
-//! An explicitly selected monitor is captured with Desktop Duplication. The
+//! A monitor uses Desktop Duplication, a single window uses Graphics Capture. The
 //! WebView maps one read-only pixel buffer. A read completes after the copy,
 //! and the next read is requested only after VideoFrame has copied the pixels.
 use std::{
@@ -23,12 +23,15 @@ use windows_capture::{
 use windows_core::{Interface, HSTRING};
 #[path = "screen_capture/nv12.rs"]
 mod nv12;
+#[path = "screen_capture/window_stream.rs"]
+mod window_stream;
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PixelFormat {
     Bgrx,
     Nv12,
+    Window { width: u32, height: u32, nv12: bool },
 }
 
 struct MappedPixels {
@@ -72,9 +75,6 @@ pub async fn monitor_stream_open(
     id: u32,
     token: String,
 ) -> Result<(), String> {
-    if token.len() != 36 || !token.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
-        return Err("invalid capture session".into());
-    }
     let (width, height) = {
         let display = xcap::Monitor::all()
             .map_err(|e| e.to_string())?
@@ -83,6 +83,65 @@ pub async fn monitor_stream_open(
             .ok_or("monitor unavailable")?;
         (display.width(), display.height())
     };
+    let pixels = map_pixels(&window, &token, width, height).await?;
+    let (reads, requests) = mpsc::sync_channel(1);
+    let (started, ready) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("cirvo-monitor".into())
+        .spawn(move || {
+            let monitor = Monitor::from_raw_hmonitor(id as usize as *mut _);
+            let capture =
+                match DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8]) {
+                    Ok(capture) => capture,
+                    Err(e) => {
+                        let _ = started.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+            if started.send(Ok(())).is_err() {
+                return;
+            }
+            capture_frames(monitor, capture, requests, pixels, width, height);
+        })
+        .map_err(|e| e.to_string())?;
+    ready.await.map_err(|_| "capture worker stopped")??;
+    *current().lock().map_err(|_| "capture unavailable")? = Some(Session { token, reads });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn window_stream_open(
+    window: tauri::WebviewWindow,
+    id: u32,
+    pid: u32,
+    token: String,
+) -> Result<(), String> {
+    let selected = window_stream::SelectedWindow::new(id, pid)?;
+    let (width, height) = selected.capacity()?;
+    let pixels = map_pixels(&window, &token, width, height).await?;
+    let (reads, requests) = mpsc::sync_channel(1);
+    let (started, ready) = oneshot::channel();
+    std::thread::Builder::new()
+        .name("cirvo-window".into())
+        .spawn(move || window_stream::run(selected, pixels, requests, started))
+        .map_err(|e| e.to_string())?;
+    ready.await.map_err(|_| "window capture worker stopped")??;
+    *current().lock().map_err(|_| "capture unavailable")? = Some(Session { token, reads });
+    Ok(())
+}
+
+async fn map_pixels(
+    window: &tauri::WebviewWindow,
+    token: &str,
+    width: u32,
+    height: u32,
+) -> Result<MappedPixels, String> {
+    if window.label() != "main"
+        || token.len() != 36
+        || !token.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
+    {
+        return Err("invalid capture session".into());
+    }
     let len = (width as usize)
         .checked_mul(height as usize)
         .and_then(|v| v.checked_mul(4))
@@ -132,30 +191,7 @@ pub async fn monitor_stream_open(
             let _ = sender.send(map);
         })
         .map_err(|e| e.to_string())?;
-    let pixels = receiver.await.map_err(|_| "webview closed")??;
-    let (reads, requests) = mpsc::sync_channel(1);
-    let (started, ready) = oneshot::channel();
-    std::thread::Builder::new()
-        .name("cirvo-monitor".into())
-        .spawn(move || {
-            let monitor = Monitor::from_raw_hmonitor(id as usize as *mut _);
-            let capture =
-                match DxgiDuplicationApi::new_options(monitor, &[DxgiDuplicationFormat::Bgra8]) {
-                    Ok(capture) => capture,
-                    Err(e) => {
-                        let _ = started.send(Err(e.to_string()));
-                        return;
-                    }
-                };
-            if started.send(Ok(())).is_err() {
-                return;
-            }
-            capture_frames(monitor, capture, requests, pixels, width, height);
-        })
-        .map_err(|e| e.to_string())?;
-    ready.await.map_err(|_| "capture worker stopped")??;
-    *current().lock().map_err(|_| "capture unavailable")? = Some(Session { token, reads });
-    Ok(())
+    receiver.await.map_err(|_| "webview closed")?
 }
 
 // A mode switch can invalidate DXGI duplication. Reopen only the selected

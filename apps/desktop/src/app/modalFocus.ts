@@ -4,7 +4,7 @@ let modalWasOpen = false;
 function currentDialog(): HTMLElement | null {
   const changes = document.querySelector<HTMLElement>("dialog.settings-exit-dialog[open]");
   if (changes) return changes;
-  const preview = document.querySelector<HTMLElement>("#cirvo-emoji-picker dialog.ep-preview[open]");
+  const preview = document.querySelector<HTMLElement>("dialog.ep-preview[open]");
   if (preview) return preview;
   const picker = document.querySelector<HTMLElement>(".cirvo-input-picker:popover-open");
   if (picker) return picker;

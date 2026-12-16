@@ -38,7 +38,7 @@
 | Вложения и медиа | `attachment` | `POST /uploads`, `GET /media/{mediaId}`, `GET /media/{mediaId}/thumb` |
 | Личные сообщения | `dm` | `GET\|POST /dm`, `GET /dm/unread` |
 | Друзья | `friend` | `/friends`, `/friends/requests`, `/friends/{userId}/accept\|block`, `/users/{userId}/note` |
-| Уведомления | `notification` | `/notifications`, `/notifications/count`, `/notifications/read`, `/users/me/notification-prefs`, `/channels/{id}/notification-pref`, `/workspaces/{id}/notification-pref` |
+| Уведомления | `notification` | `/notifications`, `/notifications/count`, `/notifications/read`, `/users/me/notification-prefs`, `/channels/{id}/notification-pref`, `PUT /channels/{id}/mute`, `/workspaces/{id}/notification-pref` |
 | Звонки | `call` | `POST /calls`, `POST /calls/{callId}/end`, `GET /calls/{callId}`, `GET /channels/{id}/calls` |
 | Voice-каналы | `voice` | `POST /channels/{id}/voice/join\|leave\|move\|disconnect`, `GET /channels/{id}/voice/participants`, `PUT /channels/{id}/voice/audio`, `GET\|DELETE /voice/session`, `GET\|PATCH /workspaces/{id}/members/{userId}/voice` |
 | Музыка | `music` | `GET /music/config`, `GET\|PUT\|PATCH\|DELETE /channels/{id}/music`, `POST /channels/{id}/music/move`, `DELETE /channels/{id}/music/library/{trackId}` |
@@ -48,6 +48,22 @@
 | Текстовый ассистент | `server` | `GET /server/assistant/status` для авторизованных участников. Только владелец: `GET /server/assistant/models`, `POST /server/assistant/load\|unload`, `GET\|PUT /server/bots` |
 
 Пути в таблице даны без префикса `/api/v1` (кроме `/healthz` и `/readyz`).
+
+## Временное отключение уведомлений
+
+`PUT /api/v1/channels/{id}/mute` принимает `{"minutes":15}`. Допустимы
+`15`, `60`, `180`, `480`, `1440` или `0` до ручного включения. Ответ
+содержит `until` (время окончания в RFC 3339 либо `null` для бессрочного
+отключения) и `level` (сохранённый уровень канала, пустая строка для
+наследования от сервера). Повторный запрос сдвигает срок от текущего
+времени, сохраняя первоначальный уровень.
+
+`GET /api/v1/users/me/notification-prefs` возвращает активные отключения
+в `mutes` по идентификатору канала. Для совместимости с прежними клиентами
+на время отключения `channels[id]` содержит `none`. Когда срок истёк,
+применяется сохранённый уровень. Для досрочного включения передайте этот
+уровень в `PUT /api/v1/channels/{id}/notification-pref` полем `level`.
+Выбор другого уровня тоже завершает паузу.
 
 ## Статус присутствия
 
@@ -129,13 +145,29 @@ Mesh-клиент передаёт `voiceMembershipId` и `voiceLeaseOwner` в p
 
 `GET /api/v1/music/config` после авторизации возвращает `enabled`,
 `musicBotName`, `musicBotBanner`, `musicAutoSave`, `musicShowUploader`
-и `musicCacheAvailable`.
+и `musicCacheAvailable`. Для своих изображений в ответе также есть
+`musicBotAvatarMediaId` и `musicBotBannerMediaId`.
 Параметры подключения доступны только владельцу через `GET /api/v1/server/bots`.
 В `PUT /api/v1/server/bots` пропуск имени, баннера и новых флагов сохраняет
 их значения. Миграция `000070` добавляет `music_bot_banner`. Допустимы
 `vinyl` (по умолчанию), `orbit`, `spectrum` и `wave`. Неизвестное значение
 баннера возвращает 400. Смена баннера сохраняет очередь и воспроизведение.
 Пустое имя восстанавливает Lyra. Доступность кеша определяет сервер.
+
+Миграция `000072` сохраняет прежние идентификаторы пресетов Lyra.
+`vinyl` открывает «Обсерваторию», `orbit` — «Закатные облака»,
+`spectrum` — «Созвездие», `wave` — «Солнечный ветер».
+`GET /api/v1/server/assistant/status` передаёт `assistantBanner`
+(`valley` или `aurora`) и, если они назначены, `assistantAvatarMediaId`
+и `assistantBannerMediaId`.
+
+Владелец передаёт эти поля в `PUT /api/v1/server/bots`. Для своего
+изображения используйте ID файла из `POST /api/v1/uploads`. Доступны
+PNG, JPEG, GIF, WebP и AVIF, загруженные владельцем. URL и чужие загрузки
+отклоняются. Своя картинка заменяет встроенный баннер без наложения
+эффектов. Пропущенное поле сохраняет прежнее значение, пустая строка
+в поле ID снимает только выбранную картинку. Пока файл назначен, он доступен
+авторизованным участникам и защищён от автоматической очистки.
 
 `GET /api/v1/channels/{id}/music` доступен подключённому участнику канала.
 Он возвращает очередь, текущее воспроизведение и флаги медиатеки.

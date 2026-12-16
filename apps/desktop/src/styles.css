@@ -1751,7 +1751,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 /* ===== Persistent voice strip in sidebar (B.4) ===== */
 .voice-strip {
   flex-shrink: 0;
-  padding: 8px 10px;
+  padding: 8px 6px;
   background: rgba(67, 181, 129, 0.08);
   border-top: 1px solid rgba(67, 181, 129, 0.25);
   display: flex;
@@ -1760,6 +1760,7 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
   gap: 6px;
 }
 .voice-strip-header {
+  container: voice-label / inline-size;
   min-width: 0;
   flex: 1;
   display: flex;
@@ -1778,6 +1779,13 @@ input[type="color"]:disabled { opacity: 0.4; cursor: not-allowed; }
 .voice-strip-status { display: flex; align-items: center; gap: 6px; }
 .voice-strip-status span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .voice-strip-header .voice-strip-channel { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: 22px; font-size: 11px; }
+@container voice-label (width < 152px) {
+  .voice-strip-status svg { display: none; }
+  .voice-strip-header .voice-strip-channel { padding-left: 0; }
+}
+@container voice-label (width < 130px) {
+  .voice-strip-status { font-size: 11px; font-weight: 500; }
+}
 .voice-strip-header:is(:hover, :focus-visible) { color: #7be0ad; }
 :root[data-light-palette] .voice-strip-header { color: #084e39; }
 :root[data-light-palette] .voice-strip-header:is(:hover, :focus-visible) { color: #003c2d; }
@@ -4267,6 +4275,12 @@ button, label.attach-btn, [role="button"], a, summary,
   -webkit-user-select: none;
   user-select: none;
 }
+.md-code-panel :is(.md-code-action, .md-code-head),
+.md-code-panel :is(.md-code-action, .md-code-head) * {
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
 button:disabled, button[disabled] { cursor: not-allowed; }
 
 /* Картинки и аватары не должны таскаться браузером (drag-призраки
@@ -4656,16 +4670,49 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
 }
 .user-profile-secondary-actions [data-friend-block]:hover { color: var(--danger-text); }
 .user-profile-role .role-badge { display: inline-flex; gap: 5px; align-items: center; }
-.user-profile-role-editor summary { list-style: none; cursor: pointer; border-radius: 6px; padding: 2px 6px; color: var(--text-mute); }
-.user-profile-role-editor summary svg { vertical-align: middle; }
-.user-profile-role-editor summary::-webkit-details-marker { display: none; }
+.user-profile-role:has(> .user-profile-role-editor) {
+  position: relative; min-height: 26px; padding-inline-end: 32px;
+}
+.user-profile-role-editor { position: absolute; inset-block-start: 0; inset-inline-end: 0; }
+.user-profile-role-editor > button { anchor-name: --profile-role-button; }
+.user-profile-role-editor button {
+  display: grid; place-items: center; padding: 0; width: 26px; height: 26px;
+  color: var(--text-channel); background: var(--ui-hover);
+  border: 1px solid var(--ui-rule); border-radius: 8px;
+}
+.user-profile-role-editor button:is(:hover, :focus-visible),
+.user-profile-role-editor:has(:popover-open) > button { color: var(--text-strong); background: var(--ui-selected); }
 .user-profile-note-actions { justify-content: flex-end; }
 .user-profile-note-actions button { min-height: 26px; padding: 3px 8px; font-size: 12px; }
 .user-profile-note-actions [data-profile-note-clear] { margin-right: auto; padding: 3px 5px; color: var(--text-mute); border-color: transparent; }
 .user-profile-note-actions [data-profile-note-clear]:hover { color: var(--danger-text); }
 .user-profile-note-actions [hidden] { display: none; }
-.user-profile-role-editor[open] { flex-basis: 100%; }
-.user-profile-role-list { display: grid; gap: 4px; max-height: 120px; overflow: auto; padding: 6px; border: 1px solid var(--border); border-radius: 8px; }
+.user-profile-role-list:popover-open {
+  position: fixed;
+  position-anchor: --profile-role-button;
+  position-try-fallbacks: flip-block;
+  inset: auto;
+  top: calc(anchor(bottom) + 6px);
+  left: clamp(8px, calc(anchor(left) - 6px), calc(100vw - 258px));
+  width: min(250px, calc(100vw - 16px));
+  max-height: min(224px, calc(50dvh - 28px));
+  overflow: auto;
+  margin: 0;
+  padding: 0 8px 8px;
+  background: var(--surface-popup);
+  color: var(--text);
+  border: 1px solid var(--ui-outline);
+  border-radius: var(--ui-radius);
+  box-shadow: var(--ui-shadow);
+}
+.user-profile-role-list header {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 8px 3px; margin-bottom: 4px; font-size: 13px; font-weight: 650;
+  background: var(--surface-popup); position: sticky; top: 0; z-index: 1;
+  border-bottom: 1px solid var(--ui-rule);
+}
+.user-profile-role-list .settings-check { min-height: 34px; padding: 4px 6px; border-radius: 7px; }
+.user-profile-role-list .settings-check:hover { background: var(--ui-hover); }
 .user-profile-quick-message { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 4px; padding: 4px; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; }
 .user-profile-quick-message input { width: 100%; min-width: 0; padding: 6px 7px; border: 0; background: transparent; color: var(--text); }
 .user-profile-quick-message button { padding: 4px; line-height: 0; background: transparent; color: var(--text-mute); border: 0; }

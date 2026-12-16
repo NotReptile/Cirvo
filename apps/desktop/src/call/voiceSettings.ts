@@ -17,7 +17,9 @@ import {
 export type CameraResolution = "360p" | "720p" | "1080p";
 
 // Cirvo uses GTCRN. RNNoise remains available as a separate filter.
-export type DenoiserMode = "off" | "browser" | "rnnoise" | "cirvo" | "cirvo-aggressive";
+const denoiserModes = ["off", "browser", "rnnoise", "cirvo", "cirvo-aggressive"] as const;
+export type DenoiserMode = typeof denoiserModes[number];
+export const RECOMMENDED_DENOISER: DenoiserMode = "cirvo";
 
 // Wave 9: эффект камеры (videoEffects.ts) — размытие фона через Mediapipe
 // Selfie Segmentation. Применяется при следующем включении камеры.
@@ -33,7 +35,7 @@ export interface VoiceSettings {
   echoCancellation: boolean;
   autoGainControl: boolean;
   denoiserMode: DenoiserMode;
-  denoiserIntensity: number; // 0..100, доля сигнала GTCRN в улучшенном режиме
+  denoiserIntensity: number; // 0..100, доля сигнала GTCRN в Cirvo Focus
   cameraEffect: CameraEffect;
   // I.9: push-to-talk режим. Когда включён — микрофон по умолчанию замьючен,
   // unmute только пока зажат PTT-биндинг из I.4. `pttReleaseDelay` — сколько
@@ -60,7 +62,7 @@ const DEFAULTS: VoiceSettings = {
   cameraResolution: "720p",
   echoCancellation: true,
   autoGainControl: true,
-  denoiserMode: "browser",
+  denoiserMode: RECOMMENDED_DENOISER,
   denoiserIntensity: 100,
   cameraEffect: "none",
   pushToTalk: false,
@@ -79,7 +81,8 @@ function normalize(s: VoiceSettings): VoiceSettings {
     codec: s.screenShareCodec,
     capture: s.screenCaptureMethod
   });
-  return { ...s, outputVolume: clampVolume(s.outputVolume), screenShareMode: o.mode, screenShareCodec: o.codec,
+  const denoiserMode = denoiserModes.includes(s.denoiserMode) ? s.denoiserMode : DEFAULTS.denoiserMode;
+  return { ...s, denoiserMode, outputVolume: clampVolume(s.outputVolume), screenShareMode: o.mode, screenShareCodec: o.codec,
     screenCaptureMethod: o.capture, autoWatchScreens: s.autoWatchScreens === true };
 }
 

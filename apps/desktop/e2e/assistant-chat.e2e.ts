@@ -120,7 +120,56 @@ test("the activity line follows the English interface language", async ({ page }
   await expect(page.locator(".typing-assistant")).toHaveText("Assistant is preparing a reply…");
 });
 
-test("assistant profiles from message avatar and name follow their anchor without blocking the chat", async ({ page }) => {
+test("the assistant ridge follows the selected landscape without obscuring text or message actions", async ({ page }, info) => {
+  await page.routeWebSocket("**/ws*", () => {});
+  await page.route("**/api/**", r => r.fulfill({ json: { items: [] } }));
+  await page.route("**/assistant/status", r => r.fulfill({ json: { enabled: true, state: "ready", assistantBanner: "valley" } }));
+  await page.goto("/");
+  await page.waitForFunction(() => "__CIRVO_QA__" in window);
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.seed(1);
+    const request = qa.state().messages[0];
+    request.body = "Почему в сумерках горы кажутся синими?";
+    qa.state().messages.push({
+      id: "mountains", channelId: "qa-chat", authorId: "assistant", kind: "bot_assistant",
+      replyTo: { messageId: request.id, authorId: request.authorId, body: request.body },
+      body: "Чем дальше горы, тем больше воздуха между ними и наблюдателем. Воздух рассеивает синий свет сильнее красного, и дальние склоны кажутся **холоднее и светлее**.",
+      createdAt: "2026-10-01T12:06:00Z",
+    });
+    qa.render();
+  });
+  const message = page.locator('.message[data-id="mountains"]');
+  const card = message.locator(".assistant-message-card");
+  await expect(card).toBeVisible();
+  const ridge = () => card.evaluate(el => getComputedStyle(el, "::before").backgroundImage);
+  await expect.poll(ridge).toContain("cirvo-valley");
+  for (const [theme, preset] of [["dark", "valley"], ["horizon", "aurora"], ["light", "valley"]]) {
+    await page.evaluate(async ({theme, preset}) => {
+      const art = "/src/app/ui/botArtwork.ts", appearance = "/src/app/appearance.ts";
+      (await import(appearance)).updateAppearance({ theme, useThemeWallpaper: true });
+      (await import(art)).setBotArtwork("assistant", undefined, undefined, preset);
+    }, {theme, preset});
+    await expect.poll(ridge).toContain("cirvo-" + preset);
+    await expect(card.locator(".author")).toBeVisible();
+    await expect(card.locator(".message-body strong")).toHaveText("холоднее и светлее");
+    const box = await card.evaluate(el => ({
+      imageBottom: parseFloat(getComputedStyle(el, "::before").height),
+      textTop: el.querySelector(".message-body")!.getBoundingClientRect().top - el.getBoundingClientRect().top,
+    }));
+    expect(box.imageBottom).toBeLessThan(box.textTop);
+    await message.screenshot({path: info.outputPath("answer-" + theme + ".png"), animations:"disabled"});
+  }
+  await page.setViewportSize({width:800, height:610});
+  await expect.poll(() => card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await message.screenshot({path: info.outputPath("answer-narrow.png"), animations:"disabled"});
+  await message.hover();
+  await expect(message.locator(".message-actions").first()).toBeVisible();
+  await card.locator(".author").click();
+  await expect(page.locator(".assistant-profile")).toBeVisible();
+});
+
+test("assistant profiles from message avatar and name follow their anchor without blocking the chat", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   const peopleRequests: string[] = [];
   await page.route("**/api/**", route => {
@@ -154,6 +203,27 @@ test("assistant profiles from message avatar and name follow their anchor withou
   await page.keyboard.press("Enter");
   await expect(close).toBeFocused();
   await expect(popup).not.toHaveAttribute("aria-modal", "true");
+  await expect(avatar).toHaveCSS("background-image", /cirvo-avatar.*\.webp/);
+  await expect(popup.locator(".assistant-banner")).toHaveCSS("background-image", /cirvo-valley.*\.webp/);
+  await popup.screenshot({path:testInfo.outputPath("cirvo-valley.png"), animations:"disabled"});
+  const art: Record<string, string> = {assistantAvatarMediaId:"assistant-icon", assistantBannerMediaId:"assistant-cover"};
+  await page.route("**/api/v1/server/assistant/status", route => route.fulfill({ json:{...art, enabled:true, state:"ready"} }));
+  await page.route("**/api/v1/media/*", route => route.fulfill({path:"src/assets/bots/lyra-clouds.webp", contentType:"image/webp"}));
+  const refresh = () => page.evaluate(async () => {
+    const mod = "/src/app/ui/assistantProfile.ts";
+    await (await import(mod)).refreshAssistant();
+  });
+  await refresh();
+  await expect(avatar).toHaveCSS("background-image", /blob:/);
+  await expect(popup.locator(".assistant-avatar")).toHaveAttribute("data-banner-loaded","assistant-icon");
+  await expect(popup.locator(".assistant-banner")).toHaveAttribute("data-banner-loaded","assistant-cover");
+  delete art.assistantBannerMediaId;
+  delete art.assistantAvatarMediaId;
+  art.assistantBanner = "aurora";
+  await refresh();
+  await expect(avatar).toHaveCSS("background-image", /cirvo-avatar.*\.webp/);
+  await expect(popup.locator(".assistant-banner")).toHaveCSS("background-image", /cirvo-aurora.*\.webp/);
+  await popup.screenshot({path:testInfo.outputPath("cirvo-aurora.png"), animations:"disabled"});
   await expect(page.locator(".modal-backdrop")).toHaveCount(0);
   const avatarBox = (await avatar.boundingBox())!;
   const popupBox = (await popup.boundingBox())!;

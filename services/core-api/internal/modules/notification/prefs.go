@@ -1,16 +1,17 @@
 // Wave 4 — персистентные уровни уведомлений (G.9.e / I.8b).
 //
-// Эффективный уровень: канал ← воркспейс ← 'all'. Хранится только явный
-// выбор (PUT с level="" удаляет строку = «наследовать»). Видимость каналов
-// здесь не проверяем: знание UUID канала не даёт ничего, кроме записи
-// собственного предпочтения, а проверка стоила бы JOIN'а на каждый PUT.
+// Активная пауза заглушает канал до указанного срока. Затем действует выбор
+// для канала, для сервера или 'all'. PUT с level="" возвращает наследование.
+// При создании паузы проверяем доступ, поскольку возвращаем сохранённый уровень.
 package notification
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/NotReptile/Cirvo/libs/shared-go/channelacl"
 	sharedhttp "github.com/NotReptile/Cirvo/libs/shared-go/httpx"
 	"github.com/NotReptile/Cirvo/services/core-api/internal/authctx"
 )
@@ -26,17 +27,24 @@ func validLevel(l string) bool {
 }
 
 type prefsView struct {
-	Channels   map[string]string `json:"channels"`
-	Workspaces map[string]string `json:"workspaces"`
+	Channels   map[string]string      `json:"channels"`
+	Workspaces map[string]string      `json:"workspaces"`
+	Mutes      map[string]channelMute `json:"mutes,omitempty"`
+}
+
+type channelMute struct {
+	Level string     `json:"level"` // уровень после паузы, "" наследуется от сервера
+	Until *time.Time `json:"until"` // null до ручного включения
 }
 
 // handleGetPrefs — все явные предпочтения юзера одним запросом (bootstrap).
 func (m *Module) handleGetPrefs(w http.ResponseWriter, r *http.Request) {
 	userID := authctx.MustUserID(r.Context())
-	out := prefsView{Channels: map[string]string{}, Workspaces: map[string]string{}}
+	out := prefsView{Channels: map[string]string{}, Workspaces: map[string]string{}, Mutes: map[string]channelMute{}}
 
 	chRows, err := m.db.Query(r.Context(),
-		`select channel_id, level from user_channel_preferences where user_id = $1`, userID)
+		`select channel_id, coalesce(level, ''), coalesce(muted_until > now(), false), nullif(muted_until, 'infinity')
+		   from user_channel_preferences where user_id = $1 and (level is not null or muted_until > now())`, userID)
 	if err != nil {
 		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
 		return
@@ -44,10 +52,22 @@ func (m *Module) handleGetPrefs(w http.ResponseWriter, r *http.Request) {
 	defer chRows.Close()
 	for chRows.Next() {
 		var id uuid.UUID
-		var level string
-		if chRows.Scan(&id, &level) == nil {
-			out.Channels[id.String()] = level
+		var muted bool
+		var pref channelMute
+		if err := chRows.Scan(&id, &pref.Level, &muted, &pref.Until); err != nil {
+			sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+			return
 		}
+		if muted {
+			out.Channels[id.String()] = LevelNone // совместимость с прежними клиентами
+			out.Mutes[id.String()] = pref
+		} else {
+			out.Channels[id.String()] = pref.Level
+		}
+	}
+	if chRows.Err() != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+		return
 	}
 
 	wsRows, err := m.db.Query(r.Context(),
@@ -75,7 +95,49 @@ func (m *Module) handlePutChannelPref(w http.ResponseWriter, r *http.Request) {
 	m.putPref(w, r, "channelId",
 		`delete from user_channel_preferences where user_id = $1 and channel_id = $2`,
 		`insert into user_channel_preferences (user_id, channel_id, level) values ($1, $2, $3)
-		 on conflict (user_id, channel_id) do update set level = $3, updated_at = now()`)
+		 on conflict (user_id, channel_id) do update set level = $3, muted_until = null, updated_at = now()`)
+}
+
+// Срок отсчитывается на сервере. Возобновление уведомлений не требует
+// запущенного клиента или задания, записывающего старую настройку поверх новой.
+func (m *Module) handleMuteChannel(w http.ResponseWriter, r *http.Request) {
+	userID := authctx.MustUserID(r.Context())
+	channelID, err := uuid.Parse(r.PathValue("channelId"))
+	var req struct {
+		Minutes *int `json:"minutes"`
+	}
+	if err != nil || sharedhttp.ReadJSON(w, r, &req) != nil || req.Minutes == nil {
+		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "expected channel and duration")
+		return
+	}
+	switch *req.Minutes {
+	case 0, 15, 60, 180, 480, 1440:
+	default:
+		sharedhttp.WriteError(w, r, http.StatusBadRequest, sharedhttp.CodeValidationFailed, "invalid mute duration")
+		return
+	}
+	visible, err := channelacl.VisibleChannel(r.Context(), m.db, channelID, userID)
+	if err != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "database error")
+		return
+	}
+	if !visible {
+		sharedhttp.WriteError(w, r, http.StatusNotFound, sharedhttp.CodeResourceNotFound, "channel not found")
+		return
+	}
+	var result channelMute
+	if err := m.db.QueryRow(r.Context(),
+		`insert into user_channel_preferences (user_id, channel_id, level, muted_until)
+		 values ($1, $2, null, case when $3::integer = 0 then 'infinity'::timestamptz
+		                          else now() + $3::integer * interval '1 minute' end)
+		 on conflict (user_id, channel_id) do update
+		 set muted_until = excluded.muted_until, updated_at = now()
+		 returning coalesce(level, ''), nullif(muted_until, 'infinity')`,
+		userID, channelID, *req.Minutes).Scan(&result.Level, &result.Until); err != nil {
+		sharedhttp.WriteError(w, r, http.StatusInternalServerError, sharedhttp.CodeInternal, "could not mute channel")
+		return
+	}
+	sharedhttp.WriteJSON(w, http.StatusOK, result)
 }
 
 func (m *Module) handlePutWorkspacePref(w http.ResponseWriter, r *http.Request) {

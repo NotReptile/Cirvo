@@ -1,8 +1,10 @@
 import { uiContext } from "../state";
+import { isApiError } from "../../network/httpClient";
 import type { Channel, VoicePeekParticipant, VoiceRosterTarget } from "../types";
 import { canWorkspace } from "./capabilities";
 import { joinVoiceChannel, selectChannel } from "./loaders";
 import { moveMusicBot } from "./musicPlayer";
+import { loadVoicePeek } from "./voicePeeks";
 
 export function voiceRoster(channelId: string): VoicePeekParticipant[] {
   const { voiceSnapshot, voicePeekAll } = uiContext.state;
@@ -56,6 +58,30 @@ export function moveDestinations(source: Channel): Channel[] {
     channel.id !== source.id && !channel.archivedAt &&
     (!Array.isArray(channel.actions) || channel.actions.includes("channel.view")),
   );
+}
+
+export async function disconnectVoiceTarget(channel: Channel, participant: VoicePeekParticipant): Promise<void> {
+  const { httpClient, realtimeClient, state, syncGeneration } = uiContext;
+  const account = httpClient.getTokens()?.sessionId;
+  const { id: channelId, workspaceId } = channel;
+  const { userId, sessionId, membershipId } = participant;
+  if (!membershipId) return;
+  const target = { userId, sessionId, membershipId };
+  const current = () => uiContext.httpClient === httpClient && httpClient.getTokens()?.sessionId === account &&
+    uiContext.realtimeClient === realtimeClient && state.selectedWorkspaceId === workspaceId &&
+    uiContext.syncGeneration === syncGeneration;
+  try {
+    await httpClient.post(`/api/v1/channels/${encodeURIComponent(channelId)}/voice/disconnect`, target);
+  } catch (error) {
+    if (participant.bot !== "music" || !isApiError(error) || error.status !== 409 || error.code !== "conflict") throw error;
+    if (!current()) return;
+    // Never retry the kick against a replacement. A missing original membership
+    // means the desired result has already been reached.
+    await loadVoicePeek(workspaceId, channelId, syncGeneration, true);
+    if (!current()) return;
+    if (state.voicePeekAll[channelId]?.some(p => p.membershipId === membershipId)) throw error;
+  }
+  if (participant.bot === "music" && current()) realtimeClient.confirmMusicDeparture(workspaceId, channelId, target);
 }
 
 export async function moveVoiceTarget(

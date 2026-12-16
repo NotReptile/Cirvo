@@ -201,6 +201,7 @@ func (m *Module) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 			TargetType:  "user",
 			TargetID:    userID.String(),
 		})
+		m.messages.PostWelcomeJoin(r.Context(), workspaceID, userID)
 	}
 
 	resp := createUserResponse{

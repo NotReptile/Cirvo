@@ -29,6 +29,41 @@ test.beforeEach(async ({ page }) => {
   await page.route("**/api/v1/music/config", r => r.fulfill({ json: { enabled: true } }));
 });
 
+test("плеер скрыт в настройках, сохраняет форму и показывает название без дублирующей подсказки", async ({ page }, info) => {
+  const short = {...local, id:"short", title:"Утро", durationMs:90000};
+  await page.route(endpoint + "*", route => route.fulfill({ json: {
+    items: [local,short], queue: [], musicShowUploader: false, playing:{ ...remote, state:"playing",positionMs:2000 },
+  }}));
+  const player = await open(page);
+  const track = player.locator("[data-playing]");
+  await expect(track).toHaveText(remote.title);
+  expect(await track.getAttribute("title")).toBeNull();
+  await expect(player.locator("[data-filters]")).toBeHidden();
+  await player.locator(".music-search [data-order]").selectOption("shortest");
+  await expect(player.locator("[data-track]").first()).toHaveAttribute("data-track","short");
+  await player.screenshot({path:info.outputPath("player-sort.png")});
+  for (const compact of [false,true]) {
+    if (compact) await player.locator("[data-collapse]").click();
+    await page.evaluate(() => {
+      const qa = (window as any).__CIRVO_QA__;
+      qa.state().settings.tab = "profile";
+      qa.state().modal = "settings";
+      qa.render();
+    });
+    await expect(player).toBeHidden();
+    await expect(player).toHaveAttribute("open","");
+    await page.evaluate(() => {
+      const qa = (window as any).__CIRVO_QA__;
+      qa.state().modal = null;
+      qa.render();
+    });
+    await expect(player).toBeVisible();
+    expect(await player.evaluate(node => node.hasAttribute("data-compact"))).toBe(compact);
+    await expect(track).toHaveText(remote.title);
+    await expect(player.locator("[data-order]")).toHaveValue("shortest");
+  }
+});
+
 test("scrubbing previews the target immediately through a poll, then seeks once on release", async ({ page }, testInfo) => {
   let positionMs = 18000;
   const seeks: number[] = [];
@@ -509,9 +544,9 @@ test("library pages limit rendered rows and only load visible artwork", async ({
   await expect(player.locator("[data-track]").first()).toHaveAttribute("data-track","song-160");
   await player.locator("[data-page-prev]").click();
   await expect(player.locator("[data-track]").first()).toHaveAttribute("data-track","song-80");
-  await player.locator("[data-filters]").click();
-  await player.locator("[data-order]").selectOption("longest");
-  await player.locator("[data-filter-show]").click();
+  await expect(player.locator("[data-filters]")).toBeHidden();
+  await player.locator(".music-search [data-order]").selectOption("longest");
+  await expect(player.locator(".music-filters")).toBeHidden();
   await expect(player.locator("[data-page]")).toHaveValue("0");
 });
 

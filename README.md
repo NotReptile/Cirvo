@@ -10,9 +10,9 @@ English | [Русский](#cirvo-на-русском)
 
 Host Cirvo on Linux with Docker. Join from Windows, share a screen or start a listening session in a voice channel. One server can host multiple workspaces with separate channels, members and roles.
 
-**[Download the stable client](https://github.com/NotReptile/Cirvo/releases/latest)** · [Try 0.8.0-alpha.7](https://github.com/NotReptile/Cirvo/releases/tag/v0.8.0-alpha.7) · [Host a server](docs/runbooks/single-node.en.md) · [Changelog](CHANGELOG.md#changelog)
+**[Download the stable client](https://github.com/NotReptile/Cirvo/releases/latest)** · [Host a server](docs/runbooks/single-node.en.md) · [Changelog](CHANGELOG.md#changelog)
 
-## Inside the 0.8 preview
+## Inside Cirvo 0.8
 
 The screenshots show the Windows interface with a fictional community, Sunset Radio. New installations start with the Horizon theme. Updates keep your current look.
 
@@ -33,7 +33,7 @@ The screenshots show the Windows interface with a fictional community, Sunset Ra
 
 </details>
 
-To try the preview on an existing server, back up your data and follow the [0.8 upgrade guide](docs/runbooks/single-node.en.md#upgrade-to-08). The new server needs database migrations through `000070`.
+Before upgrading an existing server, back up your data and follow the [0.8 upgrade guide](docs/runbooks/single-node.en.md#upgrade-to-08). Apply database migrations through `000072` before starting the new services.
 
 ## Features
 
@@ -107,7 +107,7 @@ The [local development runbook](docs/runbooks/local-development.en.md) explains 
 
 ## Desktop client
 
-On Windows 10 or 11 (x64), open the [stable release](https://github.com/NotReptile/Cirvo/releases/latest) or the [0.8 preview](https://github.com/NotReptile/Cirvo/releases/tag/v0.8.0-alpha.7). Download and run the file ending in `x64-setup.exe` under **Assets**. Enter your server address, for example `chat.example.com`. SmartScreen may show a publisher warning. See the [installation guide](docs/runbooks/windows-client.en.md) for installer verification, certificates and signed updates.
+On Windows 10 or 11 (x64), open the [stable release](https://github.com/NotReptile/Cirvo/releases/latest). Download and run the file ending in `x64-setup.exe` under **Assets**. Enter your server address, for example `chat.example.com`. SmartScreen may show a publisher warning. See the [installation guide](docs/runbooks/windows-client.en.md) for installer verification, certificates and signed updates.
 
 ### Build the Windows client
 
@@ -183,9 +183,9 @@ Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 
 Запустите Cirvo на Linux через Docker. Подключайтесь с Windows, показывайте экран и слушайте музыку вместе в голосовом канале. На одном сервере можно создать несколько пространств со своими каналами, участниками и ролями.
 
-**[Скачать стабильный клиент](https://github.com/NotReptile/Cirvo/releases/latest)** · [Попробовать 0.8.0-alpha.7](https://github.com/NotReptile/Cirvo/releases/tag/v0.8.0-alpha.7) · [Установить сервер](docs/runbooks/single-node.md) · [Журнал изменений](CHANGELOG.md#история-изменений)
+**[Скачать стабильный клиент](https://github.com/NotReptile/Cirvo/releases/latest)** · [Установить сервер](docs/runbooks/single-node.md) · [Журнал изменений](CHANGELOG.md#история-изменений)
 
-## Как выглядит предварительная версия 0.8
+## Как выглядит Cirvo 0.8
 
 На снимках показан интерфейс для Windows на примере вымышленного сообщества Sunset Radio. При первом запуске выбрана тема «Горизонт». При обновлении сохраняется ваше оформление.
 
@@ -206,7 +206,7 @@ Please report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 
 </details>
 
-Чтобы попробовать предварительную версию на действующем сервере, сделайте резервную копию и следуйте [инструкции по обновлению до 0.8](docs/runbooks/single-node.md#обновление-до-08). Для запуска сервера нужны миграции по `000070` включительно.
+Перед обновлением действующего сервера сделайте резервную копию и следуйте [инструкции по обновлению до 0.8](docs/runbooks/single-node.md#обновление-до-08). До запуска новых сервисов примените миграции по `000072` включительно.
 
 ## Возможности
 
@@ -280,7 +280,7 @@ npm run dev:desktop      # dev-сервер Vite на http://127.0.0.1:1420
 
 ## Десктоп-клиент
 
-На Windows 10 или 11 (x64) откройте [стабильный выпуск](https://github.com/NotReptile/Cirvo/releases/latest) или [предварительную версию 0.8](https://github.com/NotReptile/Cirvo/releases/tag/v0.8.0-alpha.7). В разделе **Assets** скачайте и запустите файл с окончанием `x64-setup.exe`. Введите адрес своего сервера, например `chat.example.com`. SmartScreen может показать предупреждение об издателе. Проверка установщика, сертификаты и подписанные обновления описаны в [руководстве по клиенту Windows](docs/runbooks/windows-client.md).
+На Windows 10 или 11 (x64) откройте [стабильный выпуск](https://github.com/NotReptile/Cirvo/releases/latest). В разделе **Assets** скачайте и запустите файл с окончанием `x64-setup.exe`. Введите адрес своего сервера, например `chat.example.com`. SmartScreen может показать предупреждение об издателе. Проверка установщика, сертификаты и подписанные обновления описаны в [руководстве по клиенту Windows](docs/runbooks/windows-client.md).
 
 ### Сборка клиента Windows
 

@@ -151,6 +151,7 @@ button.channel-item-settings.ghost:hover, button.ch-category-add.ghost:hover, bu
 .voice-strip > [data-voice-action="leave"] {width:34px;height:34px;}
 .voice-strip > [data-voice-action="leave"] svg {width:17px;height:17px;}
 .voice-strip {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 8px;}
+.voice-strip:has(.voice-link-button, .voice-link-pending) {grid-template-columns:minmax(0,1fr) 28px 34px;column-gap:4px;}
 .voice-strip .music-launch,.voice-strip.ptt-mode::after {grid-column:1 / -1;}
 .voice-strip-status {max-width:100%;}
 .voice-strip-status svg {flex:none;}

@@ -36,8 +36,7 @@ const DEFAULTS: NotificationSettings = {
   ringtoneEnabled: true,
   style: "original",
   groupVolumes: {},
-  // Keep the existing soundscape after an update. Extra events are opt-in.
-  disabledEvents: ["message", "direct", "shareStart", "shareStop", "lost", "restored"],
+  disabledEvents: ["shareStart", "shareStop", "lost", "restored"],
   quietChannels: [],
 };
 
@@ -50,7 +49,15 @@ function read(): NotificationSettings {
   try {
     const raw = localStorage.getItem(LS_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as Partial<NotificationSettings>;
+      const parsed = JSON.parse(raw) as Partial<NotificationSettings> & { eventDefaults?: number };
+      // Прежний клиент сохранял весь набор при любом изменении громкости.
+      // Переносим только точный старый набор по умолчанию, сохраняя ручной выбор.
+      const oldDefaults = ["message", "direct", ...DEFAULTS.disabledEvents];
+      if (!parsed.eventDefaults && Array.isArray(parsed.disabledEvents) &&
+          parsed.disabledEvents.length === oldDefaults.length &&
+          oldDefaults.every((event, i) => parsed.disabledEvents?.[i] === event)) {
+        parsed.disabledEvents = DEFAULTS.disabledEvents;
+      }
       const groupVolumes: NotificationSettings["groupVolumes"] = {};
       for (const group of groupNames) {
         if (parsed.groupVolumes?.[group] !== undefined) groupVolumes[group] = level(parsed.groupVolumes[group]);
@@ -96,7 +103,7 @@ export function updateNotificationSettings(patch: Partial<NotificationSettings>)
     if (lane !== "preview" && !allowed(playing.event, playing.channelId)) stop(lane);
   }
   if (incoming) syncIncomingRingtone(incoming.callId, incoming.allowed);
-  try { localStorage.setItem(LS_KEY, JSON.stringify(next)); } catch { /* quota / disabled */ }
+  try { localStorage.setItem(LS_KEY, JSON.stringify({ ...next, eventDefaults: 2 })); } catch { /* quota / disabled */ }
   return next;
 }
 

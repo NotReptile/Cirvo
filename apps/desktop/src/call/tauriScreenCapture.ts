@@ -62,7 +62,7 @@ export function isCapturing(): boolean {
   return active !== null;
 }
 
-export async function startCapture(sourceId: string, fps = 15, quality = 65, size?: Pick<ScreenSource, "width" | "height">): Promise<MediaStream> {
+export async function startCapture(sourceId: string, fps = 15, quality = 65, size?: Pick<ScreenSource, "width" | "height" | "pid">): Promise<MediaStream> {
   if (active) {
     stopCapture();
   }
@@ -70,9 +70,10 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65, siz
   if (!invoke || !canPublishCanvasFrames()) {
     throw new Error("screen capture not available in this runtime");
   }
-  if (sourceId.startsWith("monitor:")) {
+  const windowPid = sourceId.startsWith("window:") ? size?.pid : undefined;
+  if (sourceId.startsWith("monitor:") || windowPid) {
     try {
-      const monitor = await openMonitorStream(invoke, sourceId, fps);
+      const monitor = await openMonitorStream(invoke, sourceId, fps, windowPid);
       if (monitor) {
         active = monitor;
         const track = monitor.stream.getVideoTracks()[0];
@@ -80,9 +81,8 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65, siz
         return monitor.stream;
       }
     } catch (err) {
-      // Older runtimes and outputs on another adapter can still capture the
-      // very same selected monitor through the desktop compatibility backend.
-      console.warn("[screen-capture] desktop duplication unavailable", err);
+      // The compatibility path must keep the original window and owner.
+      console.warn("[screen-capture] shared capture unavailable", err);
     }
   }
 
@@ -150,7 +150,7 @@ export async function startCapture(sourceId: string, fps = 15, quality = 65, siz
     while (!stopped) {
       let buf: ArrayBuffer;
       try {
-        buf = (await invoke("screen_capture_frame", { id: sourceId, quality, fps })) as ArrayBuffer;
+        buf = (await invoke("screen_capture_frame", { id: sourceId, quality, fps, ...(windowPid ? { pid: windowPid } : {}) })) as ArrayBuffer;
       } catch (err) {
         if (!stopped) fail(err);
         return;

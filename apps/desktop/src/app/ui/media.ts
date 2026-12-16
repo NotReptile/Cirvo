@@ -1,5 +1,6 @@
 import { t } from "../i18n";
-import { forgetMotion, refreshProfileMotion, watchMotion } from "../motion";
+import { refreshProfileMotion } from "../motion";
+import { hydrateBackground } from "./mediaBackground";
 import { bindEvent } from "../dom";
 import { sessionMediaCache } from "../mediaCache";
 import { uiContext } from "../state";
@@ -41,25 +42,5 @@ export function hydrateMedia(fragment: ParentNode): void {
     });
   });
 
-  fragment.querySelectorAll<HTMLElement>("[data-banner-media]").forEach((slot) => {
-    const mediaId = slot.dataset.bannerMedia;
-    if (!mediaId || slot.dataset.bannerLoaded === mediaId) return;
-    const path = `/api/v1/media/${mediaId}`;
-    const variant = slot.classList.contains("voice-card-banner") ? "voiceCard" : "banner";
-    images.hydrate(slot, path, variant, () => slot.dataset.bannerMedia === mediaId, (media, cache) => {
-      const [src, still] = cache.bind(slot, media.still ? [media.image, media.still] : [media.image], () => {
-        forgetMotion(slot);
-        if (slot.dataset.bannerLoaded !== mediaId) return;
-        slot.style.removeProperty("background-image");
-        delete slot.dataset.bannerLoaded;
-      }, () => slot.dataset.bannerMedia === mediaId);
-      const paint = (play: boolean) => {
-        const url = play || !still ? src : still;
-        if (slot.style.backgroundImage !== `url("${url}")`) slot.style.backgroundImage = `url("${url}")`;
-      };
-      if (still) watchMotion(slot, "profile", paint);
-      else { forgetMotion(slot); paint(true); }
-      slot.dataset.bannerLoaded = mediaId;
-    });
-  });
+  fragment.querySelectorAll<HTMLElement>("[data-banner-media]").forEach(hydrateBackground);
 }

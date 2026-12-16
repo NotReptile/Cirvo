@@ -20,6 +20,16 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
+// A reload restores the seeded session and lets an empty mock workspace
+// response overwrite the fixture. Apply appearance to the current session.
+async function useLightEnglish(page: Page) {
+  await page.evaluate(async () => {
+    const appearance = "/src/app/appearance.ts", i18n = "/src/app/i18n.ts";
+    (await import(i18n)).setLocale("en");
+    (await import(appearance)).updateAppearance({ theme: "light" });
+  });
+}
+
 async function openWorkspace(page: Page) {
   await page.evaluate(() => {
     const qa = (window as any).__CIRVO_QA__;
@@ -31,6 +41,37 @@ async function openWorkspace(page: Page) {
     qa.render();
   });
 }
+
+test("роль открывается поверх карточки, кнопка остаётся на месте", async ({ page }, info) => {
+  await page.evaluate(roles => {
+    const qa = (window as any).__CIRVO_QA__;
+    const s = qa.state();
+    s.members.unshift({...s.members[0], userId:s.me.id, role:"owner"});
+    s.wsRoles = roles.map(role => ({...role, workspaceId:"qa-ws"}));
+    s.userProfileTarget = s.me.id;
+    s.modal = "userProfile";
+    qa.render();
+  }, roles);
+  const trigger = page.locator(".user-profile-role-editor > button");
+  await expect(trigger).toBeVisible();
+  const before = await trigger.boundingBox();
+  await trigger.click();
+  const popup = page.locator("#profile-role-list");
+  await expect(popup).toBeVisible();
+  expect(await trigger.boundingBox()).toEqual(before);
+  const first = popup.locator("input").first();
+  await first.check();
+  await expect(first).toBeEnabled();
+  await expect(popup).toBeVisible();
+  expect(await trigger.boundingBox()).toEqual(before);
+  await page.screenshot({path: info.outputPath("profile-roles.png")});
+  await popup.locator("header button").click();
+  await expect(popup).toBeHidden();
+  await trigger.click();
+  await page.keyboard.press("Escape");
+  await expect(popup).toBeHidden();
+  await expect(trigger).toBeFocused();
+});
 
 test("channel overview and permissions share a draft, retrying only unfinished requests", async ({ page }) => {
   const overview: unknown[] = [];
@@ -81,6 +122,163 @@ test("channel overview and permissions share a draft, retrying only unfinished r
   expect(overview).toHaveLength(1);
 });
 
+async function wideIcon(page: Page) {
+  // Off-centre sun makes the cropping result verifiable in both previews and the exported file.
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 640;
+    canvas.height = 320;
+    const c = canvas.getContext("2d")!;
+    const sky = c.createLinearGradient(0, 0, 0, 320);
+    sky.addColorStop(0, "#413478");
+    sky.addColorStop(.52, "#f18f98");
+    sky.addColorStop(1, "#ffcb81");
+    c.fillStyle = sky;
+    c.fillRect(0, 0, 640, 320);
+    c.fillStyle = "#ffeba6";
+    c.beginPath();
+    c.arc(480, 128, 62, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = "#785090";
+    c.fill(new Path2D("M0 148 L122 186 L227 114 L353 202 L395 169 L475 216 L640 125 V320 H0Z"));
+    c.fillStyle = "#352858";
+    c.fill(new Path2D("M0 223 L180 152 L399 263 L571 181 L640 204 V320 H0Z"));
+    c.fillStyle = "#1f193c";
+    c.fill(new Path2D("M0 235 L181 279 L294 242 L375 275 L433 263 L640 313 V320 H0Z"));
+    return canvas.toDataURL().split(",")[1];
+  });
+  return { name: "sunset.png", mimeType: "image/png", buffer: Buffer.from(png, "base64") };
+}
+
+test("иконка сервера — карандаш поверх фото, кадрирование и отмена без загрузки", async ({page}, info) => {
+  const file = await wideIcon(page);
+  let uploads = 0;
+  await page.route("**/uploads", r => { uploads++; return r.fulfill({ json: { id: "unused" } }); });
+  await page.route("**/media/original", r => r.fulfill({ contentType: file.mimeType, body: file.buffer }));
+  await page.evaluate(() => {
+    (window as any).__CIRVO_QA__.state().workspaces[0].avatarMediaId = "original";
+  });
+  await openWorkspace(page);
+  await expect(page.locator(".ws-settings-avatar .avatar-img")).toBeVisible();
+  const pencil = page.locator(".ws-avatar-edit");
+  const aboveImage = () => pencil.evaluate(el => {
+    const {x, y, width, height} = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  });
+  expect(await aboveImage()).toBe(true);
+  await pencil.hover();
+  expect(await aboveImage()).toBe(true);
+  const chooser = page.waitForEvent("filechooser");
+  await pencil.click();
+  await (await chooser).setFiles(file);
+  const dialog = page.locator("dialog.workspace-icon-crop");
+  const crop = dialog.locator(".avatar-crop-stage .crop-frame");
+  await expect(dialog).toHaveAccessibleName("Иконка сервера");
+  await expect(dialog.locator("figcaption")).toHaveText(["Обычная", "Активная"]);
+  await expect(dialog.locator("output")).toHaveText("100%");
+  const box = (await crop.boundingBox())!;
+  const lefts = () => dialog.locator("img").evaluateAll(images => images.map(img => parseFloat(img.style.left)));
+  expect(await lefts()).toEqual([-50, -50, -50]);
+  await page.mouse.move(box.x + box.width * .9, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * .1, box.y + box.height / 2, {steps: 6});
+  await page.mouse.up();
+  expect(await lefts()).toEqual([-100, -100, -100]);
+  await crop.press("ArrowRight");
+  expect((await lefts())[0]).toBeGreaterThan(-100);
+  await crop.press("ArrowLeft");
+  await page.mouse.move(15, 15);
+  await dialog.screenshot({path: info.outputPath("server-crop.png")});
+  await crop.hover();
+  await page.mouse.wheel(0, -100);
+  await expect(dialog.locator("output")).not.toHaveText("100%");
+  await dialog.locator("[data-crop-reset]").click();
+  await expect(dialog.locator("output")).toHaveText("100%");
+  expect(await lefts()).toEqual([-50, -50, -50]);
+  await dialog.locator("[data-crop-fit]").click();
+  await expect(dialog.locator("output")).toHaveText("45%");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator("#ws-settings-save")).toBeHidden();
+  await expect(page.locator(".ws-settings-avatar[data-avatar-media=original] img")).toBeVisible();
+  await page.locator("#ws-settings-avatar-input").setInputFiles(file);
+  await dialog.locator("input[name=zoom]").fill("1.5");
+  await expect(dialog.locator("output")).toHaveText("150%");
+  await crop.focus();
+  for (let i = 0; i < 16; i++) await page.keyboard.press("Shift+ArrowLeft");
+  await dialog.locator(".primary").click();
+  const staged = page.locator(".ws-settings-avatar [data-profile-local]");
+  await expect(staged).toBeVisible();
+  const result = await staged.evaluate(async element => {
+    const img = element as HTMLImageElement;
+    await img.decode();
+    const context = document.createElement("canvas").getContext("2d")!;
+    context.drawImage(img, 0, 0, 100, 100);
+    return [img.naturalWidth, img.naturalHeight, ...context.getImageData(25, 35, 1, 1).data];
+  });
+  // The cache makes a 192px WebP thumbnail. Allow minor compression differences.
+  expect(result.slice(0, 2)).toEqual([192, 192]);
+  for (const [i, expected] of [255, 235, 166, 255].entries())
+    expect(Math.abs(result[i + 2] - expected)).toBeLessThan(6);
+  expect(await aboveImage()).toBe(true);
+  await page.mouse.move(15, 15);
+  await page.locator(".ws-cover").screenshot({path: info.outputPath("server-edit.png")});
+  await page.locator("#ws-settings-avatar-input").setInputFiles(file);
+  await dialog.locator("footer .ghost").click();
+  await expect(staged).toBeVisible();
+  await expect(page.locator("#ws-settings-save")).toBeEnabled();
+  expect(uploads).toBe(0);
+});
+
+test("the English server menu shows both previews and uploads only the confirmed square", async ({page}, info) => {
+  await useLightEnglish(page);
+  await page.evaluate(() => (window as any).__CIRVO_QA__.seed(5));
+  const file = await wideIcon(page);
+  const calls: string[] = [];
+  await page.route("**/uploads", r => {
+    calls.push("upload");
+    return r.fulfill({ json: {id: "fitted-icon"} });
+  });
+  await page.route("**/workspaces/qa-ws/avatar", r => {
+    calls.push(r.request().postDataJSON().mediaId);
+    return r.fulfill({ json: {avatarMediaId: "fitted-icon"} });
+  });
+  const rail = page.locator('[data-ws="qa-ws"]');
+  const dialog = page.locator("dialog.workspace-icon-crop");
+  async function pick() {
+    await rail.click({button: "right"});
+    const chooser = page.waitForEvent("filechooser");
+    await page.locator('[data-workspace-action="upload-icon"]').click();
+    await (await chooser).setFiles(file);
+    await expect(dialog).toHaveAccessibleName("Server icon");
+  }
+  await pick();
+  await dialog.getByRole("button", {name: "Cancel"}).click();
+  await expect(dialog).toHaveCount(0);
+  expect(calls).toEqual([]);
+  await pick();
+  await expect(dialog).not.toContainText(/[А-Яа-яЁё]/);
+  await expect(dialog.locator("figcaption")).toHaveText(["Default", "Active"]);
+  await expect(dialog.locator("[data-crop-reset]")).toHaveAccessibleName("Reset");
+  await dialog.getByRole("button", {name: "Fit entire image"}).click();
+  await expect(dialog.locator("output")).toHaveText("45%");
+  await dialog.screenshot({path: info.outputPath("server-crop-en.png")});
+  await page.setViewportSize({width: 390, height: 720});
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(calls).toEqual([]);
+  await dialog.getByRole("button", {name: "Save"}).click();
+  await expect(rail).toHaveAttribute("data-avatar-media", "fitted-icon");
+  expect(calls).toEqual(["upload", "fitted-icon"]);
+  const opacity = await rail.locator("img").evaluate(async element => {
+    const img = element as HTMLImageElement;
+    await img.decode();
+    const ctx = document.createElement("canvas").getContext("2d")!;
+    ctx.drawImage(img, 0, 0, 100, 100);
+    return [[50, 5], [8, 50], [92, 50], [50, 95]].map(([x,y]) => ctx.getImageData(x, y, 1, 1).data[3]);
+  });
+  expect(opacity).toEqual([0, 255, 255, 0]);
+});
+
 test("workspace photo, name and greeting stay local and retry without duplicate uploads", async ({ page }) => {
   const requests: string[] = [];
   await page.route("**/workspaces/qa-ws", r => {
@@ -108,12 +306,15 @@ test("workspace photo, name and greeting stay local and retry without duplicate 
   await page.locator("#ws-settings-name").fill("Тест");
   await page.locator("#ws-settings-welcome").selectOption("qa-chat");
   const input = page.locator("#ws-settings-avatar-input");
-  await input.setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from("invalid") });
+  const choose = page.waitForEvent("filechooser");
+  await page.locator(".ws-settings-avatar").click();
+  await (await choose).setFiles({ name: "photo.png", mimeType: "image/png", buffer: Buffer.from("invalid") });
   await expect(page.locator(".community-settings [role=alert]")).toBeVisible();
   await input.setInputFiles({
     name: "photo.png", mimeType: "image/png",
     buffer: Buffer.from(await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]), "base64"),
   });
+  await page.locator("dialog.workspace-icon-crop .primary").click();
   await expect(page.locator('.ws-settings-avatar [data-profile-local]')).toBeVisible();
   await page.locator('[data-ws-tab="members"]').click();
   expect(requests).toEqual([]);
@@ -198,6 +399,7 @@ test("refreshing permissions keeps the staged workspace photo and name while acc
     name: "photo.png", mimeType: "image/png",
     buffer: Buffer.from(await page.evaluate(() => document.createElement("canvas").toDataURL().split(",")[1]), "base64"),
   });
+  await page.locator("dialog.workspace-icon-crop .primary").click();
   const photo = page.locator(".ws-settings-avatar [data-profile-local]");
   await expect(photo).toBeVisible();
   try {
@@ -252,12 +454,7 @@ test("a failed role save remains recoverable after a user starts editing the nex
 
 test("long names do not push actions outside a narrow light English workspace", async ({ page }) => {
   await page.setViewportSize({ width: 800, height: 600 });
-  await page.addInitScript(() => {
-    localStorage.setItem("cirvo:locale", "en");
-    localStorage.setItem("cirvo:appearance", JSON.stringify({ theme: "light" }));
-  });
-  await page.reload();
-  await page.waitForFunction(() => "__CIRVO_QA__" in window);
+  await useLightEnglish(page);
   const name = "W".repeat(64);
   await page.evaluate(label => {
     const qa = (window as any).__CIRVO_QA__;
@@ -399,11 +596,12 @@ test("compact management navigation keeps drafts and both exit actions accessibl
 
 test("illustrated management panels isolate chat even at minimum opacity", async ({page}) => {
   await page.setViewportSize({width: 1280, height: 800});
-  await page.addInitScript(() => localStorage.setItem("cirvo:appearance", JSON.stringify({
-    theme: "horizon", panelOpacity: 0, menuOpacity: 0, useThemeWallpaper: true,
-  })));
-  await page.reload();
-  await page.waitForFunction(() => "__CIRVO_QA__" in window);
+  await page.evaluate(async () => {
+    const appearance = "/src/app/appearance.ts";
+    (await import(appearance)).updateAppearance({
+      theme: "horizon", panelOpacity: 0, menuOpacity: 0, useThemeWallpaper: true,
+    });
+  });
   await page.evaluate(() => (window as any).__CIRVO_QA__.seed(2));
   await openWorkspace(page);
   for (const selector of [".ws-settings-modal", ".channel-settings-modal"]) {

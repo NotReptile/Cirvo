@@ -32,13 +32,15 @@ async function readState(page: Page) {
   });
 }
 
-async function setup(page: Page, size = 25) {
+async function setup(page: Page, size = 25, notificationAck?: Promise<void>) {
   const reads: string[] = [];
   await page.routeWebSocket("**/ws*", () => {});
-  await page.route("**/api/**", route => {
+  await page.route("**/api/**", async route => {
     const request = route.request();
     if (request.method() === "POST" && request.url().endsWith("/read")) {
-      reads.push(request.url().includes("/notifications/") ? "mention" : request.postDataJSON().messageId);
+      const notification = request.url().includes("/notifications/");
+      reads.push(notification ? "mention" : request.postDataJSON().messageId);
+      if (notification && notificationAck) await notificationAck;
     }
     return route.fulfill({ json: { items: [], actions: ["message.write", "message.attach", "message.mention"] } });
   });
@@ -55,6 +57,94 @@ async function setup(page: Page, size = 25) {
   }, size);
   return reads;
 }
+
+test("пауза канала восстанавливает уровень упоминаний и не глушит соседний канал", async ({page},info) => {
+  await setup(page);
+  const channel = page.locator('[data-ch="other"]');
+  const mutedFor: number[] = [];
+  await page.route("**/channels/other/mute", route => {
+    mutedFor.push(route.request().postDataJSON().minutes);
+    expect(route.request().postDataJSON()).toEqual({ minutes: 180 });
+    return route.fulfill({ json: { level: "mentions", until: new Date(Date.now()+10800000).toISOString() } });
+  });
+  const levels: string[] = [];
+  await page.route("**/channels/other/notification-pref", route => {
+    levels.push(route.request().postDataJSON().level);
+    return route.fulfill({json:{level:"mentions"}});
+  });
+  await channel.click({button:"right"});
+  await page.locator('[data-channel-action="notif"][data-level="mentions"]').click();
+  await expect.poll(() => levels.length).toBe(1);
+  await channel.click({button:"right"});
+  const main = page.locator(".channel-notif-menu");
+  const trigger = main.locator('[data-channel-action="mute-picker"]');
+  const submenu = page.locator("#channel-mute-durations");
+  const original = (await main.boundingBox())!;
+  await trigger.hover();
+  await expect(submenu).toBeVisible();
+  await expect(trigger).toHaveAttribute("aria-expanded", "true");
+  expect(await main.boundingBox()).toEqual(original);
+  expect(await submenu.locator("button").evaluateAll(items => items.map(el => el.dataset.minutes)))
+    .toEqual(["15", "60", "180", "480", "1440", "0"]);
+  const side = (await submenu.boundingBox())!;
+  expect(side.x).toBeGreaterThan(original.x + original.width);
+  await page.evaluate(() => (window as any).__CIRVO_QA__.render());
+  const duration = submenu.locator('[data-minutes="180"]');
+  await duration.hover({steps: 12});
+  await expect(submenu).toBeVisible();
+  await page.screenshot({path:info.outputPath("mute.png"), animations:"disabled", clip:{
+    x: original.x - 6, y: original.y - 6, width: side.x + side.width - original.x + 12,
+    height: Math.max(original.height, side.y + side.height - original.y) + 12,
+  }});
+  expect(mutedFor).toEqual([]);
+  await duration.click();
+  await expect(channel).toHaveClass(/muted/);
+  expect(mutedFor).toEqual([180]);
+  await emit(page, post("without-alert","other"));
+  await expect(channel.locator(".unread-badge")).toHaveCount(0);
+  await expect(page.locator('[data-ch="qa-chat"]')).not.toHaveClass(/muted/);
+  await channel.click({button:"right"});
+  await page.locator(".mute-toggle").click();
+  await expect(channel).not.toHaveClass(/muted/);
+  expect(levels).toEqual(["mentions", "mentions"]);
+});
+
+test("меню срока открывается влево у края, закрывается при уходе и поддерживает клавиатуру", async ({page}) => {
+  await page.setViewportSize({width: 800, height: 500});
+  await setup(page);
+  await page.evaluate(() => {
+    const qa = (window as any).__CIRVO_QA__;
+    qa.state().channelMenu = {channelId:"other", x:540, y:36};
+    qa.render();
+  });
+  const main = page.locator(".channel-notif-menu");
+  const trigger = main.locator('[data-channel-action="mute-picker"]');
+  const submenu = page.locator("#channel-mute-durations");
+  await trigger.hover();
+  await expect(submenu).toBeVisible();
+  const box = (await submenu.boundingBox())!;
+  expect(box.x + box.width).toBeLessThan((await main.boundingBox())!.x);
+  expect(box.y + box.height).toBeLessThan(500);
+  await page.mouse.move(12, 12);
+  await expect(submenu).toBeHidden();
+  await expect(main).toBeVisible();
+  await trigger.press("ArrowRight");
+  await expect(submenu.locator("button").first()).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(submenu.locator("button").last()).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(submenu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await trigger.press("Enter");
+  await expect(submenu.locator("button").first()).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expect(submenu).toBeHidden();
+  await trigger.click();
+  await expect(submenu).toBeVisible();
+  await page.mouse.click(12,12);
+  await expect(main).toBeHidden();
+  await expect(submenu).toBeHidden();
+});
 
 test("active conversation follows live posts and assistant replies without inventing a divider", async ({ page }, info) => {
   const reads = await setup(page);
@@ -77,7 +167,9 @@ test("active conversation follows live posts and assistant replies without inven
 });
 
 test("focus, a late read echo and the next live message leave the divider at the first missed post", async ({ page }, info) => {
-  const reads = await setup(page);
+  let acknowledge!: () => void;
+  const ack = new Promise<void>(resolve => { acknowledge = resolve; });
+  const reads = await setup(page, 25, ack);
   await emit(page, { ...post("seen"), body: "Давайте сегодня пораньше?" });
   await expect.poll(() => reads).toContain("seen");
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
@@ -100,7 +192,10 @@ test("focus, a late read echo and the next live message leave the divider at the
   await expect.poll(() => reads).toContain("my-message");
   await expect.poll(() => reads).toContain("mention");
   await emit(page, { ...post("live"), body: "Отлично, до встречи!" });
-  expect(await readState(page)).toMatchObject({ count: 0, notifications: 0, first: "first" });
+  // The mention stays unread until the server confirms the request.
+  expect(await readState(page)).toMatchObject({ count: 0, notifications: 1, first: "first" });
+  acknowledge();
+  await expect.poll(() => readState(page)).toMatchObject({ count: 0, notifications: 0, first: "first" });
   await expect(page.locator(".new-messages-divider")).toHaveCount(1);
   await expect(page.locator('[data-row-id="first"] .new-messages-divider')).toBeInViewport();
   await page.screenshot({ path: info.outputPath("return-chat.png"), animations: "disabled" });

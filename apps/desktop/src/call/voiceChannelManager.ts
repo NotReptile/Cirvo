@@ -8,6 +8,7 @@ import { ScreenSubscriptions } from "./screenSubscriptions";
 import { applySenderTuning, tuneScreenReceiver, type ScreenShareOptions, type ScreenShareQualityLike } from "./screenShareTuning";
 import { ScreenShareSession } from "./screenShareSession";
 import { VideoStatsCollector, type VideoStatsSnapshot } from "./videoStats";
+import { collectVoiceLinks, type ConnectionStats } from "./connectionStats";
 import { wrapMicStream, type MicPipeline } from "./denoiser";
 import { wrapCameraTrack, type CameraPipeline } from "./videoEffects";
 import { SfuSession } from "./sfuSession";
@@ -1133,6 +1134,14 @@ export class VoiceChannelManager {
   // Статистика видео для диагностики плавности (настройки → голос).
   // Собирает исходящий поток демонстрации и входящие видеопотоки.
   private readonly videoStats = new VideoStatsCollector();
+
+  collectConnectionStats(): Promise<ConnectionStats> {
+    if (this.sfu) {
+      const { pub, sub } = this.sfu.getPeerConnections();
+      return collectVoiceLinks([pub, sub], true);
+    }
+    return collectVoiceLinks(Array.from(this.peers.values(), peer => peer.pc), false);
+  }
 
   async collectVideoStats(): Promise<VideoStatsSnapshot> {
     const streams: Array<{ pc: RTCPeerConnection; track: MediaStreamTrack }> = [];

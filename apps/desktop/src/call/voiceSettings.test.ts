@@ -1,5 +1,25 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyOutputDevice, getOutputDeviceId, updateVoiceSettings } from "./voiceSettings";
+
+afterEach(() => { vi.unstubAllGlobals(); });
+
+describe("noise suppression on launch", () => {
+  it.each([
+    [null, "cirvo"],
+    ["{}", "cirvo"],
+    ['{"denoiserMode":"unknown"}', "cirvo"],
+    ['{"denoiserMode":"off"}', "off"],
+    ['{"denoiserMode":"browser"}', "browser"],
+    ['{"denoiserMode":"rnnoise"}', "rnnoise"],
+    ['{"denoiserMode":"cirvo-aggressive"}', "cirvo-aggressive"],
+  ])("uses Focus unless a valid filter was saved (%s)", async (stored, expected) => {
+    vi.resetModules();
+    vi.stubGlobal("localStorage", { getItem: () => stored });
+    const { getVoiceSettings, buildAudioConstraints } = await import("./voiceSettings");
+    expect(getVoiceSettings().denoiserMode).toBe(expected);
+    expect(buildAudioConstraints().noiseSuppression).toBe(expected === "browser" || expected === "cirvo-aggressive");
+  });
+});
 
 describe("output device routing", () => {
   beforeEach(() => {

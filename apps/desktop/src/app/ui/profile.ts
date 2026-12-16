@@ -14,12 +14,13 @@ import { applyAppearanceSnapshot, profileAppearanceRevision } from "./profileApp
 import { assistantId, assistantName, assistantProfileOpen, renderAssistantProfile, refreshAssistant } from "./assistantProfile";
 import { assignableRolesFor } from "./workspaceRoles";
 import { bindMusicProfile, getMusicProfile, renderMusicProfile } from "./musicProfile";
+import { botAvatarAttrs, renderAssistantBanner } from "./botArtwork";
 
 type ProfileVisuals = Omit<UserProfileData, "id" | "customStatus">;
 
 export function renderProfileCardVisuals(
   profile: ProfileVisuals,
-  slots: { close?: string; avatar?: string; avatarActions?: string; nameAction?: string; details?: string; actions?: string; self?: boolean } = {},
+  slots: { close?: string; avatar?: string; banner?: string; avatarActions?: string; nameAction?: string; details?: string; actions?: string; self?: boolean } = {},
 ): string {
   const {
     avatarMediaId,
@@ -49,6 +50,7 @@ export function renderProfileCardVisuals(
       ${username ? `<div class="user-profile-username">@${escapeHtml(username)}</div>` : ""}`;
   return `
     <div class="user-profile-banner"${bannerStyle}${bannerAttrs}${tone ? " data-profile-tone" : ""}>
+      ${slots.banner ?? ""}
       ${effect ? `<div class="profile-effect profile-effect-${effect}" aria-hidden="true"></div>` : ""}
     </div>
     ${slots.close ?? ""}
@@ -79,7 +81,8 @@ export function renderUserProfilePopup(): string {
   if (userId === assistantId) {
     return renderProfilePopover(assistantName(), renderProfileCardVisuals({displayName: assistantName(), username: "assistant"}, {
       close: profileCloseButton(),
-      avatar: `<span class="avatar-pic user-profile-avatar assistant-avatar" aria-hidden="true"></span>`,
+      avatar: `<span class="avatar-pic user-profile-avatar assistant-avatar" aria-hidden="true"${botAvatarAttrs("assistant")}></span>`,
+      banner: renderAssistantBanner(),
       details: renderAssistantProfile(),
     }), "assistant");
   }
@@ -103,13 +106,14 @@ export function renderUserProfilePopup(): string {
   const editableRoles = member && workspaceId && !uiContext.state.dmMode ? assignableRolesFor(userId, workspaceId, workspaceRoles) : [];
   const rolePills = memberRoles.map((item) => `<span class="role-badge">
     <span class="role-color-dot" style="background:${escapeHtml(item.color ?? "var(--text-mute)")}"></span>${escapeHtml(roleDisplayName(item))}</span>`).join("");
-  const roleEditor = editableRoles.length ? `<details class="user-profile-role-editor">
-      <summary class="ghost" aria-label="${t("profile.editRoles")}" data-tooltip="${t("profile.editRoles")}">${icon("plus", {size: 15})}</summary>
-      <div class="user-profile-role-list" data-profile-role-list="${escapeHtml(userId)}">
+  const roleEditor = editableRoles.length ? `<div class="user-profile-role-editor">
+      <button type="button" popovertarget="profile-role-list" aria-label="${t("profile.editRoles")}" data-tooltip="${t("profile.editRoles")}">${icon("plus", {size: 15})}</button>
+      <div id="profile-role-list" popover="auto" role="dialog" aria-label="${t("profile.editRoles")}" class="user-profile-role-list" data-profile-role-list="${escapeHtml(userId)}">
+      <header>${t("profile.editRoles")} <button type="button" popovertarget="profile-role-list" popovertargetaction="hide" aria-label="${t("common.close")}" autofocus>${icon("x", {size: 15})}</button></header>
       ${editableRoles.map((item) => `<label class="settings-check"><input type="checkbox" data-profile-role="${escapeHtml(item.id)}"
         ${item.memberUserIds.includes(userId) ? "checked" : ""}><span>${escapeHtml(roleDisplayName(item))}</span></label>`).join("")}
       <span class="user-profile-inline-status" role="status"></span></div>
-    </details>` : "";
+    </div>` : "";
   const note = uiContext.userNoteCache.get(userId) ?? "";
   const noteHint = escapeHtml(note || t("profile.noteHint"));
   const noteEditor = isSelf ? "" : `<div class="user-profile-note-editor" data-note-user="${escapeHtml(userId)}">

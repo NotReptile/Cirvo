@@ -5,7 +5,10 @@ import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
 import { announceAction } from "./helpers";
-import type { NotifLevel, PendingUpload, Workspace } from "../types";
+import type { NotifLevel, Workspace } from "../types";
+import { chooseImageFile, chooseWorkspaceIconCrop } from "../imageCrop";
+import { canWorkspace } from "./capabilities";
+import { StagedImage } from "./stagedImage";
 import { setWorkspaceNotifLevel } from "./loaders";
 import {
   attachWorkspaceRolesHandlers,
@@ -99,37 +102,31 @@ export function attachWorkspaceMenuRegion(): void {
         return;
       }
       if (action === "upload-icon") {
-        const input = uiContext.rootEl.querySelector<HTMLInputElement>(
-          "#workspace-avatar-input",
-        );
-        if (!input) {
+        const client = uiContext.httpClient;
+        const session = client.getTokens()?.sessionId;
+        const active = () => client === uiContext.httpClient && session === client.getTokens()?.sessionId &&
+          uiContext.state.workspaces.some(w => w.id === id) && canWorkspace("workspace.update", id);
+        render();
+        let image: StagedImage | undefined;
+        try {
+          const file = await chooseImageFile();
+          if (!file || !active()) return;
+          const cropped = await chooseWorkspaceIconCrop(file, "save");
+          if (!cropped || !active()) return;
+          image = await StagedImage.prepare(cropped, "avatar");
+          if (!active()) return;
+          const updated = await image.publish<Workspace>(client, `/api/v1/workspaces/${id}/avatar`, active);
+          if (!updated || !active()) return;
+          uiContext.state.workspaces = uiContext.state.workspaces.map(w =>
+            w.id === id ? { ...w, avatarMediaId: updated.avatarMediaId } : w,
+          );
+          announceAction(t("chat.ui.iconUpdated", { name: ws.name }));
+        } catch (err) {
+          if (active()) uiContext.state.status = describeError(err);
+        } finally {
+          image?.dispose();
           render();
-          return;
         }
-        input.onchange = async () => {
-          const file = input.files?.[0];
-          input.value = "";
-          if (!file) return;
-          try {
-            const uploaded =
-              await uiContext.httpClient.uploadFile<PendingUpload>(
-                "/api/v1/uploads",
-                file,
-              );
-            const updated = await uiContext.httpClient.put<Workspace>(
-              `/api/v1/workspaces/${id}/avatar`,
-              { mediaId: uploaded.id },
-            );
-            uiContext.state.workspaces = uiContext.state.workspaces.map((w) =>
-              w.id === id ? { ...w, avatarMediaId: updated.avatarMediaId } : w,
-            );
-            announceAction(t("chat.ui.iconUpdated", { name: ws.name }));
-          } catch (err) {
-            uiContext.state.status = describeError(err);
-          }
-          render();
-        };
-        input.click();
         return;
       }
       if (action === "manage-roles") {

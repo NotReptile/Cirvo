@@ -16,10 +16,12 @@ export interface MonitorStream {
   setQuality(fps: number): void;
 }
 
-// DXGI writes a snapshot to the read-only WebView mapping. VideoFrame takes
+// DXGI or Graphics Capture writes to the read-only WebView mapping. VideoFrame takes
 // a copy before we request another one. Neither pixels nor JPEG cross JSON IPC.
-export async function openMonitorStream(invoke: Invoke, id: string, initialFps: number): Promise<MonitorStream | null> {
-  const match = /^monitor:(\d+)$/.exec(id);
+export async function openMonitorStream(invoke: Invoke, id: string, initialFps: number, pid?: number | null): Promise<MonitorStream | null> {
+  const match = /^(monitor|window):(\d+)$/.exec(id);
+  const singleWindow = match?.[1] === "window";
+  if (singleWindow && (!pid || !Number.isInteger(pid) || pid <= 0)) return null;
   const runtime = window as unknown as {
     chrome?: { webview?: CaptureHost };
     MediaStreamTrackGenerator?: new (init: { kind: "video" }) => VideoSource;
@@ -58,7 +60,9 @@ export async function openMonitorStream(invoke: Invoke, id: string, initialFps: 
   host.addEventListener("sharedbufferreceived", receive);
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
-    await invoke("monitor_stream_open", { id: Number(match[1]), token });
+    const source = { id: Number(match[2]), token };
+    if (singleWindow) await invoke("window_stream_open", { ...source, pid });
+    else await invoke("monitor_stream_open", source);
     await Promise.race([mapped, new Promise<never>((_, reject) => {
       timeout = setTimeout(() => reject(new Error("monitor buffer unavailable")), 3000);
     })]);
@@ -69,12 +73,23 @@ export async function openMonitorStream(invoke: Invoke, id: string, initialFps: 
       const format = await invoke("monitor_stream_read", { token, fps });
       if (stopped || !buffer) return false;
       const now = performance.now();
-      if (format === "nv12" || format === "bgrx") lastFormat = format;
+      if (singleWindow && format != null) {
+        const info = (format as { window?: { width: number; height: number; nv12: boolean } }).window;
+        if (!info || !Number.isInteger(info.width) || !Number.isInteger(info.height) ||
+            info.width <= 0 || info.height <= 0 || info.width * info.height * 4 > buffer.byteLength ||
+            typeof info.nv12 !== "boolean" || (info.nv12 && (info.width % 2 !== 0 || info.height % 2 !== 0))) {
+          throw new Error("invalid window frame");
+        }
+        width = info.width;
+        height = info.height;
+        lastFormat = info.nv12 ? "nv12" : "bgrx";
+      } else if (format === "nv12" || format === "bgrx") lastFormat = format;
       // A late viewer may need a keyframe while the selected desktop is still.
       // The shared mapping retains its last image on a duplication timeout.
       else if (!lastFormat || now - lastWrite < 1000) return false;
       const nv12 = lastFormat === "nv12";
-      const data = nv12 ? new Uint8Array(buffer, 0, width * height * 3 / 2) : buffer;
+      const data = nv12 ? new Uint8Array(buffer, 0, width * height * 3 / 2)
+        : singleWindow ? new Uint8Array(buffer, 0, width * height * 4) : buffer;
       const frame = new VideoFrame(data, {
         format: nv12 ? "NV12" : "BGRX", codedWidth: width, codedHeight: height,
         colorSpace: { primaries: "bt709", transfer: nv12 ? "bt709" : "iec61966-2-1",
@@ -94,7 +109,7 @@ export async function openMonitorStream(invoke: Invoke, id: string, initialFps: 
       try { while (!stopped) await write(); }
       catch (err) {
         if (stopped) return;
-        console.warn("[screen-capture] desktop duplication stopped", err);
+        console.warn("[screen-capture] native capture stopped", err);
         stop();
         track.dispatchEvent(new Event("ended"));
       }

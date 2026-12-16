@@ -308,7 +308,9 @@ test("channel player uses shared commands and retains the local search during st
   await expect(queue.locator("li")).toHaveCount(18);
   await player.evaluate(el => el.style.setProperty("--music-full-width", "275px"));
   expect((await player.boundingBox())!.width).toBeGreaterThanOrEqual(414);
-  await expect(player.locator("[data-playing]")).toHaveCSS("white-space","nowrap");
+  await expect(player.locator("[data-playing]")).toHaveCSS("white-space", "normal");
+  await expect(player.locator("[data-playing]")).toHaveCSS("-webkit-line-clamp", "2");
+  expect(await player.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
   await player.evaluate(el => el.style.removeProperty("--music-full-width"));
   const beforeTall = (await player.boundingBox())!;
   const resultsHeight = async () => (await player.locator(".music-results").boundingBox())!.height;

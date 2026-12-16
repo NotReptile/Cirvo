@@ -105,10 +105,8 @@ export function attachSidebarRegion(): void {
           ev.preventDefault();
           const id = li.dataset.ch;
           if (!id) return;
-          // Меню рендерится absolute по координатам курсора; зажимаем по краям
-          // вьюпорта, чтобы не уехать за экран (ширина меню ~200px).
-          const x = Math.min(ev.clientX, window.innerWidth - 220);
-          const y = Math.min(ev.clientY, window.innerHeight - 160);
+          const x = Math.max(6, Math.min(ev.clientX, window.innerWidth - 258));
+          const y = Math.max(6, Math.min(ev.clientY, window.innerHeight - 464));
           uiContext.state.channelMenu = { channelId: id, x, y };
           render();
         },

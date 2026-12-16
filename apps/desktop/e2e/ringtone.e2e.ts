@@ -83,7 +83,8 @@ test("event previews respect group volumes, local channel mute and a change of l
   const styles = page.locator(".nt-style");
   await expect(styles).toHaveCount(4);
   await expect(styles.first().locator("input")).toBeChecked();
-  await expect(page.locator("[data-alert-event=message]")).not.toBeChecked();
+  await expect(page.locator("[data-alert-event=message]")).toBeChecked();
+  await expect(page.locator("[data-alert-event=direct]")).toBeChecked();
   await page.locator(".nt-style[data-style=wooden]").click();
   await expect(styles.nth(2).locator("input")).toBeChecked();
   await page.locator("#notif-volume").fill("50");

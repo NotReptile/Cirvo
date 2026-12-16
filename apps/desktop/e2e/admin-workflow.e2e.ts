@@ -9,7 +9,7 @@ async function openAdmin(page: Page, locale = "ru", legacy = false) {
   const bots = {
     assistantEnabled: true, assistantProvider: "ollama", assistantEndpoint: "", assistantModel: "small",
     assistantModels: [], musicEnabled: true, musicLibraryFolder: "Audio", musicCatalogUrl: "http://music.test/catalog.json",
-    ...legacy ? {} : {musicBotName: "Lyra", musicBotBanner: "vinyl", musicAutoSave: true, musicShowUploader: false, musicCacheAvailable: true},
+    ...legacy ? {} : {assistantBanner: "valley", musicBotName: "Lyra", musicBotBanner: "vinyl", musicAutoSave: true, musicShowUploader: false, musicCacheAvailable: true},
   };
   const requests: {path: string; data?: Record<string, unknown>}[] = [];
   const failure = { bots: false, list: false };
@@ -134,7 +134,8 @@ test("bot cards align related controls and keep both switches accessible when st
   await expect(bots.locator("[name=musicCatalogUrl]")).toBeHidden();
 });
 
-test("music banner previews are local drafts until Save and survive a tab change", async ({page}) => {
+test("music banner previews are local drafts until Save and survive a tab change", async ({page}, testInfo) => {
+  await page.setViewportSize({width: 1334, height: 900});
   const {requests} = await openAdmin(page);
   const tab = page.locator("[data-admin-tab=bots]");
   const preview = page.locator("[data-banner-preview] .music-banner");
@@ -143,17 +144,24 @@ test("music banner previews are local drafts until Save and survive a tab change
   await tab.click();
   await expect(page.locator("[name=musicBotBanner]")).toHaveCount(4);
   await expect(preview).toHaveAttribute("data-music-banner", "vinyl");
-  await page.getByRole("radio", {name: "Спектр"}).check();
+  await expect(page.locator(".admin-assistant [data-banner-preview] .assistant-banner")).toHaveCSS("background-image", /cirvo-valley.*\.webp/);
+  await expect(page.locator(".admin-assistant .assistant-avatar")).toHaveCSS("background-image", /cirvo-avatar.*\.webp/);
+  await page.locator(".admin-modal").screenshot({path:testInfo.outputPath("bot-controls.png"), animations: "disabled"});
+  await page.getByRole("radio", {name: "Созвездие"}).check();
   await expect(preview).toHaveAttribute("data-music-banner", "spectrum");
+  await page.getByRole("radio", {name: "Северное сияние"}).check();
+  await expect(page.locator(".admin-assistant [data-banner-preview] .assistant-banner")).toHaveCSS("background-image", /cirvo-aurora.*\.webp/);
+  await page.locator(".admin-modal").screenshot({path:testInfo.outputPath("bot-controls-aurora.png"), animations:"disabled"});
   await expect(page.locator(".admin-library [data-music-channel]")).toHaveCount(0);
   await reset.click();
-  await expect(page.getByRole("radio", {name: "Винил"})).toBeChecked();
+  await expect(page.getByRole("radio", {name: "Обсерватория"})).toBeChecked();
+  await expect(page.getByRole("radio", {name: "Долина"})).toBeChecked();
   await expect(preview).toHaveAttribute("data-music-banner","vinyl");
-  await page.getByRole("radio", {name: "Волна"}).check();
+  await page.getByRole("radio", {name: "Солнечный ветер"}).check();
   await page.locator("[data-admin-tab=users]").click();
   await tab.click();
   await expect(preview).toHaveAttribute("data-music-banner", "wave");
-  await expect(page.getByRole("radio", {name: "Волна"})).toBeChecked();
+  await expect(page.getByRole("radio", {name: "Солнечный ветер"})).toBeChecked();
   expect(requests).toEqual([]);
   await save.click();
   await expect(save).toBeHidden();
@@ -161,7 +169,64 @@ test("music banner previews are local drafts until Save and survive a tab change
   expect(requests[0]).toMatchObject({path:"bots",data:{musicBotBanner:"wave",musicBotName:"Lyra"}});
   await page.locator("[data-admin-tab=settings]").click();
   await tab.click();
-  await expect(page.getByRole("radio", {name: "Волна"})).toBeChecked();
+  await expect(page.getByRole("radio", {name: "Солнечный ветер"})).toBeChecked();
+});
+
+test("owner can stage, retry and independently reset all four bot images", async ({page}, testInfo) => {
+  const {requests, failure} = await openAdmin(page, "en");
+  let uploads = 0;
+  const fixture = "src/assets/bots/lyra-clouds.webp";
+  await page.route("**/api/v1/uploads", route => route.fulfill({ json: {id: "image-" + ++uploads} }));
+  await page.route("**/api/v1/media/*", route => route.fulfill({path: fixture, contentType: "image/webp"}));
+  const gallery = page.locator("#admin-bots-form");
+  const tab = page.locator("[data-admin-tab=bots]");
+  const save = page.locator("#admin-save");
+  await tab.click();
+  await expect(gallery.getByRole("button", {name: "Change avatar"})).toHaveCount(2);
+  await expect(gallery.getByRole("button", {name: "Upload banner"})).toHaveCount(2);
+  const keys = ["assistantAvatarMediaId", "assistantBannerMediaId", "musicBotAvatarMediaId", "musicBotBannerMediaId"];
+  const choose = async (key: string) => {
+    const picker = page.waitForEvent("filechooser", {timeout: 5000});
+    await gallery.locator(`[data-art-upload="${key}"]`).click();
+    await (await picker).setFiles(fixture);
+    if (key.includes("Avatar")) await page.locator("dialog.avatar-crop .primary").click();
+    await expect(gallery.locator(`[data-art-preview="${key}"],[data-banner-preview="${key}"]`).locator("img[data-profile-local]")).toBeVisible();
+  };
+  await choose(keys[1]!);
+  await gallery.getByRole("radio", {name:"Northern Lights"}).check();
+  await expect(gallery.locator("[data-profile-local]")).toHaveCount(0);
+  await page.locator("[data-reset-changes=admin-save]").click();
+  await expect(gallery.getByRole("radio", {name:"Valley"})).toBeChecked();
+  for (const key of keys) await choose(key);
+  await page.locator("[data-admin-tab=settings]").click();
+  await tab.click();
+  await expect(gallery.locator("[data-profile-local]")).toHaveCount(4);
+  await expect(gallery.locator("input[type=radio]:checked")).toHaveCount(0);
+  await gallery.locator(".admin-assistant .admin-bot-heading").screenshot({path:testInfo.outputPath("custom-art.png")});
+  expect(uploads).toBe(0);
+  expect(requests).toEqual([]);
+  failure.bots = true;
+  await save.click();
+  await expect(page.locator("[data-admin-save-error]")).toBeVisible();
+  await expect(gallery.locator("[data-profile-local]")).toHaveCount(4);
+  expect(uploads).toBe(4);
+  failure.bots = false;
+  await save.click();
+  await expect(save).toBeHidden();
+  expect(uploads).toBe(4);
+  await expect(gallery.locator("[data-banner-loaded]")).toHaveCount(4);
+  expect(requests[1].data).not.toHaveProperty("images");
+  for (const [i, key] of keys.entries()) {
+    expect(requests[1].data?.[key]).toBe("image-" + (i + 1));
+    await gallery.locator(`[data-art-reset="${key}"]`).click();
+    await expect(gallery.locator("[data-banner-loaded]")).toHaveCount(3 - i);
+    await save.click();
+    await expect(save).toBeHidden();
+    expect(requests.at(-1)?.data?.[key]).toBe("");
+  }
+  await expect(gallery.getByRole("radio", {name:"Valley"})).toBeChecked();
+  await expect(gallery.getByRole("radio", {name:"Observatory"})).toBeChecked();
+  expect(uploads).toBe(4);
 });
 
 test("cancelling a reduced or newly enabled quota cannot trigger attachment cleanup", async ({page}) => {
@@ -192,6 +257,7 @@ test("hidden inputs, discard, close guard and old servers", async ({page}) => {
   await expect(page.locator("[data-model-catalog-retry]")).toBeVisible();
   await expect(page.locator("[name=musicBotName]")).toHaveCount(0);
   await expect(page.locator("[name=musicBotBanner]")).toHaveCount(0);
+  await expect(page.locator("[data-art-upload], [name=assistantBanner]")).toHaveCount(0);
   const source = page.locator("[name=musicSource]");
   await source.selectOption("custom", {force:true});
   const url = page.locator("[name=musicCatalogUrl]");

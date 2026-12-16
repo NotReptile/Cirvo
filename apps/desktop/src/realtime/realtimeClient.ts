@@ -3,6 +3,8 @@ export interface RealtimeEvent {
   seq?: number;
   eventId?: string;
   occurredAt?: string;
+  /** Из журнала при восстановлении соединения. Не воспроизводить старые оповещения. */
+  replayed?: boolean;
   event: string;
   workspaceId?: string;
   channelId?: string;
@@ -11,7 +13,35 @@ export interface RealtimeEvent {
 
 const HEARTBEAT_INTERVAL_MS = 20_000;
 
+// Each music membership is unique, including after moves and restarts.
+function musicMembership(event: RealtimeEvent): string | undefined {
+  if (event.event !== "voice.left" && event.event !== "voice.joined") return;
+  const p = event.payload as { bot?: string; channelId?: string; membershipId?: string; sessionId?: string } | null;
+  if (p?.bot === "music" && p.channelId && p.channelId === event.channelId && p.sessionId &&
+      typeof p.membershipId === "string" && p.membershipId) return p.membershipId;
+}
+
 type Listener =(event: RealtimeEvent) => void;
+
+// Каждый update несёт полное состояние. Применяем последнее расположение
+// каждого канала/категории в порядке журнала, сохраняя все сообщения.
+function latestPositions(events: RealtimeEvent[]): RealtimeEvent[] {
+  const seen = new Set<string>();
+  const result: RealtimeEvent[] = [];
+  for (let i = events.length - 1; i >= 0; i--) {
+    const item = events[i];
+    if (item.event === "channel.updated" || item.event === "category.updated") {
+      const id = (item.payload as { id?: string } | null)?.id;
+      if (id) {
+        const key = item.event + ":" + id;
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+    }
+    result.push(item);
+  }
+  return result.reverse();
+}
 
 // Wave 0: состояние WS-соединения для индикатора в UI и resync-логики.
 // "offline" — нет токена / manual disconnect; "connecting" — первое
@@ -38,6 +68,7 @@ export class RealtimeClient {
   private snapshotGeneration = 0;
   private pendingSnapshotId: number | null = null;
   private pendingEvents: RealtimeEvent[] = [];
+  private departedMusic = new Set<string>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private voiceLease: { voiceMembershipId: string; voiceLeaseOwner: string } | null = null;
 
@@ -134,7 +165,21 @@ export class RealtimeClient {
     return this.pendingSnapshotId;
   }
 
+  // A successful HTTP disconnect can precede both journal events. Notify
+  // the active room and the sidebar together, without advancing the cursor.
+  confirmMusicDeparture(workspaceId: string, channelId: string, target: { userId: string; sessionId: string; membershipId: string }): void {
+    this.notify({ event: "voice.left", workspaceId, channelId, payload: { ...target, channelId, bot: "music" } });
+  }
+
   private notify(event: RealtimeEvent): void {
+    const membership = musicMembership(event);
+    if (membership) {
+      if (this.departedMusic.has(membership)) return;
+      if (event.event === "voice.left") {
+        this.departedMusic.add(membership);
+        if (this.departedMusic.size > 64) this.departedMusic.delete(this.departedMusic.values().next().value!);
+      }
+    }
     for (const listener of this.listeners) listener(event);
   }
 
@@ -171,6 +216,9 @@ export class RealtimeClient {
     url.searchParams.set("ticket", ticket);
     if (this.cursor > 0) url.searchParams.set("cursor", String(this.cursor));
     const socket = new WebSocket(url.toString());
+    // Сервер заканчивает ограниченную выборку журнала событием sync.ready.
+    // Не подтверждаем промежуточный курсор до получения выборки целиком.
+    let replay: RealtimeEvent[] | null = this.cursor > 0 ? [] : null;
     this.connecting = false;
     this.socket = socket;
     socket.onopen = () => {
@@ -179,6 +227,7 @@ export class RealtimeClient {
       this.setConnState("connected");
     };
     socket.onmessage = (event) => {
+      if (this.socket !== socket) return;
       let parsed: RealtimeEvent | null = null;
       try {
         parsed = JSON.parse(event.data) as RealtimeEvent;
@@ -187,9 +236,19 @@ export class RealtimeClient {
       }
       if (!parsed) return;
       if (parsed.event === "sync.required") {
+        replay = null;
         this.beginSnapshot();
       }
       if (parsed.event === "sync.ready") {
+        const batch = replay;
+        replay = null;
+        if (batch?.length) {
+          for (const item of latestPositions(batch)) {
+            if (item.seq! <= this.cursor) continue;
+            this.cursor = item.seq!;
+            this.notify({ ...item, replayed: true });
+          }
+        }
         const next = Number((parsed.payload as { cursor?: unknown } | null)?.cursor);
         if (Number.isSafeInteger(next) && next >= 0) {
           this.pendingSnapshotId = null;
@@ -198,7 +257,17 @@ export class RealtimeClient {
         }
       }
       if (parsed.version === 2 && typeof parsed.seq === "number") {
-        if (parsed.seq <= this.cursor) return;
+        if (parsed.seq <= this.cursor) {
+          // A direct human leave can overtake the bot's transactional outbox.
+          // Only a terminal event for an exact membership is safe out of order.
+          if (!replay && this.pendingSnapshotId === null && parsed.seq < this.cursor &&
+              parsed.event === "voice.left" && musicMembership(parsed)) this.notify(parsed);
+          return;
+        }
+        if (replay) {
+          replay.push(parsed);
+          return;
+        }
         if (this.pendingSnapshotId !== null) {
           this.pendingEvents.push(parsed);
           return;
@@ -283,6 +352,7 @@ export class RealtimeClient {
 
   disconnect(): void {
     this.manualClose = true;
+    this.departedMusic.clear();
     this.connectGeneration += 1;
     this.connecting = false;
     this.pendingSnapshotId = null;

@@ -287,7 +287,7 @@ test("rebind, mute, isolation and turning PTT off cancel held keys and delayed r
   expect(await page.evaluate(() => (window as any).nativePtt.configs.at(-1).active)).toBe(false);
 });
 
-test("the noise modes describe different stages and the PTT link shows the current key", async ({page}) => {
+test("the noise modes describe different stages and the PTT link shows the current key", async ({page},info) => {
   await conversation(page,true);
   await page.evaluate(() => {
     const p = (window as any).ptt;
@@ -295,11 +295,21 @@ test("the noise modes describe different stages and the PTT link shows the curre
     p.settings("voice");
   });
   const options = page.locator(".vs-denoiser-list");
-  await options.locator("label:has([value=cirvo])").click();
+  await expect(options.locator(".vs-denoiser-option-label")).toHaveText([
+    "Выключено", "Стандартный", "Cirvo Clear", "Cirvo Focus", "Cirvo Max",
+  ]);
+  const focus = options.locator('label:has([value="cirvo"])');
+  await expect(focus.locator("input")).toBeChecked();
+  await expect(options.locator(".vs-denoiser-recommended")).toHaveText("Рекомендуемый");
+  await expect(focus.locator(".vs-denoiser-recommended")).toBeVisible();
   await expect(page.locator("#vs-denoiser-intensity")).toBeVisible();
-  await expect(options).toContainText("GTCRN с настройкой силы");
-  await options.locator('label:has([value="cirvo-aggressive"])').click();
-  await expect(options).toContainText("Стандартный + GTCRN на 100%");
+  await expect(options).toContainText("Клавиши и мышь");
+  await expect(options).not.toContainText(/GTCRN|RNNoise|100%/);
+  await options.screenshot({path:info.outputPath("mic-modes.png")});
+  await options.locator('input[value="cirvo"]').press("ArrowRight");
+  await expect(options.locator('input[value="cirvo-aggressive"]')).toBeChecked();
+  await expect(focus.locator(".vs-denoiser-recommended")).toBeVisible();
+  await expect(options).toContainText("Шумная комната");
   await expect(page.locator("#vs-denoiser-intensity")).toBeHidden();
   await expect(page.locator("#vs-panel")).toContainText("тихая речь");
   const link = page.locator('#vs-panel a[data-settings-tab="hotkeys"]');

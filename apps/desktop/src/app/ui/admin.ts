@@ -1,7 +1,7 @@
 import type { IceCheckResult } from "../../call/iceCheck";
 import { runIceCheck } from "../../call/iceCheck";
-import { musicAvatar, DEFAULT_MUSIC_NAME, renderMusicBanner } from "./musicIdentity";
-import { MUSIC_BANNERS, isReactiveMusicBanner } from "./musicBanner";
+import { DEFAULT_MUSIC_NAME } from "./musicIdentity";
+import { botHeading } from "./adminBotArtwork";
 import { managementHeader } from "./managementPanel";
 import type { ApiError } from "../../network/httpClient";
 import { confirmDialog, promptDialog } from "../dialogs";
@@ -121,40 +121,6 @@ function adminSwitch(key: string, label: string, checked: boolean, disabled = fa
 
 const loading = () => `<div class="search-empty" role="status">${t("music.loading")}</div>`;
 
-function botHeading(kind: "assistant" | "music", enabled: boolean, banner?: string): string {
-  const assistant = kind === "assistant";
-  const id = assistant ? "admin-assistant" : "admin-library";
-  const avatar = assistant ? '<span class="assistant-avatar" aria-hidden="true"></span>' : musicAvatar(42);
-  return `<header class="admin-card-title admin-bot-heading">
-    ${assistant ? "" : `<span data-banner-preview>${renderMusicBanner(banner)}</span>`}
-    ${avatar}
-    <div>
-      <h4 id="${id}-title"><label for="${id}-enabled">${t(assistant ? "admin.chatAssistant" : "admin.musicBot")}</label></h4>
-      <label id="${id}-scope" class="admin-field-hint" for="${id}-enabled">${t(assistant ? "admin.bots.chatScope" : "admin.bots.voiceScope")}</label>
-    </div>
-    <div class="admin-switch settings-check">
-      <input type="checkbox" name="${kind}Enabled" id="${id}-enabled"${enabled ? " checked" : ""}
-        aria-labelledby="${id}-title" aria-describedby="${id}-scope"
-        data-tooltip="${escapeHtml(t(assistant ? "admin.replyToAssistantInTextChannels" : "admin.enableInVoiceChannels"))}">
-    </div>
-  </header>`;
-}
-
-function musicBannerOptions(selected: string): string {
-  return `<fieldset class="admin-banner-options">
-    <legend class="admin-field-label">${t("admin.botBanner")}</legend>
-    <div>${MUSIC_BANNERS.map(value => {
-      const live = isReactiveMusicBanner(value);
-      const label = t("admin.banner." + value);
-      return `<label${live ? ` data-tooltip="${t("admin.banner.dynamic")}"` : ""}>
-        <input type="radio" name="musicBotBanner" value="${value}" ${value === selected ? "checked" : ""}
-          aria-label="${label}" ${live ? `aria-description="${t("admin.banner.dynamic")}"` : ""}>
-        <span class="admin-banner-tile">${renderMusicBanner(value)}</span>
-        <span>${live ? icon("music", {size: 12}) : ""}${label}</span>
-      </label>`;
-    }).join("")}</div>
-  </fieldset>`;
-}
 
 function renderAdminBots(): string {
   const a = uiContext.state.admin;
@@ -166,11 +132,11 @@ function renderAdminBots(): string {
   const custom = fields.musicSource === "custom";
   return `
     <section class="admin-card admin-bot admin-assistant" aria-labelledby="admin-assistant-title">
-      ${botHeading("assistant", fields.assistantEnabled)}
+      ${botHeading("assistant", fields, bots)}
       ${renderModelControls(fields, a.botModelCatalog)}
     </section>
     <section class="admin-card admin-bot admin-library" aria-labelledby="admin-library-title">
-      ${botHeading("music", fields.musicEnabled, fields.musicBotBanner)}
+      ${botHeading("music", fields, bots)}
       <div class="admin-bot-fields">
         ${bots.musicBotName === undefined ? "" : `<label class="admin-field">
           <span class="admin-field-label">${t("music.botName")}</span>
@@ -197,12 +163,11 @@ function renderAdminBots(): string {
               value="${escapeHtml(fields.musicCatalogUrl)}"${custom ? "" : " disabled"}>
           </label>
         </div>
-        ${bots.musicAutoSave === undefined && bots.musicShowUploader === undefined && bots.musicCacheAvailable !== false && bots.musicBotBanner === undefined ? "" : `
+        ${bots.musicAutoSave === undefined && bots.musicShowUploader === undefined && bots.musicCacheAvailable !== false ? "" : `
         <div class="admin-bot-options">
           ${bots.musicAutoSave === undefined ? "" : adminSwitch("musicAutoSave", t("music.autoSave"), fields.musicAutoSave, bots.musicCacheAvailable === false)}
           ${bots.musicCacheAvailable === false ? `<small class="admin-field-hint">${t("music.noCache")}</small>` : ""}
           ${bots.musicShowUploader === undefined ? "" : adminSwitch("musicShowUploader", t("music.showUploader"), fields.musicShowUploader)}
-          ${bots.musicBotBanner === undefined ? "" : musicBannerOptions(fields.musicBotBanner)}
         </div>`}
       </div>
     </section>`;

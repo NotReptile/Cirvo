@@ -104,6 +104,7 @@ func (m *Module) RegisterRoutes(router routing.Router) {
 	// Wave 4 — персистентные уровни уведомлений (см. prefs.go).
 	router.Protected("GET /api/v1/users/me/notification-prefs", m.handleGetPrefs)
 	router.Protected("PUT /api/v1/channels/{channelId}/notification-pref", m.handlePutChannelPref)
+	router.Protected("PUT /api/v1/channels/{channelId}/mute", m.handleMuteChannel)
 	router.Protected("PUT /api/v1/workspaces/{workspaceId}/notification-pref", m.handlePutWorkspacePref)
 }
 

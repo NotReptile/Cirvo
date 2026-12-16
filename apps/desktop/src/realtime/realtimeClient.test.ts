@@ -77,6 +77,80 @@ describe("RealtimeClient cursor", () => {
     client.disconnect();
   });
 
+  it("принимает запоздалый выход бота после выхода человека без отката курсора", async () => {
+    const endpoint = "ws://example.test/ws";
+    const client = new RealtimeClient(endpoint, async () => "ticket");
+    const received: number[] = [];
+    client.subscribe(event => { if (event.seq) received.push(event.seq); });
+    client.setAccessToken(tokenFor("user-a"));
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    ws.emit({ version: 2, event: "sync.ready", payload: { cursor: 98 } });
+    const left = { version: 2, seq: 100, event: "voice.left", workspaceId: "w", channelId: "room",
+      payload: { bot: "music", channelId: "room", userId: "lyra", sessionId: "old", membershipId: "old" } };
+    ws.emit({ ...left, seq: 101, payload: { channelId: "room", sessionId: "human" } });
+    ws.emit(left);
+    ws.emit(left);
+    ws.emit({ ...left, seq: 99, event: "voice.joined" });
+    ws.emit({ ...left, seq: 99, payload: { ...left.payload, membershipId: undefined } });
+    ws.emit({ ...left, seq: 99, payload: { ...left.payload, bot: undefined } });
+    expect(received).toEqual([101, 100]);
+    expect(localStorage.getItem("cirvo:realtime-cursor:" + endpoint + ":user-a")).toBe("101");
+    ws.emit({ ...left, seq: 102, event: "voice.joined", payload: { ...left.payload, sessionId: "new", membershipId: "new" } });
+    ws.emit(left);
+    expect(received).toEqual([101, 100, 102]);
+    client.disconnect();
+  });
+
+  it("подтверждение HTTP опережает журнал, при этом новая сессия доступна", async () => {
+    const endpoint = "ws://example.test/ws";
+    const client = new RealtimeClient(endpoint, async () => "ticket");
+    const received: string[] = [];
+    client.subscribe(event => received.push(event.event));
+    client.setAccessToken(tokenFor("user-a"));
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    const target = { userId: "lyra", sessionId: "m", membershipId: "m" };
+    const payload = { ...target, bot: "music", channelId: "room" };
+    const joined = { version: 2, seq: 1, event: "voice.joined", workspaceId: "w", channelId: "room", payload };
+    client.confirmMusicDeparture("w", "room", target);
+    ws.emit(joined);
+    ws.emit({ ...joined, seq: 2, event: "voice.left" });
+    ws.emit({ ...joined, seq: 3, payload: { ...payload, sessionId: "next", membershipId: "next" } });
+    expect(received).toEqual(["voice.left", "voice.joined"]);
+    expect(localStorage.getItem("cirvo:realtime-cursor:" + endpoint + ":user-a")).toBe("3");
+    client.disconnect();
+  });
+
+  it("применяет итоговые позиции при возврате и не задерживает живой перенос", async () => {
+    const endpoint = "ws://example.test/ws";
+    localStorage.setItem("cirvo:realtime-cursor:" + endpoint + ":user-a", "7");
+    const client = new RealtimeClient(endpoint, async () => "ticket");
+    const received: RealtimeEvent[] = [];
+    client.subscribe(event => received.push(event));
+    client.setAccessToken(tokenFor("user-a"));
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    const ws = FakeWebSocket.instances[0];
+    ws.open();
+    const emit = (seq: number, event: string, id = "one") =>
+      ws.emit({ version: 2, seq, event, payload: { id, position: seq } });
+    emit(8, "category.updated");
+    emit(9, "channel.updated");
+    emit(10, "channel.updated", "two");
+    emit(11, "message.created");
+    emit(12, "category.updated");
+    emit(13, "channel.updated");
+    expect(received).toHaveLength(0);
+    ws.emit({ version: 2, event: "sync.ready", payload: { cursor: 15 } });
+    expect(received.filter(e => e.replayed).map(e => e.seq)).toEqual([10, 11, 12, 13]);
+    emit(16, "channel.updated");
+    expect(received.at(-1)?.seq).toBe(16);
+    expect(received.at(-1)?.replayed).toBeFalsy();
+    client.disconnect();
+  });
+
   it("шлёт keepalive ping и логирует причину закрытия", async () => {
     vi.useFakeTimers();
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

@@ -38,6 +38,21 @@ func (r *Runtime) Configure(ctx context.Context, next serversettings.Bots, save 
 	if next.MusicBotBanner == nil {
 		next.MusicBotBanner = old.MusicBotBanner
 	}
+	if next.AssistantBanner == nil {
+		next.AssistantBanner = old.AssistantBanner
+	}
+	if next.AssistantAvatarMediaID == nil {
+		next.AssistantAvatarMediaID = old.AssistantAvatarMediaID
+	}
+	if next.AssistantBannerMediaID == nil {
+		next.AssistantBannerMediaID = old.AssistantBannerMediaID
+	}
+	if next.MusicBotAvatarMediaID == nil {
+		next.MusicBotAvatarMediaID = old.MusicBotAvatarMediaID
+	}
+	if next.MusicBotBannerMediaID == nil {
+		next.MusicBotBannerMediaID = old.MusicBotBannerMediaID
+	}
 	if next.MusicAutoSave == nil {
 		next.MusicAutoSave = old.MusicAutoSave
 	}

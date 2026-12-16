@@ -1,4 +1,4 @@
-import { bindEvent } from "../dom";
+import { bindEvent, delegate } from "../dom";
 import { describeError } from "../errors";
 import { requestRender as render } from "../runtime";
 import { uiContext } from "../state";
@@ -159,18 +159,12 @@ export function attachCallsRegion(): void {
       "bind-452280",
     );
   }
-  for (const btn of uiContext.rootEl.querySelectorAll<HTMLButtonElement>(
-    '[data-voice-action="leave"]',
-  )) {
-    bindEvent(
-      btn,
-      "click",
-      () => {
-        void uiContext.voiceMgr.leave();
-      },
-      "bind-452907",
-    );
-  }
+  // During join and reconnect the control next to the channel name changes.
+  // Resolve its action at click time, even if a renderer recycled a button.
+  delegate<HTMLButtonElement, "click">(
+    uiContext.rootEl, 'button[data-voice-action="leave"]:enabled', "click",
+    () => { void uiContext.voiceMgr.leave(); }, "voice-leave",
+  );
   uiContext.rootEl.querySelector<HTMLElement>("[data-voice-jump]")
     ? bindEvent(
         uiContext.rootEl.querySelector<HTMLElement>("[data-voice-jump]"),
