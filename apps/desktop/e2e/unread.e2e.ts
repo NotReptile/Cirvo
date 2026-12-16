@@ -32,13 +32,15 @@ async function readState(page: Page) {
   });
 }
 
-async function setup(page: Page, size = 25) {
+async function setup(page: Page, size = 25, notificationAck?: Promise<void>) {
   const reads: string[] = [];
   await page.routeWebSocket("**/ws*", () => {});
-  await page.route("**/api/**", route => {
+  await page.route("**/api/**", async route => {
     const request = route.request();
     if (request.method() === "POST" && request.url().endsWith("/read")) {
-      reads.push(request.url().includes("/notifications/") ? "mention" : request.postDataJSON().messageId);
+      const notification = request.url().includes("/notifications/");
+      reads.push(notification ? "mention" : request.postDataJSON().messageId);
+      if (notification && notificationAck) await notificationAck;
     }
     return route.fulfill({ json: { items: [], actions: ["message.write", "message.attach", "message.mention"] } });
   });
@@ -165,7 +167,9 @@ test("active conversation follows live posts and assistant replies without inven
 });
 
 test("focus, a late read echo and the next live message leave the divider at the first missed post", async ({ page }, info) => {
-  const reads = await setup(page);
+  let acknowledge!: () => void;
+  const ack = new Promise<void>(resolve => { acknowledge = resolve; });
+  const reads = await setup(page, 25, ack);
   await emit(page, { ...post("seen"), body: "Давайте сегодня пораньше?" });
   await expect.poll(() => reads).toContain("seen");
   await page.evaluate(() => window.dispatchEvent(new Event("blur")));
@@ -188,7 +192,10 @@ test("focus, a late read echo and the next live message leave the divider at the
   await expect.poll(() => reads).toContain("my-message");
   await expect.poll(() => reads).toContain("mention");
   await emit(page, { ...post("live"), body: "Отлично, до встречи!" });
-  expect(await readState(page)).toMatchObject({ count: 0, notifications: 0, first: "first" });
+  // The mention stays unread until the server confirms the request.
+  expect(await readState(page)).toMatchObject({ count: 0, notifications: 1, first: "first" });
+  acknowledge();
+  await expect.poll(() => readState(page)).toMatchObject({ count: 0, notifications: 0, first: "first" });
   await expect(page.locator(".new-messages-divider")).toHaveCount(1);
   await expect(page.locator('[data-row-id="first"] .new-messages-divider')).toBeInViewport();
   await page.screenshot({ path: info.outputPath("return-chat.png"), animations: "disabled" });
